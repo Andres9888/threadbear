@@ -1,0 +1,113 @@
+{
+  "release": "2026-12-24",
+  "highlights": [
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Answer comments on lines of code",
+      "text": "The pull request panel now shows comments people left on the code, with the lines they mean. Reply there, or mark one resolved.",
+      "media": {
+        "type": "clip",
+        "src": "code.mp4",
+        "alt": "A comment on three lines of code gets a reply in the pull request panel, then is marked resolved and folds to one line.",
+        "poster": "code.webp",
+        "width": 744,
+        "height": 1380
+      }
+    },
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Jump to the next thread that needs you",
+      "text": "Press ⌥⇧⌘↓ to go straight to the next thread waiting on your answer, in Starred or the Inbox. It’s also in the Go menu.",
+      "credit": "Andres Gutierrez",
+      "media": {
+        "type": "clip",
+        "src": "next.mp4",
+        "alt": "The open thread changes to the next one with a question, skipping finished threads in between.",
+        "poster": "next.webp",
+        "width": 1240,
+        "height": 1246
+      }
+    },
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Hide sections of your thread list",
+      "text": "Right-click a section’s heading, or the space under the list, and untick what you don’t want. Search still finds the threads in it.",
+      "media": {
+        "type": "clip",
+        "src": "sections.mp4",
+        "alt": "A right-click menu on a heading hides that section, then brings it back.",
+        "poster": "sections.webp",
+        "width": 640,
+        "height": 1400
+      }
+    },
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Your agent can see an SVG",
+      "text": "Drop, paste or choose an SVG and it goes in with a picture of it, so your agent can see the design as well as edit the file.",
+      "credit": "Wayne Sutton",
+      "media": {
+        "type": "clip",
+        "src": "svg.mp4",
+        "alt": "An SVG logo dropped into the message box adds its file path and a picture of the logo.",
+        "poster": "svg.webp",
+        "width": 1030,
+        "height": 520
+      }
+    },
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Filter a pull request’s comments",
+      "text": "Use the new filter icon to see only people, only what’s new, or only what’s unresolved on code. Sorting is an icon beside it now.",
+      "media": {
+        "type": "clip",
+        "src": "filter.mp4",
+        "alt": "Choosing Unresolved on code in the filter menu leaves two comments in the list.",
+        "poster": "filter.webp",
+        "width": 1170,
+        "height": 1500
+      }
+    },
+    {
+      "kind": "changed",
+      "audience": "public",
+      "title": "Pull requests on your phone and the web",
+      "text": "Pull requests in a reply now show their number and title on iPhone and the web too, with a colour for open, draft, merged or closed.",
+      "media": {
+        "type": "image",
+        "src": "pills.webp",
+        "alt": "A reply on the website names four pull requests, each with a coloured tab, its number and its title.",
+        "width": 1290,
+        "height": 760
+      }
+    }
+  ],
+  "added": [],
+  "changed": [
+    "Follow-ups on the Done card no longer have a grey line of extra text under them.",
+    "On a Mac, Open in Chrome now lists your windows in the same order each time.",
+    {
+      "text": "There’s now a guide to removing Threadbear from a Mac, and uninstalling checks that it has really stopped.",
+      "credit": "Robert Shecter"
+    },
+    {
+      "text": "Threadbear uses a little less of your Convex allowance.",
+      "credit": "jayehzzz"
+    }
+  ],
+  "fixed": [
+    "Threadbear no longer crashes now and then on a Mac while the built-in browser is loading.",
+    {
+      "text": "If a message to a thread on another computer can’t be confirmed, Threadbear says it may still arrive, so you don’t send it twice.",
+      "credit": "Ben Whitney"
+    },
+    "With Quiet inbox on, a thread no longer stays in your Inbox after you’ve answered its last question somewhere else.",
+    "Clicking a thread just as it appears in the list now opens it.",
+    "A file one thread uploads for a Gmail attachment can no longer be used by another thread."
+  ]
+}

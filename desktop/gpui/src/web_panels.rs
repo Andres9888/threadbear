@@ -229,6 +229,16 @@ fn edit_key(keystroke: &Keystroke, cx: &App) -> bool {
     true
 }
 
+/// The middle of the page that has the keyboard, if one does. A press in a
+/// page goes to its own view, so the dock never hears of it.
+pub(crate) fn page_with_keyboard_at(cx: &App) -> Option<Point<Pixels>> {
+    let pages = &panels(cx)?.read(cx).pages;
+    pages
+        .iter()
+        .find(|k| !k.page.hidden() && k.page.has_keyboard())
+        .map(|k| k.drawn.get().1.center())
+}
+
 fn record_edit(command: &str) {
     EDITS.with(|e| {
         let mut e = e.borrow_mut();

@@ -93,23 +93,23 @@ import kotlinx.coroutines.launch
 /**
  * One row of a thread, a turn's working, or a work: link's sheet. `review`
  * is another lab's review, drawn over the reply it goes with; `unread`,
- * for the message that woke the thread, that its agent hasn't seen it.
+ * for the message that woke the thread, that its agent hasn't seen it;
+ * `planStatus`, for a plan, where it is (Plans.status).
  */
 @Composable
-fun ItemView(item: ThreadItem, pinned: Map<Int, List<MessageImage>> = emptyMap(), nested: Boolean = false, review: PhoneLabReview? = null, unread: Boolean = false) {
+fun ItemView(item: ThreadItem, pinned: Map<Int, List<MessageImage>> = emptyMap(), nested: Boolean = false, review: PhoneLabReview? = null, unread: Boolean = false, planStatus: String? = null) {
     if (review != null && item is ThreadItem.Message) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ReviewRow(review)
-            ItemView(item, pinned, nested)
+            ItemView(item, pinned, nested, planStatus = planStatus)
         }
         return
     }
     when (item) {
         is ThreadItem.Message -> when {
-            item.message.plan -> PlanCard(item.message)
+            item.message.plan -> PlanCard(item.message, planStatus)
             nested && item.message.role == Role.ASSISTANT -> StepLine(item.message.seq) {
-                MarkdownText(item.message.text, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
-                    seq = item.message.seq)
+                MarkdownText(item.message.text, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyMedium, seq = item.message.seq)
             }
             else -> MessageView(item.message, pinned[item.message.seq].orEmpty())
         }

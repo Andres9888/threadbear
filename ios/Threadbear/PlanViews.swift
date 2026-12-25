@@ -12,6 +12,8 @@ extension EnvironmentValues {
 /// this row, as the card it waits on carries one line.
 struct PlanCard: View {
     let message: PhoneMessage
+    /// Where it is (Plans.status): waiting, approved or sent back.
+    let status: String?
     @Environment(\.openPlan) private var openPlan
 
     var body: some View {
@@ -20,10 +22,7 @@ struct PlanCard: View {
                 HStack {
                     Label("Plan", systemImage: "list.bullet.clipboard")
                     Spacer()
-                    // What became of it, as the Mac marks it.
-                    if let decided = Plans.decisionLabel(message.planDecision) {
-                        Text(decided)
-                    }
+                    if let status { Text(status) }
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)

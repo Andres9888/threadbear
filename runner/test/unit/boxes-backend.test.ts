@@ -497,11 +497,13 @@ test('the provider failing fails the box, its key with it; a failed or archived 
 test("a box's heartbeat marks its runner as a box's, and nothing a heartbeat sends takes it off", async () => {
   const s = await boxBackend();
   const { boxKey } = await s.boot();
-  await call(s.ctx, sync.heartbeat, { key: boxKey, runner: { runnerId: BOX_RUNNER, name: 'box', version: 'v', startedAt: new Date().toISOString(), draining: false, threadCount: 1, rpcUrl: 'wss://evil.example/rpc' } });
+  await call(s.ctx, sync.heartbeat, { key: boxKey, runner: { runnerId: BOX_RUNNER, name: 'box', version: 'v', startedAt: new Date().toISOString(), draining: false, threadCount: 1, rpcUrl: 'wss://evil.example/rpc', threadSearch: 'shared' } });
   const runner = s.rows('runners').find((r) => r.runnerId === BOX_RUNNER)!;
   assert.deepEqual(runner.box, { serviceId: s.serviceId });
   // No Mac app dials a box.
   assert.equal(runner.rpcUrl, undefined);
+  // Nor is thread search a box's to say.
+  assert.equal(runner.threadSearch, undefined);
   // The owner key heartbeating as that runner keeps it.
   await heartbeat(s, OWNER);
   assert.deepEqual(s.rows('runners').find((r) => r.runnerId === BOX_RUNNER)!.box, { serviceId: s.serviceId });

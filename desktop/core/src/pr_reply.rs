@@ -7,7 +7,8 @@
 //! Every range here is in bytes, on character boundaries.
 
 use crate::inbox::parse_ms;
-use crate::pr_activity::ActivityRow;
+use crate::pr_activity::{activity_key, ActivityRow};
+use crate::pr_code::{describe_lines, find_said, find_thread, is_new, list_said, short_place};
 use crate::pull_requests::{work_prompt, PrActivity, PrReaction, PrView};
 use crate::selection_copy;
 use serde::{Deserialize, Serialize};
@@ -233,8 +234,12 @@ pub fn thread_prompt(pr: &PrView, a: &PrActivity) -> String {
         .map(|u| format!(" ({u})"))
         .unwrap_or_default();
     let quote = selection_copy::quote(&quotable(&a.body));
+    let on = find_said(&pr.activity, |b| activity_key(b) == activity_key(a))
+        .and_then(|(_, code)| code)
+        .map(|c| format!(" on {} of `{}`", describe_lines(c), c.path))
+        .unwrap_or_default();
     format!(
-        "{}\n\n{} said{link}:\n\n{quote}\n\n",
+        "{}\n\n{} said{on}{link}:\n\n{quote}\n\n",
         work_prompt(pr).trim_end(),
         a.author
     )
@@ -458,13 +463,13 @@ pub fn mention_at(text: &str, caret: usize) -> Option<(Range<usize>, String)> {
 /// The people on a PR to offer after an `@`: who wrote it and who's said
 /// something, the latest first, never a bot or you.
 pub fn list_people(pr: &PrView) -> Vec<String> {
-    let me = pr.activity.iter().find(|a| a.mine).map(|a| &a.author);
+    let me = list_said(&pr.activity).find(|a| a.mine).map(|a| &a.author);
     let mut out: Vec<String> = Vec::new();
-    let names = pr
-        .activity
-        .iter()
+    let mut said: Vec<&PrActivity> = list_said(&pr.activity).filter(|a| !a.bot).collect();
+    said.sort_by_key(|a| parse_ms(&a.at));
+    let names = said
+        .into_iter()
         .rev()
-        .filter(|a| !a.bot)
         .map(|a| &a.author)
         .chain([&pr.author]);
     for name in names {
@@ -543,8 +548,8 @@ pub fn order_rows(mut rows: Vec<ActivityRow>, sort: ActivitySort) -> Vec<Activit
 /// The latest of a row's entries.
 fn latest<'a>(row: &ActivityRow, activity: &'a [PrActivity]) -> Option<&'a PrActivity> {
     match row {
-        ActivityRow::Person(i) => activity.get(*i),
-        ActivityRow::Bot(run) => run.last().and_then(|i| activity.get(*i)),
+        ActivityRow::Full(i) => activity.get(*i),
+        ActivityRow::Folded(run) => run.last().and_then(|i| activity.get(*i)),
     }
 }
 
@@ -558,11 +563,8 @@ pub fn place_new_line(
     seen: Option<i64>,
     sort: ActivitySort,
 ) -> Option<usize> {
-    let seen = seen?;
-    let is_new = |row: &ActivityRow| {
-        latest(row, activity)
-            .is_some_and(|a| !a.mine && parse_ms(&a.at).is_some_and(|at| at > seen))
-    };
+    seen?;
+    let is_new = |row: &ActivityRow| latest(row, activity).is_some_and(|a| is_new(a, seen));
     match sort {
         ActivitySort::Oldest => rows.iter().position(is_new),
         ActivitySort::Newest => rows
@@ -583,10 +585,13 @@ pub fn new_line_words(sort: ActivitySort) -> &'static str {
 
 /// How far a look at a PR has got: its latest entry's time (or when it was
 /// opened, with none), rather than the clock's, so a comment made while it
-/// was open and not read yet still counts as new next time.
+/// was open and not read yet still counts as new next time. None when the
+/// comments on code couldn't be read: he hasn't seen those.
 pub fn seen_up_to(pr: &PrView) -> Option<i64> {
-    pr.activity
-        .iter()
+    if pr.lines_error.is_some() {
+        return None;
+    }
+    list_said(&pr.activity)
         .filter_map(|a| parse_ms(&a.at))
         .max()
         .or_else(|| parse_ms(&pr.created_at))
@@ -669,6 +674,47 @@ pub struct ReplyTo {
     pub id: Option<String>,
     #[serde(default)]
     pub author: String,
+    /// The thread on a line of code it goes under, by GitHub's id. None is an
+    /// ordinary comment on the PR, whoever it answers.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// Where that is, "upload.ts:42", for over the box.
+    #[serde(default)]
+    pub place: Option<String>,
+}
+
+impl ReplyTo {
+    /// To the comment under `key`. One on a line of code goes under it there.
+    pub fn comment(activity: &[PrActivity], key: &str) -> Option<ReplyTo> {
+        let (a, code) = find_said(activity, |a| activity_key(a) == key)?;
+        let code = code.filter(|c| c.can_reply);
+        Some(ReplyTo {
+            key: key.to_owned(),
+            id: a.id.clone(),
+            author: a.author.clone(),
+            thread: code.map(|c| c.thread.clone()),
+            place: code.map(short_place),
+        })
+    }
+
+    /// Reply on a thread: to the last one there who isn't you.
+    pub fn thread(activity: &[PrActivity], thread: &str) -> Option<ReplyTo> {
+        let a = find_thread(activity, thread)?;
+        let last = a.replies.iter().rev().find(|r| !r.mine).unwrap_or(a);
+        ReplyTo::comment(activity, &activity_key(last))
+    }
+}
+
+/// Who the box answers once a comment's quoted in it. With words in it
+/// already it goes where it was going: a second quote never moves them from a
+/// line of code to the PR, or to another line, without being told to.
+pub fn retarget(was: Option<ReplyTo>, quoted: Option<ReplyTo>, empty: bool) -> Option<ReplyTo> {
+    let place = |to: &Option<ReplyTo>| to.as_ref().and_then(|t| t.thread.clone());
+    if quoted.is_none() || (!empty && place(&was) != place(&quoted)) {
+        was
+    } else {
+        quoted
+    }
 }
 
 /// One of your own comments being changed.
@@ -692,6 +738,9 @@ pub struct Going {
     /// When it was asked, in ms.
     #[serde(default)]
     pub at: i64,
+    /// The thread on a line of code it was for.
+    #[serde(default)]
+    pub thread: Option<String>,
 }
 
 /// How far this computer's clock and GitHub's may be apart. Short, so the
@@ -704,9 +753,14 @@ impl Going {
     pub fn went_through(&self, activity: &[PrActivity]) -> bool {
         let same = |s: &str| s.replace("\r\n", "\n").trim().to_owned();
         let words = same(&self.text);
-        activity.iter().any(|a| {
+        let there: Vec<&PrActivity> = match &self.thread {
+            Some(thread) => find_thread(activity, thread)
+                .map(|a| a.replies.iter().collect())
+                .unwrap_or_default(),
+            None => activity.iter().filter(|a| a.kind == "comment").collect(),
+        };
+        there.into_iter().any(|a| {
             a.mine
-                && a.kind == "comment"
                 && parse_ms(&a.at).is_some_and(|at| at >= self.at - CLOCKS_APART_MS)
                 && same(&a.body).starts_with(&words)
         })
@@ -743,16 +797,94 @@ pub struct KeptReply {
     /// It may have gone already.
     #[serde(default)]
     pub going: Option<Going>,
+    /// Comments for somewhere else than what's in the box, put to one side
+    /// (`join`), each with where it goes.
+    #[serde(default)]
+    pub aside: Vec<KeptReply>,
 }
 
 impl KeptReply {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty()
-            && self.images.is_empty()
+        !self.has_words()
             && self.edit.is_none()
             && self.before_draft.is_none()
             && self.spare_draft.is_none()
+            && self.aside.is_empty()
     }
+
+    pub fn has_words(&self) -> bool {
+        !self.text.trim().is_empty() || !self.images.is_empty()
+    }
+
+    /// It has words to go back to: its own, those from before a draft, or a
+    /// draft not used yet.
+    pub fn is_worth_keeping(&self) -> bool {
+        let drafts = [&self.before_draft, &self.spare_draft];
+        self.has_words() || drafts.into_iter().flatten().any(|d| !d.trim().is_empty())
+    }
+
+    fn thread(&self) -> Option<&str> {
+        self.to.as_ref().and_then(|to| to.thread.as_deref())
+    }
+
+    /// Takes in a comment that's come back (undone, or GitHub said no),
+    /// before anything typed since. One that was going somewhere else than
+    /// what's here is given back instead: two comments for two places are
+    /// never made into one, as half of it would be posted in the wrong place.
+    /// Nor is one joined to words that may be on GitHub already, which are
+    /// looked for at the start of the box (`Going::taken_out_of`).
+    pub fn join(&mut self, back: KeptReply) -> Option<KeptReply> {
+        let same = self.thread() == back.thread();
+        if self.has_words() {
+            if !same || self.going.is_some() {
+                return Some(back);
+            }
+            self.to = back.to.or(self.to.take());
+        } else if self.to.is_none() || same {
+            self.to = back.to;
+        } else {
+            // Reply was pressed on another line, with nothing typed yet.
+            return Some(back);
+        }
+        self.text = put_back(&back.text, &self.text);
+        self.images.splice(0..0, back.images);
+        self.going = back.going.or(self.going.take());
+        None
+    }
+
+    /// Where it goes, for the line that says it's been put to one side.
+    pub fn describe_aside(&self) -> String {
+        let place = self.to.as_ref().and_then(|to| to.place.as_ref());
+        let what = match (place, self.has_words()) {
+            (Some(place), true) => format!("Your reply on {place} is kept here"),
+            (Some(place), false) => format!("A draft for {place} is kept here"),
+            (None, true) => "Your comment on the PR is kept here".to_owned(),
+            (None, false) => "A draft for the PR is kept here".to_owned(),
+        };
+        if self.going.is_some() {
+            format!("{what}. It may already be on GitHub")
+        } else {
+            what
+        }
+    }
+}
+
+/// Takes out of the comments put to one side any that GitHub has after all.
+/// Whether it did.
+pub fn settle_aside(aside: &mut Vec<KeptReply>, activity: &[PrActivity]) -> bool {
+    let mut settled = false;
+    for kept in aside.iter_mut() {
+        let Some(going) = kept.going.take_if(|g| g.went_through(activity)) else {
+            continue;
+        };
+        settled = true;
+        if let Some(rest) = going.taken_out_of(&kept.text) {
+            kept.text = rest;
+            kept.images.retain(|i| !going.images.contains(i));
+        }
+    }
+    aside.retain(KeptReply::is_worth_keeping);
+    settled
 }
 
 /// How many PRs' last looks are kept: the oldest go past this.
@@ -841,6 +973,7 @@ pub fn shown_reactions(a: &PrActivity, pending: &PendingReactions) -> Vec<PrReac
 mod tests {
     use super::*;
     use crate::pr_activity::list_activity_rows;
+    use crate::pr_code::ActivityFilter;
 
     fn gaps(text: &str) -> Vec<&str> {
         find_gaps(text).into_iter().map(|r| &text[r]).collect()
@@ -1027,9 +1160,9 @@ mod tests {
             entry("bot", true, false, "2026-12-02T00:00:00Z"),
             entry("bot", true, false, "2026-12-03T00:00:00Z"),
         ];
-        let rows = list_activity_rows(&activity);
+        let rows = list_activity_rows(&activity, ActivityFilter::Everything, None);
         let turned = order_rows(rows.clone(), ActivitySort::Newest);
-        assert_eq!(turned[0], ActivityRow::Bot(vec![1, 2]));
+        assert_eq!(turned[0], ActivityRow::Folded(vec![1, 2]));
         assert_eq!(turned[0].key(&activity), rows[1].key(&activity));
         assert_eq!(order_rows(rows.clone(), ActivitySort::Oldest), rows);
         assert_eq!(ActivitySort::Oldest.other().other(), ActivitySort::Oldest);
@@ -1043,7 +1176,7 @@ mod tests {
             entry("bob", false, false, "2026-12-04T00:00:00Z"),
         ];
         let seen = parse_ms(SEEN);
-        let rows = list_activity_rows(&activity);
+        let rows = list_activity_rows(&activity, ActivityFilter::Everything, None);
         let line = |sort, seen| {
             let rows = order_rows(rows.clone(), sort);
             place_new_line(&rows, &activity, seen, sort)
@@ -1067,7 +1200,7 @@ mod tests {
             entry("ann", false, false, "2026-12-01T00:00:00Z"),
             entry("me", false, true, "2026-12-03T00:00:00Z"),
         ];
-        let rows = list_activity_rows(&activity);
+        let rows = list_activity_rows(&activity, ActivityFilter::Everything, None);
         assert_eq!(
             place_new_line(&rows, &activity, parse_ms(SEEN), ActivitySort::Oldest),
             None
@@ -1152,8 +1285,8 @@ mod tests {
     fn a_comment_that_may_have_gone_is_looked_for() {
         let going = Going {
             text: "Works for me.".into(),
-            images: vec![],
             at: parse_ms("2026-12-03T00:00:00Z").unwrap(),
+            ..Default::default()
         };
         let mut mine = entry("me", false, true, "2026-12-03T00:00:02Z");
         mine.body = "Works for me.\r\n\r\n![Picture 1](https://x.dev/1)".into();
@@ -1172,6 +1305,179 @@ mod tests {
             "And this"
         );
         assert_eq!(going.taken_out_of("Changed"), None);
+    }
+
+    /// Bob's comment on a line of code, with my reply to it.
+    fn on_line(reply: PrActivity) -> PrActivity {
+        let mut a = entry("bob", false, false, "2026-12-01T00:00:00Z");
+        a.kind = "line".into();
+        let code = serde_json::json!({ "thread": "PRRT_1", "path": "src/a.ts", "line": 4, "canReply": true });
+        a.code = Some(serde_json::from_value(code).unwrap());
+        a.replies = vec![PrActivity {
+            kind: "line".into(),
+            ..reply
+        }];
+        a
+    }
+
+    #[test]
+    fn a_reply_on_a_line_goes_under_it_and_answers_whoever_spoke_last() {
+        let mine = entry("me", false, true, "2026-12-03T00:00:00Z");
+        let activity = [on_line(mine)];
+        let to = ReplyTo::thread(&activity, "PRRT_1").unwrap();
+        assert_eq!(
+            (to.author.as_str(), to.place.as_deref()),
+            ("bob", Some("a.ts:4"))
+        );
+        assert_eq!(to.thread.as_deref(), Some("PRRT_1"));
+        // Locked: nothing can go there, so it's an ordinary comment.
+        let mut locked = activity;
+        locked[0].code.as_mut().unwrap().can_reply = false;
+        assert_eq!(ReplyTo::thread(&locked, "PRRT_1").unwrap().thread, None);
+    }
+
+    #[test]
+    fn a_second_quote_never_moves_what_is_typed_somewhere_else() {
+        let to = |thread: Option<&str>, author: &str| {
+            Some(ReplyTo {
+                author: author.into(),
+                thread: thread.map(str::to_owned),
+                ..Default::default()
+            })
+        };
+        let (line, other, pr) = (to(Some("1"), "bob"), to(Some("2"), "cat"), to(None, "ann"));
+        assert_eq!(retarget(line.clone(), other.clone(), false), line);
+        assert_eq!(retarget(line.clone(), pr.clone(), false), line);
+        assert_eq!(retarget(pr.clone(), line.clone(), false), pr);
+        assert_eq!(retarget(None, line.clone(), false), None);
+        assert_eq!(
+            retarget(pr.clone(), to(None, "dan"), false),
+            to(None, "dan")
+        );
+        // Nothing typed yet: it answers whoever's quoted.
+        assert_eq!(retarget(pr, other.clone(), true), other);
+        assert_eq!(retarget(line.clone(), None, true), line);
+    }
+
+    fn unsent(text: &str, thread: Option<&str>) -> KeptReply {
+        KeptReply {
+            text: text.into(),
+            to: thread.map(|t| ReplyTo {
+                thread: Some(t.into()),
+                place: Some(format!("{t}.ts:4")),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_comment_that_comes_back_never_joins_one_for_somewhere_else() {
+        // The same place: before what's been typed since.
+        let mut now = unsent("Two", Some("a"));
+        assert_eq!(now.join(unsent("One", Some("a"))), None);
+        assert_eq!(now, unsent("One\n\nTwo", Some("a")));
+        // Another line, or the PR: each keeps its own.
+        for (here, back) in [(Some("a"), Some("b")), (Some("a"), None), (None, Some("b"))] {
+            let mut now = unsent("Two", here);
+            assert_eq!(now.join(unsent("One", back)), Some(unsent("One", back)));
+            assert_eq!(now, unsent("Two", here));
+        }
+        // An empty box takes where it was going with it, the PR too.
+        let mut now = unsent("", None);
+        assert_eq!(now.join(unsent("One", Some("a"))), None);
+        assert_eq!(now, unsent("One", Some("a")));
+        // Reply pressed on a line and nothing typed: what he types is for there.
+        let mut now = unsent("", Some("a"));
+        assert_eq!(now.join(unsent("One", None)), Some(unsent("One", None)));
+        assert_eq!(now, unsent("", Some("a")));
+    }
+
+    #[test]
+    fn a_comment_never_goes_before_one_that_may_be_on_github_already() {
+        let mut now = unsent("A", None);
+        now.going = Some(Going {
+            text: "A".into(),
+            ..Default::default()
+        });
+        let was = now.clone();
+        assert_eq!(now.join(unsent("B", None)), Some(unsent("B", None)));
+        assert_eq!(now, was);
+    }
+
+    #[test]
+    fn a_draft_with_no_words_in_the_box_is_still_worth_keeping() {
+        let mut kept = unsent("", Some("a"));
+        kept.before_draft = Some(" ".into());
+        assert!(!kept.is_worth_keeping());
+        kept.spare_draft = Some("Fixed in the last push.".into());
+        assert!(kept.is_worth_keeping());
+        assert_eq!(kept.describe_aside(), "A draft for a.ts:4 is kept here");
+    }
+
+    #[test]
+    fn a_comment_put_to_one_side_is_kept_and_goes_once_github_has_it() {
+        let mut mine = entry("me", false, true, "2026-12-03T00:00:02Z");
+        mine.body = "Fixed.".into();
+        let mut kept = unsent("Fixed.", Some("PRRT_1"));
+        assert_eq!(
+            kept.describe_aside(),
+            "Your reply on PRRT_1.ts:4 is kept here"
+        );
+        kept.going = Some(Going {
+            text: "Fixed.".into(),
+            at: parse_ms("2026-12-03T00:00:00Z").unwrap(),
+            thread: Some("PRRT_1".into()),
+            ..Default::default()
+        });
+        assert!(kept
+            .describe_aside()
+            .ends_with("It may already be on GitHub"));
+        let mut file = KeptReplies::default();
+        file.set_draft(
+            "u",
+            KeptReply {
+                aside: vec![kept.clone()],
+                ..Default::default()
+            },
+        );
+        let read = KeptReplies::parse(&serde_json::to_vec(&file).unwrap());
+        assert_eq!(read.drafts["u"].aside, [kept.clone()]);
+
+        let mut aside = vec![kept, unsent("Other", None)];
+        assert!(!settle_aside(&mut aside, &[]));
+        assert!(settle_aside(&mut aside, &[on_line(mine)]));
+        assert_eq!(aside, [unsent("Other", None)]);
+    }
+
+    #[test]
+    fn a_reply_that_may_have_gone_is_looked_for_on_its_line() {
+        let mut mine = entry("me", false, true, "2026-12-03T00:00:02Z");
+        mine.body = "Fixed.".into();
+        let mut going = Going {
+            text: "Fixed.".into(),
+            at: parse_ms("2026-12-03T00:00:00Z").unwrap(),
+            thread: Some("PRRT_1".into()),
+            ..Default::default()
+        };
+        assert!(going.went_through(&[on_line(mine.clone())]));
+        // The same words on the PR itself aren't this reply, nor the other way.
+        assert!(!going.went_through(std::slice::from_ref(&mine)));
+        going.thread = None;
+        assert!(!going.went_through(&[on_line(mine)]));
+    }
+
+    #[test]
+    fn a_reply_counts_as_read_and_its_writer_can_be_named() {
+        let activity = vec![
+            on_line(entry("cat", false, false, "2026-12-06T00:00:00Z")),
+            entry("dan", false, false, "2026-12-04T00:00:00Z"),
+        ];
+        let view = pr(activity);
+        assert_eq!(seen_up_to(&view), parse_ms("2026-12-06T00:00:00Z"));
+        assert_eq!(list_people(&view), ["cat", "dan", "bob", "ann"]);
+        let said = thread_prompt(&view, &view.activity[0].replies[0]);
+        assert!(said.contains("cat said on line 4 of `src/a.ts`:"), "{said}");
     }
 
     #[test]

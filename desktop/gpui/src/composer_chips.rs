@@ -1,6 +1,7 @@
 // The row under the composer's text: "+" (pictures and the folder), the
 // account, model and permission chips and the context ring (ComposerControls.swift).
 // The numbers are the Swift app's, at 100% zoom.
+use crate::a11y::A11yRole as _;
 use crate::app::Threadbear;
 use crate::composer::Composer;
 use crate::style::{self, size};
@@ -426,7 +427,7 @@ impl Composer {
         if !self.can_take_pictures(cx) {
             return;
         }
-        let paths = crate::composer_media::choose_images(self.svg_previews(cx), window, cx);
+        let paths = crate::composer_media::choose_images(true, window, cx);
         cx.spawn_in(window, async move |this, cx| match paths.await {
             Ok(Some(paths)) => {
                 this.update_in(cx, |this, window, cx| this.take_paths(paths, window, cx))
@@ -569,11 +570,17 @@ impl Composer {
                         )),
                 );
                 let others = self.app.upgrade().is_some_and(|a| {
-                    let remote = &a.read(cx).remote;
-                    !remote.runners.is_empty() || !remote.services().is_empty()
+                    let t = a.read(cx);
+                    !t.remote.runners.is_empty() || !t.runs_on_services().is_empty()
                 });
+                let held = data
+                    .summary
+                    .as_ref()
+                    .is_some_and(|s| s.cloud_start.is_some());
                 if data.is_new && others {
                     row = row.child(self.render_runs_on_chip(cx));
+                } else if held {
+                    row = row.child(held_chip(cx)).child(chip_divider(cx));
                 } else if others {
                     // This Mac's thread, once there are other machines: which
                     // one it's on, and its menu to move it (machine_menu_rows).
@@ -1088,18 +1095,17 @@ impl Composer {
                 (t.runner_icon_symbol(Some(&runner)), tip)
             }
             None => match self.app.upgrade().and_then(|a| {
-                a.read(cx)
-                    .new_thread
-                    .picks
-                    .service
-                    .clone()
-                    .map(|s| a.read(cx).service_name_of(&s))
+                a.read(cx).new_thread.picks.service.clone().map(|s| {
+                    let name = a.read(cx).service_name_of(&s);
+                    if s == threadbear_core::cloud::CLOUD {
+                        format!("Runs on {name}, your own machine on Fly")
+                    } else {
+                        format!("Runs on {name}, a machine of its own")
+                    }
+                })
             }) {
                 // A virtual runner: a machine of its own for this thread.
-                Some(name) => (
-                    crate::icons::VIRTUAL_RUNNER,
-                    format!("Runs on {name}, a machine of its own"),
-                ),
+                Some(tip) => (crate::icons::VIRTUAL_RUNNER, tip),
                 None => (
                     self.app
                         .upgrade()
@@ -1547,6 +1553,33 @@ fn machine_slot() -> Div {
     let mut d = div().min_w_0();
     d.style().flex_shrink = Some(MACHINE_SHRINK);
     d
+}
+
+/// Where a thread held for Cloud is going. No menu: its card has the way back
+/// to this Mac (cloud_card.rs).
+fn held_chip(cx: &App) -> AnyElement {
+    h_flex()
+        .id("composer-runner-name")
+        .test_support()
+        .a11y_role(Role::GenericContainer)
+        .aria_label(threadbear_core::cloud::NAME)
+        .flex_none()
+        .gap(px(4.))
+        .h(px(26.))
+        .px(px(7.))
+        .child(
+            crate::icons::symbol(crate::icons::VIRTUAL_RUNNER)
+                .with_size(px(size::CHIP - 1.))
+                .text_color(style::faint_icon(cx)),
+        )
+        .child(
+            div()
+                .text_size(px(size::CHIP))
+                .text_color(style::quiet_text(cx))
+                .child(threadbear_core::cloud::NAME),
+        )
+        .tip("Waiting to start on Cloud")
+        .into_any_element()
 }
 
 fn chip_divider(cx: &App) -> impl IntoElement {

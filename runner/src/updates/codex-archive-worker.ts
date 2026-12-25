@@ -4,6 +4,7 @@
 // events can't reach it while it waits, so the flag is set here, even on a
 // crash.
 import { workerData, type MessagePort } from 'node:worker_threads';
+import { asked } from '../worker-end.ts';
 import type { WorkerReply } from './codex-integrity.ts';
 
 const { folder, pins, flag, port } = workerData as { folder: string; pins: Record<string, string>; flag: Int32Array; port: MessagePort };
@@ -15,7 +16,7 @@ process.once('exit', letGo);
 let reply: WorkerReply;
 try {
   const { lookAtCopy, toReply } = await import('./codex-integrity.ts');
-  reply = toReply(await lookAtCopy(folder, pins));
+  reply = toReply(await lookAtCopy(folder, pins, asked));
 } catch (e) {
   reply = { ok: false, error: (e as Error)?.message ?? String(e) };
 }

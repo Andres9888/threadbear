@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAX_CARDS, MAX_HELD, MAX_RELAY_SEQ, PICTURE_WAIT_MS, Relay, SCALE, isRelaySeq, mergeTail, relayEvents, type RelayRow, type RelayThreadRow } from '../../src/relay.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
+import { convexPoster } from '../../src/sync.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { RemoteThread, RemoteThreads } from '../../src/thread-index.ts';
@@ -94,7 +95,7 @@ test('a tail past what is held asks for the gap; one that overlaps just merges',
 });
 
 type Call = { kind: string; fn: string; args: Record<string, unknown> };
-type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; queueFails?: boolean | 'missing'; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown; remoteBody?: (args: Record<string, unknown>) => unknown; ownRunnerId?: string; isLocal?: (threadId: string) => boolean };
+type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; queueFails?: boolean | 'missing' | Error; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown; replyPicture?: () => unknown; remoteBody?: (args: Record<string, unknown>) => unknown; ownRunnerId?: string; isLocal?: (threadId: string) => boolean };
 function harness(opts: HarnessOpts = {}) {
   const calls: Call[] = [];
   const subs = new Map<string, { args: Record<string, unknown>; onUpdate: (v: unknown) => void; closed: boolean }[]>();
@@ -124,6 +125,7 @@ function harness(opts: HarnessOpts = {}) {
       post: async (kind, fn, args) => {
         calls.push({ kind, fn, args });
         if (fn === 'relay:picturesAtSeqs') return opts.pictures?.(args) ?? [];
+        if (fn === 'relay:replyPicture') return opts.replyPicture?.() ?? null;
         if (fn === 'sync:remoteBody') return opts.remoteBody?.(args) ?? null;
         if (fn === 'relay:remoteThread') return opts.row?.() ?? idle;
         if (fn === 'relay:remoteMessages' && opts.readMessages) return opts.readMessages(args);
@@ -142,6 +144,7 @@ function harness(opts: HarnessOpts = {}) {
         if (fn === 'relay:remoteMessages') return { messages: opts.rows ?? rows, hasMore: false };
         if (fn === 'relay:queueCommand') {
           if (opts.queueFails === 'missing') throw Object.assign(new Error('queue failed'), { data: { kind: 'notFound', message: 'no such thread' } });
+          if (opts.queueFails instanceof Error) throw opts.queueFails;
           if (opts.queueFails) throw new Error('Convex is away');
           return `cmd${++commandN}`;
         }
@@ -835,6 +838,53 @@ test("pictures uploaded for a command that couldn't be queued are discarded", as
   const h = harness({ queueFails: true });
   await assert.rejects(h.relay.call(T, 'threads.send', { threadId: T, text: 'x', images: [{ path: '/inbox/a.png' }, { path: '/inbox/b.png' }] }), /Convex is away/);
   assert.deepEqual(h.calls.find((c) => c.fn === 'relay:discardPictures')!.args, { key: 'owner', storageIds: ['st1', 'st2'] });
+});
+
+// 22 Dec 2026: the other Mac had the message, and the app said it couldn't be reached.
+test('a send whose confirmation was lost says it may have arrived, and one that was refused or never left does not', async () => {
+  const coded = (code: string, syscall?: string) => Object.assign(new Error(code), { code, ...(syscall ? { syscall } : {}) });
+  const drops = (cause: unknown) => async (): Promise<Response> => { throw new TypeError('fetch failed', { cause }); };
+  const stalled = (status: number) => new Response(new ReadableStream({ start: (c) => c.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError')) }), { status });
+  const cases: { name: string; fetch: () => Promise<Response>; unsure: boolean }[] = [
+    { name: 'timed out', fetch: async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); }, unsure: true },
+    { name: 'reset while waiting', fetch: drops(coded('ECONNRESET', 'read')), unsure: true },
+    { name: 'socket closed', fetch: drops(coded('UND_ERR_SOCKET')), unsure: true },
+    { name: 'reply cut short', fetch: async () => new Response('{"status":"succ', { status: 200 }), unsure: true },
+    { name: 'reply without a status', fetch: async () => Response.json(null), unsure: true },
+    { name: "a proxy's gateway page", fetch: async () => new Response('<html>', { status: 504 }), unsure: true },
+    { name: 'a reply with garbled headers', fetch: drops(coded('HPE_INVALID_HEADER_TOKEN')), unsure: true },
+    { name: 'a reply with too many headers', fetch: drops(coded('UND_ERR_HEADERS_OVERFLOW')), unsure: true },
+    { name: "a proxy's own JSON error", fetch: async () => Response.json({ status: 'error', message: 'upstream timeout' }, { status: 504 }), unsure: true },
+    { name: 'the secure connection cut off', fetch: drops(coded('ERR_SSL_UNEXPECTED_EOF_WHILE_READING')), unsure: true },
+    // The status said no: a body that then never comes doesn't change that.
+    { name: 'not found, its body stalled', fetch: async () => stalled(404), unsure: false },
+    { name: "the backend's own failure, its body stalled", fetch: async () => stalled(560), unsure: false },
+    { name: 'a good answer, its body stalled', fetch: async () => stalled(200), unsure: true },
+    { name: 'no such host', fetch: drops(coded('ENOTFOUND', 'getaddrinfo')), unsure: false },
+    { name: 'refused at the door', fetch: drops(coded('ECONNREFUSED', 'connect')), unsure: false },
+    // Node gives the AggregateError its first error's code, with no syscall.
+    { name: 'no address connected', fetch: drops(Object.assign(new AggregateError([coded('ETIMEDOUT', 'connect'), coded('EHOSTUNREACH', 'connect')]), { code: 'ETIMEDOUT' })), unsure: false },
+    { name: 'connect timed out', fetch: drops(coded('UND_ERR_CONNECT_TIMEOUT')), unsure: false },
+    { name: 'the backend threw', fetch: async () => Response.json({ status: 'error', errorMessage: 'Server Error' }), unsure: false },
+    { name: 'the backend threw, as a 560', fetch: async () => Response.json({ status: 'error', errorMessage: 'Server Error' }, { status: 560 }), unsure: false },
+    { name: 'not found', fetch: async () => new Response('<html>', { status: 404 }), unsure: false },
+  ];
+  for (const c of cases) {
+    // Through the real poster, so what it does to the failure is tested too.
+    const queueFails = await convexPoster('https://x.convex.cloud', c.fetch as typeof fetch)('mutation', 'relay:queueCommand', {}).then(
+      () => assert.fail(`${c.name}: should have failed`),
+      (e: unknown) => e as Error,
+    );
+    const h = harness({ queueFails });
+    await assert.rejects(h.relay.call(T, 'threads.send', { threadId: T, text: 'Go' }), (e: RpcError) => {
+      assert.deepEqual(e.data, c.unsure ? { mayHaveArrived: true } : undefined, c.name);
+      assert.match(e.message, c.unsure ? /mac-mini may still get it/ : /^Couldn't reach mac-mini through Convex: /, c.name);
+      return true;
+    });
+    assert.equal(h.calls.filter((x) => x.fn === 'relay:queueCommand').length, 1, `${c.name}: never queued again`);
+    // Only what would be made twice: a stop, or a read, is fine to ask again.
+    await assert.rejects(h.relay.call(T, 'threads.interrupt', { threadId: T }), (e: RpcError) => e.data === undefined && /^Couldn't reach mac-mini/.test(e.message), c.name);
+  }
 });
 
 test("a change answers with the thread, as the app decodes any runner's threads.update", async () => {
@@ -1787,6 +1837,54 @@ test('a backend from before API 87 is never asked, and messages stay as their wo
   assert.equal(h.subs.get('relay:picturesAtSeqs'), undefined);
   await assert.rejects(h.relay.readFile('mac-mini', '/Users/b/inbox/p3-1.png'), /kept there for now/);
   await assert.rejects(h.relay.readFile('mac-mini', place(3, 1).path), /kept there for now/);
+});
+
+// A picture an agent shows in its reply there: asked for by the thread, the
+// reply's row and the address as written.
+const replyPlace = (seq: number, src: string, id = T) => `threadbear-relay:${id}/${seq}/Reply ${src}`;
+const replyReads = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.fn === 'relay:replyPicture');
+
+test("files.read answers a reply's picture on another runner by its reply and address", async () => {
+  const h = harness({ apiVersion: PICTURES, replyPicture: () => ({ url: 'https://files.example/chart', mediaType: 'image/png' }) });
+  const path = replyPlace(5, '/Users/b/my shots/chart.png');
+  const read = await h.relay.readFile('mac-mini', path);
+  assert.equal(Buffer.from(read.data, 'base64').toString(), 'bytes at https://files.example/chart');
+  assert.deepEqual([read.path, read.mediaType, read.truncated], [path, 'image/png', false]);
+  assert.deepEqual(replyReads(h).map((c) => c.args), [{ key: 'owner', threadId: T, seq: 5, src: '/Users/b/my shots/chart.png' }]);
+  // Only of a thread that runner has.
+  await assert.rejects(h.relay.readFile('mac-mini', replyPlace(5, '/Users/b/chart.png', 'other')), /kept there for now/);
+  await assert.rejects(h.relay.readFile('elsewhere', path), /kept there for now/);
+  assert.equal(replyReads(h).length, 1);
+});
+
+test("a new reply's picture is waited for while it goes up; an old one that never went says so at once", async () => {
+  const text = '![c](/Users/b/c.png)';
+  const said: RelayRow[] = [{ seq: 3, role: 'assistant', text, turn: 'aaaa1111', at: ago(3600) }, { seq: 5, role: 'assistant', text, turn: 'aaaa1111', at: ago(5) }];
+  let up: unknown = null;
+  const h = harness({ apiVersion: PICTURES, rows: said, replyPicture: () => up });
+  await h.relay.call(T, 'threads.events', { threadId: T });
+  await assert.rejects(h.relay.readFile('mac-mini', replyPlace(3, '/Users/b/c.png')), /didn't reach Convex from mac-mini/);
+  assert.equal(replyReads(h).length, 1);
+  const pass = async () => {
+    await settle();
+    h.clock.advance(2_000);
+    await settle();
+  };
+  const reading = h.relay.readFile('mac-mini', replyPlace(5, '/Users/b/c.png'));
+  await pass();
+  up = { url: 'https://files.example/late', mediaType: 'image/png' };
+  await pass();
+  assert.equal(Buffer.from((await reading).data, 'base64').toString(), 'bytes at https://files.example/late');
+  // One that never comes is given up on.
+  up = null;
+  const never = assert.rejects(h.relay.readFile('mac-mini', replyPlace(5, '/Users/b/c.png')), /didn't reach Convex from mac-mini/);
+  for (let i = 0; i < 11; i++) await pass();
+  await never;
+});
+
+test("a reply's picture says why when Convex can't be asked", async () => {
+  const h = harness({ apiVersion: PICTURES, replyPicture: () => { throw new Error('fetch failed'); } });
+  await assert.rejects(h.relay.readFile('mac-mini', replyPlace(5, '/Users/b/c.png')), /Couldn't get that picture from Convex: fetch failed/);
 });
 
 test('messages without pictures cost no read', async () => {

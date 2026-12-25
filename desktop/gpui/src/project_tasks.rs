@@ -77,7 +77,7 @@ pub(crate) enum TaskMenuAction {
     },
     SortProjects(crate::task_workspace::ProjectSort),
     FilterProjects(crate::task_workspace::ProjectFilter),
-    SortTasks(threadbear_core::task_view::TaskSort),
+    SortTasks(threadbear_core::task_table::TaskSort),
     GroupTasks(threadbear_core::task_view::TaskGroup),
     LayTasksOut(threadbear_core::task_calendar::TaskLayout),
     ToggleShown(crate::task_workspace::Shown),
@@ -167,6 +167,8 @@ pub(crate) struct TasksState {
     pub(crate) closing_going: HashSet<String>,
     /// The task panel's work card: presses on their way (task_work_card.rs).
     pub(crate) work: crate::task_work_card::TaskWorkState,
+    /// Ask librarian's box in the task panel (task_librarian.rs).
+    pub(crate) librarian: crate::task_librarian::LibrarianState,
     /// Each project's new-task field, made the first time its page draws.
     pub(crate) adding: HashMap<String, (Entity<InputState>, Subscription)>,
     /// Projects whose Done group is open on the page.
@@ -1201,6 +1203,9 @@ impl Threadbear {
                     Err(error) => {
                         if this.tasks.generation == expected_gen {
                             this.replace_task(before);
+                            // An open thread's receipts follow it back.
+                            this.tasks.generation += 1;
+                            this.notify_task_panes(cx);
                         } else {
                             this.load_project_tasks(cx);
                         }
@@ -1271,6 +1276,7 @@ impl Threadbear {
                     crate::task_workspace::Shown::Closed => &mut saved.task_show_closed,
                     crate::task_workspace::Shown::SubtaskRows => &mut saved.task_subtask_rows,
                     crate::task_workspace::Shown::AgentAdded => &mut saved.task_hide_agent_added,
+                    crate::task_workspace::Shown::ChangedColumn => &mut saved.task_changed_column,
                 };
                 *switch = Some(!switch.unwrap_or(false));
                 self.save_settings_soon(cx);

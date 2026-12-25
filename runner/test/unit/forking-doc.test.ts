@@ -38,7 +38,7 @@ test("forking.md's iPhone row names every iPhone script that names the app", () 
   const row = iPhoneRow();
   const r = spawnSync('git', ['grep', '-l', '-I', '-E', '-e', String.raw`com\.mikecann\.threadbear([^.a-zA-Z]|$)|4DTAZSZL6B`, '--', 'ios/scripts'], { cwd: REPO, encoding: 'utf8' });
   const files = r.stdout.split('\n').filter(Boolean);
-  assert.ok(files.includes('ios/scripts/install-phone.sh'), 'the search finds them');
+  assert.ok(files.includes('ios/scripts/sim-shots.sh'), 'the search finds them');
   const missing = files.filter((f) => !row.includes(`\`${f}\``));
   assert.deepEqual(missing, [], `name these in docs/forking.md's iPhone row: ${missing.join(', ')}`);
 });

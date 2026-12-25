@@ -12,6 +12,7 @@ import { RpcServer } from '../../src/rpc.ts';
 import { RunnerClient } from '../../src/client.ts';
 import { readRunnerJson, readToken, writeRunnerJson } from '../../src/config.ts';
 import { nullLogger } from '../../src/log.ts';
+import { runnerArchive } from '../../src/archive-access.ts';
 import { threadKey } from '../../src/rpc-auth.ts';
 import { GATED_READS, CallerGate } from '../../src/rpc-gate.ts';
 import { Scheduler, scheduleMethods } from '../../src/schedules.ts';
@@ -192,6 +193,10 @@ for (const mode of MODES) {
         ['runners.shareLogins', { runnerId: 'cb921b2447ea', on: true }],
         ['runners.setMemoryAccess', { runnerId: 'cb921b2447ea', on: true }],
         ['runners.memoryAccess', {}],
+        ['runners.archiveAccess', {}],
+        ['runners.setArchiveAccess', { runnerId: 'cb921b2447ea', on: false }],
+        ['runners.setArchiveSearch', { runnerId: 'cb921b2447ea', on: true }],
+        ['runners.clearArchive', { runnerId: 'cb921b2447ea' }],
         ['panels.convexKey', { threadId: me.id, panelId: 'x' }],
         ['no.such.method', {}],
       ];
@@ -211,6 +216,29 @@ for (const mode of MODES) {
     }
   });
 }
+
+test("no thread, Full access too, lets a computer share its threads or search the others', stops one or clears what it sent; a terminal does", async () => {
+  const done: string[] = [];
+  const BRUCE = 'cb921b2447ea';
+  const row = { runnerId: BRUCE, name: 'bruce', live: true, shares: false, searches: false, textBytes: 0, indexBytes: 0, files: 0, allowance: 1, said: null };
+  const methods = { 'runners.archiveAccess': () => ({ runners: [row] }), 'runners.setArchiveAccess': () => (done.push('set'), row), 'runners.setArchiveSearch': () => (done.push('search'), row), 'runners.clearArchive': () => (done.push('clear'), row) };
+  const { h, server, token, url } = await serve({ methods });
+  const ask = (c: RunnerClient, ...words: string[]) => runnerArchive(c, [BRUCE, ...words], { yes: true, json: false }, () => {}, () => 2);
+  try {
+    for (const mode of ['ask', 'auto', 'full'] as const) {
+      const c = await as(url, token, thread(h, mode).id);
+      for (const words of [['share', 'on'], ['share', 'off'], ['search', 'on'], ['search', 'off'], ['clear']]) await assert.rejects(ask(c, ...words), mode === 'full' ? /is the user's to do/ : /./, `${mode} ${words.join(' ')}`);
+      c.close();
+    }
+    assert.deepEqual(done, []);
+    const mine = await RunnerClient.connect(url, token);
+    for (const words of [['share', 'on'], ['share', 'off'], ['search', 'on'], ['search', 'off'], ['clear']]) assert.equal(await ask(mine, ...words), 0);
+    assert.deepEqual(done, ['set', 'set', 'search', 'search', 'clear']);
+    mine.close();
+  } finally {
+    await server.close();
+  }
+});
 
 test('every read the gate lets through is a real read, not a change', () => {
   for (const m of GATED_READS) assert.doesNotMatch(m.split('.').pop()!, /^(create|update|delete|set|save|respond|press|trust|run|pair|revoke|restart|answer|edit|share|move|merge|send|refresh)/i, m);

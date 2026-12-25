@@ -19,6 +19,7 @@ import { plainShell } from './system-tools.ts';
 import type { WorktreePatch } from './patches.ts';
 import { inBackground } from './background.ts';
 import { mainCheckoutOf as linkedMainCheckout } from './patch-trust.ts';
+import { dotDirOf } from './worktree-json.ts';
 import { untrustedGit, verifyGitObjects } from './safe-git.ts';
 import { isHeldUnvouched, recordLandedMain } from './main-vouch.ts';
 import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
@@ -257,7 +258,7 @@ export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   const made = making.then(async (): Promise<MadeWorktree> => {
     const m = await makeWorktreeNow(opts);
     if (!m.ok) return m;
-    const primary = path.dirname(path.dirname(m.patchFile));
+    const primary = dotDirOf(m.patchFile);
     const dirs = await worktreePatchDirs(m.worktree.path, m.cwd, primary, m.worktree.base);
     const asGitDirs: { dir: string; asGit?: AsGit }[] = [];
     let primaryAsGit: AsGit | undefined;
@@ -560,7 +561,8 @@ async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree>
   }
   const base = await gitOut(mainCheckout, ['rev-parse', '--verify', `refs/heads/${MAIN}`]);
   if (!base) return { ok: false, reason: `couldn't read ${MAIN} in ${mainCheckout}` };
-  const patchFile = path.relative(top, realpath(opts.patch.file));
+  // With `/` on Windows too: the record is one that can move to another machine.
+  const patchFile = path.relative(top, realpath(opts.patch.file)).split(path.sep).join('/');
   const done = (where: string): MadeWorktree => ({
     ok: true,
     worktree: { repo, mainCheckout, path: where, branch, base, ...(keep ? { keep } : {}), patchFile },
@@ -1093,12 +1095,13 @@ async function landPinned(
   if (opts.sayWhenStopped) for (const s of pinSignals) process.once(s, onPinSignal);
   let release: (() => Promise<void>) | undefined;
   const wait = { waitedSeconds: 0, lockGapSeconds: 0 };
+  const waitingSince = Date.now();
   try {
     release = await lockLanding(
       wait,
       path.join(common, 'threadbear-land.lock'),
       out,
-      () => waitingLine(common, timesFile, undefined) + longWait(asked),
+      () => waitingLine(common, timesFile, { waitingSince }) + longWait(asked),
       () => false,
       pinStop.signal,
     );
@@ -1674,6 +1677,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
     if (opts.sayWhenStopped) for (const s of signals) process.once(s, stopped);
     const wait = { waitedSeconds: 0, lockGapSeconds: 0 };
     let waitTimedOut = false;
+    const waitingSince = Date.now();
     try {
       // Landed with its group meanwhile: it stops waiting too. The lock had
       // nothing left for it to do (its own worktree is moved below), and on
@@ -1683,7 +1687,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
         wait,
         path.join(common, 'threadbear-land.lock'),
         out,
-        () => waitingLine(common, timesFile, entry) + longWait(asked),
+        () => waitingLine(common, timesFile, entry ?? { waitingSince }) + longWait(asked),
         () => !!refused() || !!landedMeanwhile() || !!(clashed ??= clash?.()),
         waitStop.signal,
         () => { waitTimedOut = true; },
@@ -4074,8 +4078,7 @@ async function landLocked(
 // pushAfterLanding). On 17 Nov main here was 36 commits ahead of GitHub's
 // and GitHub's 9 hours stale: GitHub's main had three commits of its own,
 // so scripts/sync-main.sh needed the landing lock, and with landings queued
-// all afternoon it waited over an hour and never got it (lockf isn't a fair
-// queue). The landing's own holder has the lock already, so it does it:
+// all afternoon it waited over an hour and never got it. The landing's own holder has the lock already, so it does it:
 //
 // - GitHub's main is behind this one: push.
 // - GitHub's has moved too: merge it in (a merge, never a rebase, so main

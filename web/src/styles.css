@@ -240,6 +240,8 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 .worked > summary .chev, .tool-line .chev { flex: none; width: 11px; height: 11px; margin-left: 4px; color: var(--faint-icon); transition: transform 0.14s ease; }
 .worked[open] > summary .chev, .tool-line .chev.open { transform: rotate(90deg); }
 .worked-body { margin: 2px 0 6px 18px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); }
+/* What the agent said on the way keeps its colour, as on the desktop: only the tool lines are grey. */
+.worked-body .md { color: var(--text); }
 .tool-run { color: var(--muted); font-size: 14px; line-height: 20px; }
 .tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .tools li.tool-static {
@@ -466,6 +468,21 @@ button.fold:hover > svg:last-child, button.fold:focus-visible > svg:last-child {
 .row .mark.unread { background: var(--accent); }
 .row .mark.needs { background: var(--orange); }
 .row .shared { width: 12px; height: 12px; color: var(--faint); flex: none; }
+/* The task a thread in the Inbox stands for, before its place. */
+.row .task-tag { display: inline-flex; gap: 4px; margin-right: 6px; padding: 0 4px; border-radius: 4px; background: var(--hover); font-size: 11px; font-variant-numeric: tabular-nums; }
+.row .task-tag:hover { color: var(--text); text-decoration: underline; }
+.row .task-tag .late { color: var(--red); }
+.row .task-tag .today { color: var(--orange); }
+/* A task's circle stands in the gutter, so its title lines up with the
+   threads' under it. */
+.inbox-tasks li { position: relative; }
+.inbox-tasks .task-tick { position: absolute; z-index: 1; left: -1px; top: 3px; width: 19px; height: 24px; }
+/* A finger's room round it. */
+.inbox-tasks .task-tick::after { content: ''; position: absolute; inset: -3px -1px -12px -7px; }
+.lists .tasks-problem { padding: 3px 10px 3px 18px; }
+.inbox-tasks .task-tick:hover .task-mark { color: var(--added-text); }
+.row .when.late { color: var(--red); }
+.row .when.today { color: var(--orange); }
 .list.note, .list .note { padding: 3px 10px 5px 18px; font-size: 12.5px; color: var(--faint); }
 .more-row { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; border-radius: 8px; padding: 5px 10px 5px 18px; font-size: 12.5px; color: var(--muted); text-align: left; }
 .more-row:hover { background: var(--hover); color: var(--text); }
@@ -730,6 +747,15 @@ a.task-body:hover { text-decoration: none; }
 .picture-chip svg { width: 12px; height: 12px; flex: none; }
 .md a.card-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px 0 5px; border-radius: 6px; background: var(--hover); border: 1px solid var(--line-strong); font-size: 0.87em; line-height: 1.5; color: var(--text); text-decoration: none; white-space: nowrap; vertical-align: 1px; }
 .md a.card-chip svg { width: 12px; height: 12px; flex: none; color: var(--muted); }
+/* A PR a message names (pr-pill.tsx), in the Mac's colours (style.rs pr_tab). */
+.md a.pr-pill { --pr-tab: light-dark(#6e7781, #6e7681); display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 20px; padding-right: 6px; border-radius: 5px; overflow: hidden; background: var(--fill); font-size: 13px; font-weight: 400; font-style: normal; line-height: 20px; color: var(--text); text-decoration: none; white-space: nowrap; vertical-align: -0.5px; }
+.md a.pr-pill:hover { background: var(--line-strong); }
+.md a.pr-pill.pr-open { --pr-tab: light-dark(#1a7f37, #238c43); }
+.md a.pr-pill.pr-merged { --pr-tab: light-dark(#8250df, #8957e5); }
+.md a.pr-pill.pr-closed { --pr-tab: light-dark(#cf222e, #da3633); }
+.pr-tab { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; background: var(--pr-tab); color: #fff; }
+.pr-tab svg { width: 12px; height: 12px; stroke-width: 1.6; }
+.pr-words { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .share-panel { width: 370px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .share-panel .row-line { display: flex; align-items: center; gap: 10px; }
 .share-panel h3 { margin: 0; font-size: 14px; flex: 1; }
@@ -1169,7 +1195,7 @@ a.lab-review-head:hover { color: var(--muted); }
 .workspace header, .capture-task > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .workspace-list > header .muted, .task-history header .muted { margin-right: auto; }
 .workspace-list > header input { width: clamp(110px, 15vw, 230px); }
-.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .day-cal-day, .day-cal-turn, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-joiner, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
+.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .day-cal-day, .day-cal-turn, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-joiner, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example, .librarian-task, .librarian-send) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
 .workspace select { max-width: 45%; }
 .workspace button:not(:disabled, .btn.primary, .menu-choice, .day-cal-day):hover { color: var(--link); }
 .workspace button.save-task:not(:disabled), .workspace button[aria-pressed=true] { color: var(--link); background: var(--accent-soft); border-color: transparent; }
@@ -1210,6 +1236,32 @@ a.lab-review-head:hover { color: var(--muted); }
 .task-history h2 { margin: 10px 0; }
 .task-history .history-filter { border-top: 1px solid var(--line); margin: 20px 0 6px; padding: 14px 0; }
 .task-history p { margin: 5px 0 8px; white-space: pre-wrap; }
+/* The librarian's box under the open task's bar (task-librarian-view.tsx), as the Mac's. */
+.task-history .ask-librarian { font-size: 13px; padding: 4px 9px; font-weight: 500; }
+.task-history .ask-librarian.on { border-color: var(--accent); }
+.librarian-box { margin: 10px calc(-1 * clamp(14px, 2vw, 32px)) 0; padding: 10px clamp(14px, 2vw, 32px); border-block: 1px solid var(--line); background: var(--fill); font-size: 13.5px; line-height: 1.5; }
+.librarian-turns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-height: 260px; margin-bottom: 8px; overflow-y: auto; }
+.task-history .librarian-box p { margin: 0; }
+.task-history .librarian-turn p + p { margin-top: 4px; }
+.librarian-task { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 0 6px; border: 0; border-radius: 5px; background: var(--hover); color: var(--text); font: inherit; line-height: 1.5; text-align: left; vertical-align: bottom; }
+.librarian-task span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.librarian-task .task-mark { width: 12px; height: 12px; animation: none; }
+.librarian-problem, .librarian-working { display: flex; align-items: flex-start; gap: 6px; }
+.librarian-working { align-items: center; color: var(--muted); }
+.task-history .librarian-problem svg { flex: none; width: 13px; height: 13px; margin-top: 4px; color: var(--orange); }
+.librarian-presses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.librarian-presses .btn { max-width: 100%; font-size: 13px; white-space: normal; text-align: left; }
+.librarian-presses .btn.quiet { background: none; border-color: transparent; color: var(--muted); }
+.task-history .librarian-line { display: flex; align-items: center; gap: 6px; margin: 0; }
+.librarian-problem + .librarian-line { margin-top: 8px; }
+.librarian-line .clear { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; }
+.librarian-line .clear:hover { background: var(--hover); }
+.librarian-field { display: flex; flex: 1; align-items: flex-end; gap: 6px; min-width: 0; padding: 4px 5px 4px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
+.librarian-field:focus-within { border-color: var(--accent); }
+.workspace .librarian-field textarea { field-sizing: content; min-width: 0; max-height: 120px; margin: 0; padding: 2px 0; flex: 1; border: 0; background: none; outline: none; resize: none; line-height: 20px; }
+.librarian-send { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); }
+.librarian-send:disabled { opacity: 0.4; }
+.task-history .librarian-send svg { width: 13px; height: 13px; color: #fff; }
 /* The activity timeline, as the Mac's drawer: a mark on a rail, a sentence, the comment under it. */
 .activity-rail { list-style: none; margin: 6px 0 0; padding: 0; }
 .activity-turn { display: flex; gap: 9px; position: relative; padding-bottom: 14px; }

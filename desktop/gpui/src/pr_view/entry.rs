@@ -1,17 +1,21 @@
-// What you can do with a comment on a PR: the buttons that come up over it
-// (Quote, react, and a menu), its reactions, a comment of yours on its way,
-// and the line above what's new since you last looked.
+// What every comment on a PR has, in Activity or under a line of code: who
+// wrote it and when, the buttons that come up over it (Quote, react, and a
+// menu) and its reactions. Also a comment of yours on its way, and the line
+// above what's new since you last looked.
 
 use super::parts::{avatar, held_pictures, rail_row, Place, RAIL};
 use super::reply_state::Held;
-use crate::highlights::{icon, tipped, MenuAction, MenuItem, SidePane};
+use crate::highlights::{icon, tipped, tipped_as, MenuAction, MenuItem, SidePane};
 use crate::style::{self, px};
 use gpui_kit::component::{h_flex, v_flex, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use threadbear_core::pr_activity::activity_key;
+use threadbear_core::chrono::Local;
+use threadbear_core::inbox::parse_ms;
+use threadbear_core::pr_activity::{self as act, activity_key};
+use threadbear_core::pr_code::{is_new, list_said};
 use threadbear_core::pr_reply::{self as rules, ActivitySort, REACTIONS};
-use threadbear_core::pull_requests::{PrActivity, PrView};
+use threadbear_core::pull_requests::PrActivity;
 
 /// What a comment's menus do to it.
 #[derive(Clone, Debug)]
@@ -27,6 +31,59 @@ pub(super) fn entry_group(key: &str) -> SharedString {
 }
 
 impl SidePane {
+    /// Who wrote an entry, what they did and when.
+    pub(super) fn entry_head(
+        &mut self,
+        place: Place<'_>,
+        a: &PrActivity,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = place.p;
+        let verdict_colour = match a.review.as_deref() {
+            Some("approved") => style::added_text(cx),
+            Some("changes") => style::failed_text(cx),
+            _ => p.secondary,
+        };
+        // Only a reply says so: anything else new has a line above it.
+        let new = a.kind == "line" && a.code.is_none() && is_new(a, self.reply(place.url).seen);
+        h_flex()
+            .min_w_0()
+            .gap(px(6.))
+            .items_center()
+            .text_size(px(style::size::LABEL))
+            .child(
+                div()
+                    .font_semibold()
+                    .text_color(p.fg)
+                    .child(a.author.clone()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(verdict_colour)
+                    .child(act::verdict_words(a)),
+            )
+            .children(age(place, &activity_key(a), &a.at, &a.at).map(|t| {
+                h_flex()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(div().text_color(p.faint).child("·"))
+                    .child(t)
+            }))
+            .when(new, |s| {
+                s.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(style::size::DETAIL))
+                        .font_medium()
+                        .text_color(style::link_text(cx))
+                        .child("New"),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Quote, react and the menu, over an entry while the pointer's on it.
     pub(super) fn entry_tools(
         &mut self,
@@ -70,7 +127,7 @@ impl SidePane {
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 let items = this.reaction_menu(&url, &key);
-                this.open_pr_menu(&url, items, under(e), window, cx);
+                this.open_pr_menu(&url, items, super::under(e), window, cx);
             }))
         });
         let more = {
@@ -81,7 +138,7 @@ impl SidePane {
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 let items = this.entry_menu(&url, &key);
-                this.open_pr_menu(&url, items, under(e), window, cx);
+                this.open_pr_menu(&url, items, super::under(e), window, cx);
             }))
         };
         h_flex()
@@ -282,46 +339,59 @@ impl SidePane {
             .is_some_and(|ui| ui.reply.held.is_some() || !ui.reply.posted.is_empty())
     }
 
-    /// Those comments, as they'll look, in the order Activity runs.
-    pub(super) fn sent_entries(
+    /// Comments of yours pressed and not read back yet, the oldest first, and
+    /// where each has got to: those going under a line of code, or on the PR.
+    pub(super) fn list_sent(
         &mut self,
-        place: Place<'_>,
-        pr: &PrView,
-        alone: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let newest = self.prs.sort() == ActivitySort::Newest;
-        let ui = self.reply(place.url);
-        let mut sent: Vec<(Held, &'static str)> = ui
-            .posted
-            .iter()
-            .map(|h| (h.clone(), "commented · now"))
-            .collect();
-        if let Some(held) = &ui.held {
-            let words = if held.sending {
+        url: &str,
+        thread: Option<&str>,
+    ) -> Vec<(Held, &'static str)> {
+        let ui = self.reply(url);
+        let held = ui.held.iter().map(|h| {
+            let words = if h.sending {
                 "posting…"
             } else {
                 "posting in a moment"
             };
-            sent.push((held.clone(), words));
+            (h, words)
+        });
+        ui.posted
+            .iter()
+            .map(|h| (h, "commented · now"))
+            .chain(held)
+            .filter(|(h, _)| h.thread() == thread)
+            .map(|(h, words)| (h.clone(), words))
+            .collect()
+    }
+
+    /// You, as the PR's comments have you.
+    pub(super) fn signed_in(&self, url: &str) -> PrActivity {
+        let me = self
+            .prs
+            .ready(url)
+            .and_then(|pr| list_said(&pr.activity).rev().find(|a| a.mine));
+        PrActivity {
+            kind: "comment".into(),
+            author: me.map_or_else(|| "You".into(), |a| a.author.clone()),
+            avatar: me.and_then(|a| a.avatar.clone()),
+            mine: true,
+            ..Default::default()
         }
+    }
+
+    /// Those on the PR itself, as they'll look, in the order Activity runs.
+    pub(super) fn sent_entries(
+        &mut self,
+        place: Place<'_>,
+        alone: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let newest = self.prs.sort() == ActivitySort::Newest;
+        let mut sent = self.list_sent(place.url, None);
         if newest {
             sent.reverse();
         }
-        let me = pr.activity.iter().rev().find(|a| a.mine);
-        let who = PrActivity {
-            kind: "comment".into(),
-            author: me.map_or_else(|| "You".into(), |a| a.author.clone()),
-            body: String::new(),
-            at: String::new(),
-            review: None,
-            bot: false,
-            avatar: me.and_then(|a| a.avatar.clone()),
-            id: None,
-            url: None,
-            mine: true,
-            reactions: Vec::new(),
-        };
+        let who = self.signed_in(place.url);
         let n = sent.len();
         sent.into_iter()
             .enumerate()
@@ -377,10 +447,35 @@ impl SidePane {
     }
 }
 
-/// Just under a click, for its menu.
-fn under(e: &ClickEvent) -> Point<Pixels> {
-    let at = e.position();
-    point(at.x, at.y + px(12.))
+/// How long ago, from `first` to `last` for a run, with the full time on
+/// hover.
+pub(super) fn age(place: Place<'_>, key: &str, first: &str, last: &str) -> Option<AnyElement> {
+    let words = act::describe_age_range(first, last, place.now);
+    if words.is_empty() {
+        return None;
+    }
+    let full = |at: &str| parse_ms(at).map(|ms| threadbear_core::schedules::full_time(ms, &Local));
+    let tip = match (full(first), full(last)) {
+        (Some(a), Some(b)) if a != b => format!("{a} – {b}"),
+        (Some(a), _) | (None, Some(a)) => a,
+        (None, None) => words.clone(),
+    };
+    Some(
+        tipped_as(
+            div()
+                .id(SharedString::from(format!(
+                    "pr-act-time-{}-{key}",
+                    place.url
+                )))
+                .flex_none()
+                .text_size(px(style::size::DETAIL))
+                .text_color(place.p.faint)
+                .child(words),
+            tip,
+            Role::GenericContainer,
+        )
+        .into_any_element(),
+    )
 }
 
 /// "New since you last looked", across the pane.

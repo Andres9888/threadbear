@@ -31,11 +31,17 @@ struct InboxView: View {
     /// How far the list's pulled down, for the bear peeking over it. Only the
     /// bear reads it, so a pull redraws the bear and not the whole list.
     @State private var pull = PullState()
+    /// The tasks over the Inbox's threads (InboxTaskRows.swift), and whether
+    /// all of them show.
+    @State private var tasks = TasksStore(defaults: nil)
+    @State private var taskSheets = InboxTaskSheets()
+    @State private var allTasks = false
 
     var body: some View {
         NavigationStack(path: $path) {
             inbox
                 .toolbar(.hidden, for: .navigationBar)
+                .modifier(InboxTasksHost(store: tasks, sheets: taskSheets))
         }
         .overlay(alignment: .bottom) { BottomToasts() }
         // Reserve space for the last row and keep Undo above the bar.
@@ -336,8 +342,11 @@ struct InboxView: View {
         let count = model.count(section)
         if section == .inbox {
             let threads = model.threads(section)
-            if !threads.isEmpty {
-                Section { rows(threads) } header: { heading(section) }
+            if !threads.isEmpty || !tasks.inboxTasks.isEmpty {
+                Section {
+                    InboxTaskRows(store: tasks, sheets: taskSheets, all: $allTasks)
+                    rows(threads)
+                } header: { heading(section) }
             } else if model.sections.isInboxZero {
                 // In the Inbox's place, so anything still running sits under it.
                 InboxZeroView(celebrating: model.inboxJustCleared)
@@ -452,8 +461,9 @@ struct InboxView: View {
         // A plain row, not a NavigationLink: the Mac's rows have no
         // chevron, and the status sits where it would go.
         let under: PhoneSection = running ? .running : scheduled ? .hibernating : starred ? .starred : .inbox
+        let task = under == .inbox ? tasks.inboxHeld[thread.threadId] : nil
         Button { path.append(thread.threadId) } label: {
-            ThreadRow(thread: thread, underRunning: running, wake: scheduled ? model.wakes[thread.threadId] : nil, asleep: asleep)
+            ThreadRow(thread: thread, underRunning: running, wake: scheduled ? model.wakes[thread.threadId] : nil, asleep: asleep, held: task)
                 .reportsFrame(RowFrames.row(thread.threadId, under: under), to: model.rowFrames)
                 // Flying here from another heading: the picture stands in until it lands.
                 .opacity(model.flights[thread.threadId] == nil ? 1 : 0)
@@ -493,6 +503,9 @@ struct InboxView: View {
             }
             Button { model.archive(thread.threadId) } label: { Label("Archive", systemImage: "archivebox") }
             Button { renameTarget = thread } label: { Label("Rename…", systemImage: "pencil") }
+            if let task = task?.task {
+                Button { taskSheets.open = .init(id: task.id) } label: { Label("Open Task #\(task.number)", systemImage: "checklist") }
+            }
             if thread.unread || thread.needsYou {
                 Button { perform(thread, .markSeen) } label: { Label("Mark as read", systemImage: "envelope.open") }
             }
@@ -626,6 +639,8 @@ struct ThreadRow: View {
     var wake: PhoneSchedule?
     /// Under Starred and hibernating: a moon says so, as there's no heading to.
     var asleep = false
+    /// The task it stands for in the Inbox, which isn't listed over the threads.
+    var held: InboxTasks.Held?
 
     /// Room on the left for the gutter mark; the trailing edge like the Mac's.
     static let insets = EdgeInsets(top: 6, leading: 28, bottom: 6, trailing: 16)
@@ -670,6 +685,7 @@ struct ThreadRow: View {
                                 .font(.footnote)
                                 .accessibilityLabel(thread.bylineText ?? startedBy.label)
                         }
+                        if let held { ThreadTaskTag(held: held, today: TaskDay(date: model.now)) }
                         Text(line2)
                             .font(.subheadline)
                             .lineLimit(1)

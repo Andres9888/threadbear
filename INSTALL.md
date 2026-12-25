@@ -1,11 +1,21 @@
 # Installing Threadbear (for an agent)
 
 You're an agent (Claude Code, Codex or similar) installing Threadbear on the
-Mac you're running on, for the person you're working with. Follow these steps
-in order. Stop and ask them at the points marked **Ask**; everything else you
+computer you're running on, for the person you're working with. It can be a
+Mac, or a Windows or Linux PC with no Mac anywhere. Follow these steps in
+order; they're written for a Mac, and "On Windows" and "On Linux" say what's
+different there. Stop and ask them at the points marked **Ask**; everything else you
 can do yourself. `README.md` says what Threadbear is.
 
-## 1. Check the Mac
+Before setup, tell them the runner starts at login and keeps working
+after they quit the app. It can start update threads on their Claude or Codex
+login. Show them how to stop it and uninstall:
+[on a Mac](docs/uninstall-mac.md), or "Taking it off again" below on Windows
+and Linux.
+
+## 1. Check the computer
+
+### On a Mac
 
 Run these and fix what's missing before going on:
 
@@ -24,6 +34,63 @@ Run these and fix what's missing before going on:
   someone is logged in to the desktop. The runner only starts for a desktop
   login, so if it says nothing, **Ask** them to log in to the Mac's desktop.
 
+### On Windows
+
+Windows 10 or 11, as the person who'll use it, in PowerShell. Setup itself
+needs no admin rights. It's native, with no WSL, and newer than the
+Mac, so expect rough edges: a project's patches run only when clicked, its
+hooks and worktree setup don't run by themselves, and the Mac-only tools are
+off.
+
+- **Git for Windows** (`winget install Git.Git`). Its bash runs patch buttons
+  and checks, and Claude Code uses it too. Git on its own isn't enough.
+- **Node 24 or newer** (`winget install OpenJS.NodeJS`), or the zip from
+  nodejs.org unpacked somewhere of theirs.
+- **Claude Code** (`irm https://claude.ai/install.ps1 | iex`, then
+  `claude auth login`) or Codex, logged in.
+- **For the desktop app:** GitHub's CLI (`winget install GitHub.cli`), a
+  current one. Setup downloads the ready-made app from Mike's releases and uses it to
+  check the file really came from there. It doesn't need a GitHub login for that.
+
+  Only a copy with its own changes to the app, or a PC with an ARM chip, has to
+  build it instead. That takes Rust (`winget install Rustlang.Rustup`) and
+  Visual Studio's C++ build tools:
+
+  ```powershell
+  winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+  ```
+
+  **Ask** them first: it's several GB, and Windows asks for an admin yes. Setup
+  works without any of this too: it installs everything but the app, and says
+  what to install.
+
+  The app isn't signed with a certificate. Windows 11's Smart App Control stops
+  such apps when it's on, and setup says if it is.
+
+Open a new terminal afterwards, so it sees what was installed.
+
+### On Linux
+
+Ubuntu 24.04 on x86_64 is what's been tried. As an ordinary user with sudo,
+not root, and logged in as that user rather than through `su` (the runner is
+a systemd user service).
+
+- `sudo apt-get install -y git python3 imagemagick librsvg2-bin bubblewrap jq
+  lsof rsync` (for pictures, Codex's sandbox and the installation's checks)
+- **Node 24 or newer**, from nvm (`nvm install 24`) or nodejs.org.
+- **Claude Code** (`curl -fsSL https://claude.ai/install.sh | bash`, then
+  `claude auth login`) or Codex (`npm i -g @openai/codex`, then
+  `codex login --device-auth`), logged in.
+- **For the desktop app:** GitHub's CLI, a current one
+  ([its own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md),
+  as Ubuntu's can be older), to check the ready-made app setup downloads, and
+  the app's libraries: `sudo apt-get install -y libasound2-dev
+  libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+  libzstd-dev libvulkan-dev mesa-vulkan-drivers`. A copy with its own changes to
+  the app builds it instead, which also takes rustup (https://rustup.rs),
+  `build-essential` and `pkg-config`. A server with no screen needs none of
+  this: setup leaves the app out there.
+
 ## 2. Get the code
 
 If you aren't in a copy of the repo already, fork it rather than cloning
@@ -39,7 +106,8 @@ does too), run `gh auth login --web` and **Ask** them to approve it in the
 browser. If they'd rather not use GitHub, a plain
 `git clone https://github.com/mikecann/threadbear ~/threadbear` works too:
 setup then makes Mike's repo their `upstream`, and they can fork later.
-Work from `~/threadbear` from here on.
+Work from `~/threadbear` from here on. In PowerShell, run the two halves as
+two lines (Windows' own has no `&&`); the folder is `$HOME\threadbear`.
 
 ## 3. Run setup
 
@@ -49,9 +117,16 @@ Look first, without changing anything:
 ./threadbear setup --dry-run --yes
 ```
 
+On Windows the command is `node scripts\setup.mjs` wherever these docs say
+`./threadbear setup`, with the same options:
+
+```powershell
+node scripts\setup.mjs --dry-run --yes
+```
+
 **Ask** them, in one message:
 
-- whether this Mac is joining a Threadbear they already have on another Mac
+- whether this computer is joining a Threadbear they already have on another machine
   (then: the name of that Convex project),
 - otherwise, what to call their new Convex project (default `threadbear`),
 - and if the dry run said their Convex login has several teams, which team
@@ -65,7 +140,8 @@ Then run it, with their answers:
 ./threadbear setup --yes --existing --project <name>
 ```
 
-**Only if they ask to self-host** (keep their threads off Convex cloud):
+**Only if they ask to self-host** (keep their threads off Convex cloud; not on
+Windows yet, where setup stops and says so):
 say first that we recommend Convex cloud, and that self-hosting means no
 phone notifications, the phone needing Tailscale on, nothing working while
 this Mac sleeps, and share links only opening on their tailnet
@@ -129,6 +205,14 @@ New threads start in `~/ThreadbearThreads`, which setup makes (not
 They can change it in the app's Settings, and pick a folder for each
 thread as they start it.
 
+On Windows and Linux, `--no-app` leaves the desktop app out. If setup finishes
+with "apart from the desktop app", install what step 8 listed, open a new
+terminal and run the same command again. The app is in the Start menu or the
+apps menu afterwards. **It doesn't update itself there yet**: the runner does,
+and `./threadbear setup --app-only` (`node scripts\setup.mjs --app-only`) gets
+the newest app. The rest of this section is
+about a Mac.
+
 The first run takes 30 to 45 minutes, most of it building the Mac app
 (fetching the exact Rust the repo pins the first time), and needs about 5 GB free.
 Tell them, so they can leave it running. Along the way:
@@ -171,7 +255,8 @@ yourself: it can run their agents.
 ## 5. Tell them it's done
 
 Say what was set up (their Convex project and its URL, where the app is), and
-that the runner and app update themselves when their `main` changes. Also say,
+that the runner and app update themselves when their `main` changes (on
+Windows and Linux only the runner: `setup --app-only` gets the newest app). Also say,
 in a line, that full sync is off: it would let their phone, the website and other
 machines show tool output and diffs too, and `tb settings full on` turns it on.
 
@@ -198,89 +283,58 @@ show them all. The guide's "If you run Threadbear on more than one Mac" has the
 rest, and `docs/setup-and-updates.md`, "A Mac nobody sits at", covers one left on
 its own.
 
-## 6. A runner on Linux (optional)
+## 6. A Linux server as well (optional)
 
-Once Threadbear works on the Mac, a Linux server can be a second, always-on
-runner, like a second Mac: its threads show in the Mac app's sidebar and on
-the phone, and the composer's machine chip starts threads there. It runs the
-runner only, no app. Ubuntu 24.04 on x86_64 is what's been tried, on a
-Hetzner cloud server with 8 GB. Do this as an ordinary user with sudo, not root.
-Threads on it are opened and steered from the Mac through Convex, so nothing connects to it directly.
+Once Threadbear works on one computer, a Linux server can be a second,
+always-on runner: its threads show in the app's sidebar and on the phone, and
+the composer's machine chip starts threads there. Threads on it are opened and
+steered through Convex, so nothing connects to it directly. A Hetzner cloud
+server with 8 GB is what's been tried.
 
-1. **Packages:** `sudo apt-get install -y git build-essential imagemagick
-   librsvg2-bin bubblewrap jq lsof rsync` (ImageMagick and rsvg-convert stand in for
-   macOS's sips and Quick Look when pictures are converted, rsvg-convert
-   alone drawing SVGs; Codex's sandbox
-   wants bubblewrap; lsof checks who's on the other end of a handover's
-   socket, and minimal images leave it out; rsync is needed by the installation
-   checks). zsh isn't needed: patch
-   commands run in the account's own shell, else bash. Set the account's full name, which agents are told:
-   `sudo chfn -f "Their Name" $USER`. And a git identity, as on any machine
-   that commits: `git config --global user.name` and `user.email`.
-2. **Node 24 or newer**, from nvm (`nvm install 24`), your package manager or
-   nodejs.org. The scripts take the `node` on PATH, else nvm's newest, so an
-   ssh session without nvm on its PATH still finds it; `--node` on the install
-   script, or `THREADBEAR_NODE`, picks one yourself.
-3. **The CLIs, logged in on this server:** Claude Code with its native
-   installer (`curl -fsSL https://claude.ai/install.sh | bash`, which puts
-   it in `~/.local/bin/claude`, where the runner looks), then
-   `claude auth login`; Codex with `npm i -g @openai/codex`, then
-   `codex login --device-auth`. Both print a link for them to open in their
-   own browser. Never copy credentials over from the Mac.
-4. **Tailscale (optional):** install it and `sudo tailscale up --hostname=<name>`, and
-   **Ask** them to open the link it prints. Once it's on their tailnet, close
-   the server's public SSH port in the cloud's firewall and use the tailnet
-   name instead.
-5. **The code:** clone their fork to `~/dev/me/threadbear` (any folder
-   works) and, in `runner/`, `npm ci`.
-6. **Join their backend:** make `~/Library/Application Support/Threadbear`
-   here (the folders keep their macOS names on Linux, so every path in these
-   docs is the same). Write `runner.json` there: `port` 8797, `defaults` with
-   `cwd` (the work folder, which must exist) and `permissionMode` `"auto"`, as
-   setup gives a new Mac (threads that name no mode start on Auto), and
-   `sync.name` (what the sidebar calls this machine). Then, on the first Mac,
-   run `tb runner add <name> --ssh <user@server>`. It writes the backend URL,
-   a runner id and a separate runner key to this server. Add `sync.full`
-   `true` to send this server's tool output to Convex too, so the Mac, the phone
-   and the website can show it even when this server's off; a runner key's machine
-   is never asked about it. Never copy the Mac's
-   main key or deploy key.
-7. **Install:** `runner/scripts/install-runner.sh`. On Linux it writes a
-   systemd user service, `~/.config/systemd/user/com.mikerosoft.threadbear.runner.service`,
-   in place of the LaunchAgent. Turn on lingering once, or it stops when
-   nobody is logged in: `sudo loginctl enable-linger $USER`.
-8. **Updates:** the runner follows its checkout's `main` like the Mac's
-   does, so keep that checkout pulling theirs: a systemd user timer that runs
+1. Do section 1's "On Linux", leaving out what the app needs. Both CLIs print
+   a link for them to open in their own browser: never copy credentials over
+   from another computer. Set the account's full name, which agents are told
+   (`sudo chfn -f "Their Name" $USER`), and a git identity, as on any machine
+   that commits (`git config --global user.name` and `user.email`).
+2. **Tailscale (optional):** install it and `sudo tailscale up
+   --hostname=<name>`, and **Ask** them to open the link it prints. Once it's
+   on their tailnet, close the server's public SSH port in the cloud's
+   firewall and use the tailnet name instead.
+3. Clone their fork there and run `./threadbear setup --existing --no-app
+   --yes --name <what the sidebar calls it>`. It needs no Convex login and
+   makes no deploy key.
+4. On the first computer, run the `tb runner add` command it prints, then
+   `tb restart` on the server. That gives the server's runner a key of its
+   own. Never copy the first computer's main key or deploy key.
+5. Turn on lingering once, or the runner stops when nobody is logged in:
+   `sudo loginctl enable-linger $USER`.
+6. `tb settings full on` there sends its tool output to Convex too, so the
+   other machines can show it even when the server's off.
+7. **Updates:** the runner follows its checkout's `main`, so keep that
+   checkout pulling theirs: a systemd user timer that runs
    `git -C <checkout> pull --ff-only` every few minutes.
 
-What's left out on Linux: everything that needs a Mac, such as the iOS
+The folders keep their macOS names on Linux
+(`~/Library/Application Support/Threadbear`), so every path in these docs is
+the same. What's left out: everything that needs a Mac, such as the iOS
 simulator, Xcode, BrowserBear, ComputerCub and noticing dialogs on the screen.
-Threads that need those belong on the Mac.
 
-## 7. A runner on Windows (optional, new)
+## 7. A Windows PC as well (optional)
 
-A Windows 10 or 11 PC can be a runner too, natively, with no WSL
-(docs/gpui-port/runner-windows-plan.md). It's new, so expect rough edges:
-patches run only when clicked, and the Mac-only
-tools are off. Do this as the person who'll use it, in PowerShell, with no
-admin rights needed.
+The same, with section 1's "On Windows" and
+`node scripts\setup.mjs --existing --yes`. There's usually no ssh into a PC,
+so its key comes in a file: setup's last step says how.
 
-1. **Git for Windows** from https://git-scm.com/download/win (its bash runs
-   patch actions, checks and `tb land`, and it's what Claude Code's Bash
-   tool uses). **Node 24 or newer** from nodejs.org (the zip, unpacked
-   somewhere of yours such as `%LOCALAPPDATA%\Programs\node`, needs no admin).
-2. **Claude Code** with its native installer (`irm https://claude.ai/install.ps1 | iex`,
-   which puts it in `%USERPROFILE%\.local\bin\claude.exe`, where the runner
-   looks), then `claude auth login`.
-3. **The code:** clone their fork (any folder) and, in `runner\`, `npm ci`.
-4. **Join their backend** as in section 6, step 6, with the data folder
-   `%LOCALAPPDATA%\Threadbear` (not the Mac's names: on Windows it's there).
-5. **Install:** `node scripts\install-windows.mjs` in `runner\`, with the
-   Node from step 1 (`--dry-run` says what it will do). It builds the first
-   release, registers a Scheduled Task for this user in Task Scheduler's
-   Threadbear folder that starts the runner at logon with no window, puts
-   `tb` on the user's PATH and waits until the runner is up. The runner then
-   follows its checkout's `main` and builds its own releases, as on a Mac,
-   so keep that checkout pulling theirs. `--uninstall` takes it off again.
+## Taking it off again on Windows or Linux
 
-The desktop app (the GPUI build for Windows) finds this runner by itself.
+- **Windows:** `node runner\scripts\install-windows.mjs --uninstall` in the
+  clone stops the runner and takes its Scheduled Task and `tb` away. The app
+  is `%LOCALAPPDATA%\Programs\Threadbear` and the Start menu's Threadbear
+  shortcut. Settings and threads are in `%LOCALAPPDATA%\Threadbear`.
+- **Linux:** `runner/scripts/install-runner.sh --uninstall` in the clone. The
+  app is `~/.local/share/threadbear` and
+  `~/.local/share/applications/threadbear.desktop`. Settings and threads are
+  in `~/Library/Application Support/Threadbear`.
+
+Deleting that last folder loses the threads' transcripts and the runner's
+keys, so **Ask** first.

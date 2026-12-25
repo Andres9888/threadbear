@@ -1,4 +1,5 @@
-//! The compact Tasks list. Board cards keep their own description line.
+//! A task's row over the calendar, its labels after its title. The List
+//! layout is a table (table.rs), and board cards keep their own description line.
 use super::*;
 use crate::project_tasks::list_color;
 use threadbear_core::project_tasks::Priority;
@@ -53,7 +54,7 @@ pub(super) fn render_priority(priority: Option<Priority>, cx: &App) -> AnyElemen
     .into_any_element()
 }
 
-fn render_tags(tags: &[String], cx: &App) -> AnyElement {
+pub(super) fn render_tags(tags: &[String], cx: &App) -> AnyElement {
     let chips = tags.iter().take(2).map(|tag| {
         h_flex()
             .min_w_0()
@@ -85,7 +86,7 @@ fn render_tags(tags: &[String], cx: &App) -> AnyElement {
 }
 
 impl Threadbear {
-    fn render_list_project(&self, task: &ProjectTask, cx: &App) -> AnyElement {
+    pub(super) fn render_list_project(&self, task: &ProjectTask, cx: &App) -> AnyElement {
         let ids = task.memberships();
         let mut row = h_flex().id("projects").w(px(142.)).min_w_0().gap(px(5.));
         let Some(id) = ids.first() else {

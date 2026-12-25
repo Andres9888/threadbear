@@ -103,6 +103,21 @@ condition holds. Plans and work already completed do not qualify. A chat
 suggestion and its Tasks entry refer to one match. Opening an existing
 thread or preparing a new draft does not send a message.
 
+## Which threads are linked
+
+`threadIds` are the threads working on a task: its status, Needs you and the
+panel's card all follow them. An agent's update_tasks links its thread only
+when it sets the task `doing`, `waiting` or `done`, or adds a subtask (a piece
+of what it's on, which "Closing an agent's subtask" judges by its threads).
+Adding a top-level to do, commenting, editing a field or dropping it leaves the thread unlinked; the
+history entry's `threadId` still says where it came from, and the thread's
+reply still shows what it changed. A thread the user picks or starts, and one
+the librarian matches, is linked whatever the state. Until 23 Dec 2026 every
+edit linked, so a thread that noted an errand for the user put its own
+unrelated question on that errand; the runner's start unlinks the top-level to
+dos that nothing has changed since an agent added them. With the workspace off
+there is no history, so adding still links.
+
 ## Who adds what
 
 The top level of the list is the user's. Agents work underneath it. With
@@ -117,7 +132,8 @@ a reason when:
   (ignoring case, spacing and punctuation, at least 8 characters) something
   the user said in the current turn. A message from a schedule or another
   thread never counts, nor anything in a thread that outside text started
-  or reached, nor the brief of a thread the user didn't start. Otherwise
+  or reached (the refusal says so, as trying again can't work there), nor
+  the brief of a thread the user didn't start. Otherwise
   the agent offers the task in `next`, where Save as task adds it with one
   click. The quote slows an agent down, it doesn't prove what the user
   meant. Said aloud counts too: see below.
@@ -383,7 +399,8 @@ from 164.
 
 With the experiment enabled, agents can pass a task id to list_tasks for
 recent activity, choose project "unfiled", and use projectIds and tags on
-add or edit and comment on edit in update_tasks. Edits link the current thread.
+add or edit and comment on edit in update_tasks. An edit links the current
+thread only when it takes the work up or adds a subtask (Which threads are linked).
 update_tasks' `due` asks agents to set it when the user gives a deadline
 ("by Friday"), so the desktop Tasks badge counts it once it's due.
 
@@ -400,6 +417,90 @@ Its automatic closures have the librarian as author and include the reason
 as a comment. A task removed from its original project is never judged
 against that project's later history.
 
+## Asking the librarian about a task
+
+**Ask librarian** in a task's panel, beside Mark complete on the Mac, opens a
+small box under the bar. It answers questions about the open task ("isn't
+this a duplicate?") and does what it's told to it or to any other tasks
+("move this back until the video is out", "take that tag off the others
+too"), without a thread. It can change and add tasks and nothing else.
+
+- `tasks.askWarm {}` answers `{}`: the box has opened, so the model's
+  process can start while the question is typed.
+- `tasks.ask { taskId, text, turns? }`: `text` is 1 to 1,000 characters;
+  `turns` is the conversation so far, `{ asked, said }[]`, of which the last 6
+  are read. Answers `{ say?, undo?, offers?, reason? }`.
+  - `say`: the answer, plain text, other tasks in it as
+    `[#31 Title](task:t_…)` with the title's brackets escaped.
+  - `undo`: what they told it to do has been done, to this task, others or
+    both, all of it or none; these changes put it back. An added task is
+    put back by dropping it.
+  - `offers`: up to 3 buttons, `{ label, done, changes }`, for anything to
+    decide first: merging, dropping, or its own idea. One button can cover
+    any number of tasks. `done` is what to say once `changes` has been
+    applied. Never with `undo`: when a drop was asked for along with other
+    changes, one button makes them all.
+  - `reason`: there's no answer, and why, in words to show.
+- `tasks.apply { changes, undo?: true }` makes a button's changes, or an
+  Undo's, and answers `{ tasks, undo }`. All are made or none.
+
+A change is `{ taskId, set, was, comment? }`. `was` is what each field in
+`set` held when it was offered, and a change is refused with "changed
+meanwhile" when one of them no longer does. Other edits to the task in
+between don't matter. Nothing is kept between calls, so buttons still work
+after a runner handover. The three answer -32601 while the Tasks experiment
+is off.
+
+Merging gives the kept task the other's details, tags, projects, links,
+threads and open subtasks, and its due date, priority and kind where it has
+none. The other is dropped with a comment saying where it went.
+
+Changes made this way are the librarian's in Activity, ending "Asked by
+you"; an Undo is yours. Questions and answers aren't kept in Activity or
+anywhere else. A task in a project with a private folder isn't asked about,
+and other private tasks aren't shown to the model or named.
+
+The box closes with its ✕, Esc or its button again, and by itself after a
+minute with nothing happening in it. It stays while an answer is coming,
+words are half typed, a button waits to be pressed, the pointer is over it
+or the app isn't in front (`closes_itself` in
+desktop/core/src/task_librarian.rs).
+
+### Asking from the phone and the website
+
+The iPhone's open task and the website's task panel have the same button and
+box, with the same words, buttons and Undo. The runner still does it, so
+from backend API 177 they ask it through Convex:
+
+- `phone:askTask({ token, runnerId, taskId, text, turns? })` queues an
+  `askTask` command for that runner, for no thread, and returns its
+  `commandId`. The limits are `tasks.ask`'s, but `turns` over 6 is refused
+  rather than cut. `phone:command`'s `result` is the `tasks.ask` reply as it
+  is. A change it made reaches the apps as any task change does.
+- `phone:applyTaskChanges({ token, runnerId, changes, undo? })` queues the
+  same kind of command for a button's `changes` or an `undo`, as they came
+  (at most 250, and 128 KB as JSON; the runner makes no more than that at
+  once either, so an Undo always fits). `result` is `{ undo }`. Refused by the
+  runner ("changed since"), it's `failed`, with `note` in plain words.
+- Anything malformed is refused with `badArgs`, an unknown runner (or a box)
+  with `notFound`, and a runner that hasn't said it answers these with
+  `badArgs`. A runner says so with `askTask: true` on its heartbeat (only
+  with `taskWorkspace`, never a box), which `phone:runners` returns.
+- The box asks only a runner with the flag that's online (as the website's
+  views in words, below); otherwise it says the Mac needs updating, or
+  needs to be online, and sends nothing. One the runner hasn't started after
+  45 seconds is taken back with `phone:cancel` and the box says the Mac
+  isn't answering and nothing was changed. If the cancel answers false the
+  runner has started it, so the box waits on: 2 and a half minutes in all.
+  The runner never starts one over 60 seconds old.
+- They run in a line of their own, so one waiting on the model holds up no
+  message or new thread from the phone.
+
+Until its answer has been read, the question sits in that command's row, and
+the answer in its `result` until old commands are cleared. The box itself
+keeps nothing: closed, what was said in it is gone. It closes by itself as the
+Mac's does (the pointer over it counts only on the website).
+
 ## Follow-up suggestions
 
 An optional idea goes in the Done card's existing `next` list. It has no
@@ -415,7 +516,8 @@ fit), the whole row as `details`, the thread's project or none as
 projectIds, and `threadId`, which only marks the created activity, so the
 thread stays unassigned there too. The row then says "Saved as #N" while
 the card is open.
-For an existing task agents link to it and record outcomes in its history.
+For an existing task agents record outcomes in its history, and link to it by
+taking it up.
 New subtasks are for milestones and research under a task the user has.
 Keep routine steps and current Needs you requests in the thread.
 
@@ -437,9 +539,12 @@ type TaskView = {
   builtin?: 'pressing';   // retired: only in lists from before badges came from views
   filter: Filter;
   sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
+  order?: Order;          // the Mac's: the exact order, when `sort` can't say it
   group?: 'none' | 'status' | 'project' | 'priority';
-  layout?: 'list' | 'columns' | 'calendar';  // the Mac's; unset is the app's own
+  layout?: 'list' | 'columns' | 'calendar';  // the Mac's ('list' is its table); unset is the app's own
   badge?: 'red' | 'amber' | 'blue';  // the Tasks badge this view counts for
+  inbox?: true;           // its open tasks show in the Inbox
+  icon?: string;          // the Mac's: a Lucide icon's name ("coffee"); unset is automatic
 };
 type Filter =
   | { all: (Clause | AnyGroup)[] }     // "and": every entry holds; up to 12
@@ -452,6 +557,24 @@ type DateOp = 'on' | 'before' | 'after' | 'onOrBefore' | 'onOrAfter';
 type AnyGroup = { any: Clause[] };     // holds when one of its 2 to 6 clauses does
 type AllGroup = { all: Clause[] };     // holds when all of its 2 to 6 clauses do
 ```
+
+`order` is one the desktop table's headings give that `sort` has no word
+for: `title`, `status`, `tags`, `project` or `threads`, or one of those,
+`due`, `priority` or `changed` turned round (`titleReversed`, `dueReversed`). `sort` is
+then the nearest it has (`due` for `dueReversed`, else `added`), which is
+what a reader without `order` uses, and what `tasks.parseView` is given and
+gives back. `order` holds only while `sort` is that one: an app from before
+it keeps the field as it is but may save another `sort`, which then wins.
+Tasks with nothing to sort by come last whichever way it goes, and ties are
+newest added first. `status` goes Needs you, then In progress, Waiting, Up
+next, To do, Backlog, Done, Dropped; `tags` and `project` go by the words the row
+shows. The website and the phones use `sort`.
+
+`icon` is picked by hand in the desktop's left bar (Change icon). Unset, not
+a string or a name the app has no drawing of, the view shows its automatic
+icon: a starter's own, or its first clause's field's. A copy takes it along,
+changing the view in words leaves it, and the website and iPhone, which draw
+no icon for a view, keep it as it came.
 
 A clause with `is` holds when the task matches any of its values, one with
 `isNot` when it matches none. Text values compare without case.
@@ -622,6 +745,22 @@ other views' counts stay grey numbers. Deleting a view that holds a badge
 asks first: `Delete "<name>"?`, "The <colour> Tasks badge counts this view.
 Delete it and that badge goes until you give another view its colour.",
 Cancel or Delete.
+
+### Tasks in the Inbox
+
+A view with `inbox: true` puts its open tasks in the Inbox, over the threads,
+in the desktop app, both phone apps and the website. Any number of views can
+have it, and it's left out rather than `false`. Only the desktop app sets it;
+the others follow the synced list. A task that several of them show is listed once, and one that's
+the most pressing open task of a thread in the Inbox isn't listed, as that
+thread's row stands for it (and says its number and due date), unless an agent says it finished it there. The most
+pressing come first: urgent, overdue or due today, then high, then due within
+three days, then medium, then the rest, and within each the sooner due, the
+higher priority and the lower number. A copy of a view has none. The four
+copies of these rules (`desktop/core/src/inbox_tasks.rs`, the phone kits'
+`InboxTasks.swift` and `InboxTasks.kt`, `web/src/inbox-tasks.ts`) run
+`shared/cases/inbox-tasks.json`. The phones and the website show the tasks of the runner their Tasks page opens
+on, and read none until a view is on.
 
 Until the user changes them the views are the starters, made once the first
 task list has arrived: Needs you (`status is needsYou`, `badge: 'blue'`),

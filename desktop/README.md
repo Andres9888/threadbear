@@ -41,8 +41,9 @@ folder browser.
   from `Cargo.toml`. Why, and how to bump it: `docs/gpui-port.md`.
 - **`vendor/gpui-base/` and `vendor/gpui-pre/`**, the kit's base and GPUI
   itself with input, text, test-support and file-drop fixes, and
-  **`vendor/gpui-pre-macos/` and `vendor/gpui-pre-windows/`**, its Mac and
-  Windows platforms with keyboard and pointer-leave fixes. The patches in
+  **`vendor/gpui-pre-macos/`, `vendor/gpui-pre-windows/` and
+  `vendor/gpui-pre-linux/`**, its platforms with keyboard, pointer-leave and
+  clipboard fixes. The patches in
   `Cargo.toml` select them; their changes are listed there and in
   `docs/gpui-port.md`.
 - **`gpui/`, the app.** GPUI has no tokio, so the connection runs on its own
@@ -105,6 +106,12 @@ The installed app then follows main
 agent calls `wait_for_app_restart` and hears when it's back on the new build
 (docs/protocol/updates.md, "App restarts"), then checks it with `tb export` of the
 thread and the scripted app (below) rather than asking Mike.
+
+On Windows and Linux, setup downloads the newest release's
+(`../scripts/app-download.mjs`, made by `../.github/workflows/desktop-release.yml`),
+or builds it, and puts it in the Start menu or the apps menu
+(`../scripts/desktop-app.mjs`). It doesn't follow main there: `setup --app-only`
+gets the newest.
 
 ## Hangs and crashes
 
@@ -334,6 +341,4 @@ scp 'cloud:/tmp/out/*' .
 
 ## Known gaps
 
-- On Windows, path handling (`folderName` splits on `/`) and the runner's
-  data dir are still Mac-shaped. The runner itself doesn't run on Windows
-  yet.
+- On Windows and Linux an installed app doesn't update itself.

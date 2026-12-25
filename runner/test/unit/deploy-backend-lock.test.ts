@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers/tmp.ts';
 import { backendRepo } from '../helpers/backend-repo.ts';
-import { skipOnWindows } from '../helpers/platform.ts';
+import { onlyOnWindows, skipOnWindows } from '../helpers/platform.ts';
 
 const script = path.join(import.meta.dirname, '../../scripts/deploy-backend.mjs');
 const repo = backendRepo();
@@ -29,7 +29,7 @@ function siteTree(): string {
   return joinHashes(spawnSync('git', ['-C', repo, 'ls-tree', 'HEAD', '--', ...SITE_PATHS], { encoding: 'utf8' }).stdout);
 }
 
-test('a second backend deploy waits for the first, then has nothing left to do', skipOnWindows("deploy-backend.mjs keeps two deploys apart with lockf or flock, which Windows doesn't have; it deploys Mike's own Convex backend"), async () => {
+test('a second backend deploy waits for the first, then has nothing left to do', skipOnWindows('Windows has no lockf or flock; the test below has its lock'), async () => {
   const home = tmpDir();
   fs.mkdirSync(path.join(home, 'secrets'), { recursive: true });
   // A made-up deployment: if the wait were wrong, nothing real is reached.
@@ -66,4 +66,33 @@ test('a second backend deploy waits for the first, then has nothing left to do',
   assert.match(r.out, /Waiting for another backend deploy/);
   assert.match(r.out, /up to date/);
   await firstDone;
+});
+
+test('on Windows a second backend deploy waits for the first in the same way', onlyOnWindows('the named pipe lock is only used on Windows'), async () => {
+  const { takeWindowsLock } = (await import(pathToFileURL(path.join(import.meta.dirname, '../../scripts/windows-lock.mjs')).href)) as {
+    takeWindowsLock: (home: string, o: { waitMs: number; onWait?: () => void }) => Promise<{ close: (done: () => void) => void } | undefined>;
+  };
+  const home = tmpDir();
+  const held = await takeWindowsLock(home, { waitMs: 0 });
+  assert.ok(held);
+  // Not twice, however the folder's path is spelled.
+  assert.equal(await takeWindowsLock(home.toUpperCase(), { waitMs: 0 }), undefined);
+  const r = await new Promise<{ status: number | null; out: string }>((resolve) => {
+    const c = spawn(process.execPath, [script, '--home', home, '--repo', repo]);
+    let out = '';
+    let released = false;
+    const seen = (d: Buffer) => {
+      out += d;
+      if (released || !/Waiting for another backend deploy/.test(out)) return;
+      released = true;
+      fs.writeFileSync(path.join(home, 'backend.json'), JSON.stringify({ functions: { tree: functionsTree() }, site: { tree: siteTree() } }));
+      held.close(() => {});
+    };
+    c.stdout.on('data', seen);
+    c.stderr.on('data', seen);
+    c.on('close', (status) => resolve({ status, out }));
+  });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Waiting for another backend deploy/);
+  assert.match(r.out, /up to date/);
 });

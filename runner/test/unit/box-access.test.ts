@@ -70,9 +70,9 @@ test("a box hears and takes its own thread's commands, never another thread's or
   // A create for no thread, as one queued before boxes:startThread named its thread. The
   // main Mac can't ask a box for a new thread any more (relay.ts), but a call it can.
   assert.equal(await outcome(call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: BOX_RUNNER, kind: 'create', args: { text: 'go', cwd: '/w' } })), 'badArgs');
-  const create = await machinesModule.queued(s.ctx, { runnerId: BOX_RUNNER, kind: 'create', args: { text: 'go', cwd: '/w', from: 'mac' }, createdAt: Date.now() });
+  const create = await machinesModule.queued(s.ctx, { issuerOwnerHash: await sha256(OWNER), runnerId: BOX_RUNNER, kind: 'create', args: { text: 'go', cwd: '/w', from: 'mac' }, createdAt: Date.now() });
   // Only the owner or the phone queue for a box's runner; one naming another thread is hidden and refused.
-  const other = await machinesModule.queued(s.ctx, { runnerId: BOX_RUNNER, threadId: 'B', kind: 'send', args: { text: 'x', from: 'mac' }, createdAt: Date.now() });
+  const other = await machinesModule.queued(s.ctx, { issuerOwnerHash: await sha256(OWNER), runnerId: BOX_RUNNER, threadId: 'B', kind: 'send', args: { text: 'x', from: 'mac' }, createdAt: Date.now() });
   const minis = await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'send', args: { text: 'y' } });
   const pending = await call(s.ctx, sync.pendingCommands, { key: s.boxKey, runnerId: BOX_RUNNER });
   assert.deepEqual(pending.map((c: { commandId: string }) => c.commandId).sort(), [mine, create].sort());
@@ -92,8 +92,10 @@ test('every function a box key has no business with is refused, owner-only ones 
     const mod = modules.find((m) => m[fn]);
     assert.ok(mod, `found ${fn}`);
     // Actions ask the gate through a query; the rest at their first line.
-    const ctx = ['setCloudToken', 'mintBootToken', 'startThread', 'putSegment', 'setUpCloud'].includes(fn) ? s.a : s.ctx;
-    const err = await mod[fn].handler(ctx, { key: s.boxKey }).then(
+    const ctx = ['setCloudToken', 'mintBootToken', 'startThread', 'putSegment', 'search', 'readText', 'setUpCloud'].includes(fn) ? s.a : s.ctx;
+    // search's gate is in the mutation it starts with, whose arguments are checked before it runs.
+    const args = fn === 'search' ? { runnerId: BOX_RUNNER, query: 'x' } : {};
+    const err = await mod[fn].handler(ctx, { key: s.boxKey, ...args }).then(
       () => null,
       (e: { data?: { kind?: string; message?: string } }) => e,
     );
@@ -101,7 +103,7 @@ test('every function a box key has no business with is refused, owner-only ones 
     assert.match(err.data.message, /a box's key runs its one thread/, fn);
     refused.push(fn);
   }
-  for (const fn of ['issueToken', 'addRunnerKey', 'runnersList', 'queueCommand', 'startMove', 'saveSchedule', 'setProjects', 'setAccounts', 'sharedUsage', 'pools', 'memorySince', 'setPresence', 'prune', 'setCloudToken', 'mintBootToken', 'archiveBox', 'startThread', 'setRunnerService', 'runnerServices', 'textUploadUrl', 'addText', 'dropText', 'textMarks', 'allowTextUploads', 'liveSegments', 'putSegment']) assert.ok(refused.includes(fn), fn);
+  for (const fn of ['issueToken', 'addRunnerKey', 'runnersList', 'queueCommand', 'startMove', 'saveSchedule', 'setProjects', 'setAccounts', 'sharedUsage', 'pools', 'memorySince', 'setPresence', 'prune', 'setCloudToken', 'mintBootToken', 'archiveBox', 'startThread', 'setRunnerService', 'runnerServices', 'textUploadUrl', 'addText', 'dropText', 'textMarks', 'allowTextUploads', 'allowSearch', 'liveSegments', 'putSegment', 'search', 'readText', 'others']) assert.ok(refused.includes(fn), fn);
 });
 
 // Which runners get the main Mac's memory (convex/sync.ts setRunnerMemoryAccess): never a box.
@@ -197,7 +199,7 @@ test("a box neither sees nor touches another thread's rows under its own runner 
   const uRow = s.rows('threadIndex').find((r) => r.threadId === U && r.runnerId === BOX_RUNNER)!;
   assert.equal(uRow.deleted, undefined, "U's sidebar row stands");
   // A create it finishes can't name U as the thread it made.
-  const create = await machinesModule.queued(s.ctx, { runnerId: BOX_RUNNER, kind: 'create', args: { text: 'go', cwd: '/w', from: 'mac' }, createdAt: Date.now() });
+  const create = await machinesModule.queued(s.ctx, { issuerOwnerHash: await sha256(OWNER), runnerId: BOX_RUNNER, kind: 'create', args: { text: 'go', cwd: '/w', from: 'mac' }, createdAt: Date.now() });
   await call(s.ctx, sync.takeCommand, { key: s.boxKey, commandId: create });
   await call(s.ctx, sync.finishCommand, { key: s.boxKey, commandId: create, ok: true, resultThreadId: U });
   assert.equal(s.rows('commands').find((c) => c._id === create)!.resultThreadId, undefined);

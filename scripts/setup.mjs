@@ -1,11 +1,14 @@
-// `threadbear setup`: sets Threadbear up on this Mac from a clone of the repo
-// (docs/setup-and-updates.md section 2.2). Every step looks at what's already
-// there first, so running it again only does what's missing, and --dry-run
-// says what it would do without doing any of it.
+// `threadbear setup`: sets Threadbear up on this computer (a Mac, or Windows
+// or Linux) from a clone of the repo (docs/setup-and-updates.md section 2.2).
+// Every step looks at what's already there first, so running it again only
+// does what's missing, and --dry-run says what it would do without doing any
+// of it. On Windows it's `node scripts\setup.mjs` in place of
+// `./threadbear setup`, with the same options.
 //
 //   ./threadbear setup [--dry-run] [--yes] [--team SLUG] [--project NAME]
 //                      [--region REGION] [--cwd DIR] [--name NAME]
 //                      [--home DIR] [--skip-install] [--run-checks] [--existing]
+//                      [--app | --no-app | --app-only]
 //                      [--self-hosted [--local | --tailnet |
 //                                      --url URL --site-url URL]]
 //
@@ -30,8 +33,9 @@
 // the phone and website use those. Setup checks both work, from this Mac and
 // from inside Docker, and doesn't touch Tailscale.
 //
-//   1. this Mac: macOS, Xcode's command line tools, git, Node 24, Claude Code
-//      or Codex, and Tailscale (optional)
+//   1. this computer: git, Node 24, Claude Code or Codex, and Tailscale
+//      (optional); on a Mac, Xcode's command line tools; on Windows, Git
+//      for Windows (its bash runs checks and patch buttons)
 //   2. your copy: a fork of Mike's repo, with his as `upstream`, and the
 //      key his releases are signed with pinned in the data folder
 //      (docs/setup-and-updates.md section 2.3)
@@ -60,7 +64,16 @@
 //      only run when this is code Mike's repo doesn't have, or with
 //      --run-checks (scripts/checked-upstream.mjs). An app already
 //      installed from an older main gets main's build staged for its next
-//      start (switch-from-swift.sh)
+//      start (switch-from-swift.sh).
+//      On Windows the runner is a Scheduled Task (install-windows.mjs), on
+//      Linux a systemd user service (install-runner.sh). The app there is
+//      the ready-made one from Mike's releases, checked with GitHub's CLI
+//      (app-download.mjs), or built here if this computer has what that
+//      needs; otherwise setup says what to install and carries on without it.
+//      --app-only gets the newest app and does nothing else.
+//      --no-app leaves it out; on Linux with no screen (a server) that's
+//      what happens unless --app is given
+//   Off a Mac, a --home of its own only goes with --skip-install.
 //   9. where to pair your iPhone and sign a browser in (the app's Settings)
 //
 // Node built-ins only, so it runs before the repo's packages are installed.
@@ -72,25 +85,41 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { checkedUpstream, repoKey } from './checked-upstream.mjs';
 import { gitResult } from '../runner/scripts/deploy-git.mjs';
+import { npmCommand, toolCommand } from '../runner/scripts/node-tools.mjs';
+import { archiveFor, checkingGh, releasesFor } from './app-download.mjs';
+import { APP_LIBRARIES, appPlaces, hasDesktop, installDesktopApp, installReadyMade, missingBuildTools, openDesktopApp, smartAppControl } from './desktop-app.mjs';
+import { hasCommand, joinStepsElsewhere, missingLinuxPackages, wordsFor } from './setup-platform.mjs';
 import { isJoining, joinSteps, runnerKeyPlan } from './runner-key-plan.mjs';
 import { ADMIN_URL, BACKEND_IMAGE, backendContainer, DASHBOARD_IMAGE, DATA_VOLUME, mustSeeTailnetOff, offTailnetStep, oldAddressStep, origins, OWN_ADDRESSES_FILE, ownAddresses, pinnedImage, PORTS, reachOf, selfHostedPlan, servedOn, tailnetPendingFiles } from './self-hosted-plan.mjs';
 import { ConvexAdminError, convexEnv, readConvexAdmin, SELF_HOSTED_ENV_FILE } from '../runner/src/convex-admin.ts';
+import { dataDirFor, npmBeside, realPath } from '../runner/src/platform.ts';
+import { gitBash } from '../runner/src/system-tools.ts';
+import { makePrivate } from '../runner/src/win-acl.ts';
+import { win32Helper } from '../runner/src/win32-helper.ts';
 
 const repo = path.resolve(import.meta.dirname, '..');
+const MAC = process.platform === 'darwin';
+const WINDOWS = process.platform === 'win32';
+const LINUX = process.platform === 'linux';
 // Where new threads start: a folder of their own, not the home folder, and
 // not ~/Threadbear, which on macOS is the same folder as a ~/threadbear clone.
 const THREADS_FOLDER = '~/ThreadbearThreads';
 
+// ~ is the home folder, with either slash after it on Windows.
+function fromHome(folder) {
+  return folder.replace(WINDOWS ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/, () => os.homedir());
+}
+
 // Whether a folder is this repo or inside it, as macOS sees it: names
 // compared without case, through links where the folder exists.
 function insideRepo(folder) {
-  const abs = path.resolve(folder.replace(/^~(?=$|\/)/, os.homedir()));
+  const abs = path.resolve(fromHome(folder));
   const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
   const a = real(abs).toLowerCase();
   const r = real(repo).toLowerCase();
   return a === r || a.startsWith(r + path.sep);
 }
-const DEFAULT_HOME = path.join(os.homedir(), 'Library', 'Application Support', 'Threadbear');
+const DEFAULT_HOME = dataDirFor();
 
 const { values: v } = parseArgs({
   options: {
@@ -104,6 +133,9 @@ const { values: v } = parseArgs({
     home: { type: 'string' },
     'skip-install': { type: 'boolean' },
     'run-checks': { type: 'boolean' },
+    app: { type: 'boolean' },
+    'no-app': { type: 'boolean' },
+    'app-only': { type: 'boolean' },
     existing: { type: 'boolean' },
     'self-hosted': { type: 'boolean' },
     local: { type: 'boolean' },
@@ -120,13 +152,20 @@ if (v.help) {
 }
 
 const dry = Boolean(v['dry-run']);
-const home = path.resolve((v.home ?? process.env.THREADBEAR_HOME ?? DEFAULT_HOME).replace(/^~(?=$|\/)/, os.homedir()));
+const home = (() => {
+  const given = path.resolve(fromHome(v.home ?? process.env.THREADBEAR_HOME ?? DEFAULT_HOME));
+  // Windows has more than one spelling of a folder (case, 8.3 names).
+  const spelled = (p) => realPath(p).toLowerCase();
+  return WINDOWS && spelled(given) === spelled(DEFAULT_HOME) ? path.resolve(DEFAULT_HOME) : given;
+})();
 const secrets = path.join(home, 'secrets');
 const runnerJsonPath = path.join(home, 'runner.json');
 const deployKeyFile = path.join(secrets, 'convex-deploy.env');
 const selfHostedFile = path.join(secrets, SELF_HOSTED_ENV_FILE);
 const runnerKeyFile = path.join(secrets, 'convex-key');
-const npx = path.join(path.dirname(process.execPath), 'npx');
+// The repo's own Convex CLI, as [program, arguments] (node-tools.mjs).
+// Before the packages are in (a dry run), npm fetches it, as npx does elsewhere.
+const convex = (args) => (WINDOWS && !fs.existsSync(path.join(repo, 'node_modules', 'convex', 'bin', 'main.js')) ? npmCommand(['exec', '--yes', '--', 'convex', ...args]) : toolCommand(repo, 'convex', args));
 const localKey = (() => {
   try {
     return fs.readFileSync(runnerKeyFile, 'utf8').trim();
@@ -144,10 +183,11 @@ const joining = isJoining({ existing: v.existing, local: localKey });
 // once runner.json has been read, inside the try below.
 let plan;
 const selfHostedFlags = { selfHosted: Boolean(v['self-hosted']), local: Boolean(v.local), tailnet: Boolean(v.tailnet), url: v.url, siteUrl: v['site-url'] };
-const npm = path.join(path.dirname(process.execPath), 'npm');
 
 class Fail extends Error {}
-const say = (s = '') => console.log(s);
+// Setup's words were written for a Mac; elsewhere they say "this computer".
+const words = wordsFor(process.platform);
+const say = (s = '') => console.log(words(s));
 const ok = (s) => say(`  ✓ ${s}`);
 const todo = (s) => say(`  → ${s}`);
 const note = (s) => say(`  · ${s}`);
@@ -166,7 +206,7 @@ function runOrFail(what, cmd, args, opts = {}) {
   return r;
 }
 function has(cmd) {
-  return run('/bin/zsh', ['-lc', `command -v ${cmd}`]).status === 0;
+  return hasCommand(cmd);
 }
 function readJson(file) {
   try {
@@ -246,30 +286,49 @@ function adminEnv() {
 
 // ------------------------------------------------------------ the steps
 
-function checkMac() {
-  say('1. This Mac');
-  if (process.platform !== 'darwin') throw new Fail('Threadbear runs on macOS.');
+function checkMacTools() {
   // os.release() is the Darwin version (25.x on macOS 26), so ask sw_vers for the one people know.
   const macos = run('sw_vers', ['-productVersion']).stdout?.trim() || `Darwin ${os.release()}`;
   ok(`macOS ${macos} on ${os.arch()}`);
   if (run('xcode-select', ['-p']).status !== 0) throw new Fail("Xcode's command line tools aren't installed. Run: xcode-select --install");
   ok("Xcode's command line tools");
-  if (!has('git')) throw new Fail('git is missing.');
+}
+
+function checkComputer() {
+  say('1. This Mac');
+  if (!MAC && !WINDOWS && !LINUX) throw new Fail(`Threadbear runs on macOS, Windows and Linux, not ${process.platform}.`);
+  if (MAC) checkMacTools();
+  else ok(`${WINDOWS ? os.version() : 'Linux'} ${os.release()} on ${os.arch()}`);
+  if (!has('git')) throw new Fail(WINDOWS ? 'Git for Windows is missing. Install it (winget install Git.Git), open a new terminal and run setup again.' : 'git is missing.');
   ok('git');
+  // The runner's checks and patch buttons are bash scripts there.
+  if (WINDOWS && !gitBash()) throw new Fail("Git is here, but not the bash that comes with Git for Windows, which the runner needs. Install Git for Windows (winget install Git.Git), open a new terminal and run setup again.");
   const major = Number(process.versions.node.split('.')[0]);
   if (major < 24) throw new Fail(`Node ${process.versions.node} is too old; Threadbear needs 24 or newer.`);
+  // Some Linux packages of Node leave npm out.
+  if (!MAC && !fs.existsSync(npmBeside(process.execPath))) throw new Fail(`This Node (${process.execPath}) has no npm beside it, which setup needs. Install npm, or Node from https://nodejs.org or nvm, and run setup with that.`);
   ok(`Node ${process.versions.node} (${process.execPath})`);
-  const claude = fs.existsSync(path.join(os.homedir(), '.local', 'bin', 'claude')) || has('claude');
+  const claude = fs.existsSync(path.join(os.homedir(), '.local', 'bin', WINDOWS ? 'claude.exe' : 'claude')) || has('claude');
   const codex = has('codex');
   if (!claude && !codex) throw new Fail('Neither Claude Code nor Codex is installed. Install one and log in first: https://claude.com/claude-code or https://developers.openai.com/codex');
   ok([claude && 'Claude Code', codex && 'Codex'].filter(Boolean).join(' and '));
   // The runner is a login agent, which macOS only loads for someone logged in
   // to the desktop: over SSH to a Mac nobody's logged in to, step 8 can't
   // finish (seen on Tinker Desk, 28 Oct).
-  if (desktopSession()) ok('logged in to the desktop');
+  if (!MAC) {
+    if (LINUX && !userServices()) note(NO_USER_SERVICES);
+    const packages = LINUX ? missingLinuxPackages() : [];
+    if (packages.length) note(`The runner uses a few small tools for pictures, Codex's sandbox and its own checks that aren't here. On Ubuntu or Debian: sudo apt-get install -y ${packages.join(' ')}`);
+  } else if (desktopSession()) ok('logged in to the desktop');
   else note("Nobody is logged in to this Mac's desktop. Everything up to installing the runner works, then setup stops: log in (in person or with Screen Sharing) and run it again.");
   if (fs.existsSync('/Applications/Tailscale.app') || has('tailscale')) ok('Tailscale');
   else note("Tailscale isn't installed. Threadbear works without it, and so does a second Mac; it only adds a direct link between your machines (https://tailscale.com/download).");
+}
+
+// On Linux the runner is a systemd user service.
+const NO_USER_SERVICES = "systemd isn't running services for your user here (systemctl --user), and the runner is one. Everything up to installing it works, then setup stops. Log in as yourself, not with su or sudo, and run setup again; on WSL, turn systemd on first (systemd=true under [boot] in /etc/wsl.conf).";
+function userServices() {
+  return run('systemctl', ['--user', 'show-environment']).status === 0;
 }
 
 function desktopSession() {
@@ -366,10 +425,21 @@ function yourCopy() {
 
 function packages() {
   say('3. Packages');
-  if (fs.existsSync(path.join(repo, 'node_modules', 'convex'))) return ok('installed');
+  // npm writes .package-lock.json last, so an install that was stopped partway
+  // has none. A Mac's check is as it was: pnpm's install there has none either.
+  if ((MAC ? ['convex'] : ['convex', '.package-lock.json']).every((f) => fs.existsSync(path.join(repo, 'node_modules', f)))) return ok('installed');
   if (dry) return todo('npm ci');
-  runOrFail('npm ci', npm, ['ci', '--no-audit', '--no-fund']);
+  runOrFail('npm ci', ...npmCommand(['ci', '--no-audit', '--no-fund']));
   ok('installed');
+}
+
+// The keys' folder, before anything goes in it. On a Mac and Linux each file is
+// made owner-only as it's written; Windows needs the folder's access list set.
+async function privateSecrets() {
+  if (dry || !WINDOWS) return;
+  const problem = await makePrivate(secrets);
+  win32Helper().stop();
+  if (problem) throw new Fail(`Couldn't make ${secrets} private to you, so no key was written there: ${problem}`);
 }
 
 function convexLogin() {
@@ -380,7 +450,7 @@ function convexLogin() {
   else {
     // Opens the browser and waits for the approval there, with no questions
     // in the terminal, so an agent can run setup too (INSTALL.md).
-    runOrFail('Logging in to Convex', npx, ['convex', 'login', '--device-name', os.hostname().split('.')[0], '--login-flow', 'poll']);
+    runOrFail('Logging in to Convex', ...convex(['login', '--device-name', os.hostname().split('.')[0], '--login-flow', 'poll']));
     ok('logged in to Convex');
   }
 }
@@ -399,21 +469,22 @@ async function project() {
     const verb = v.existing ? 'use the existing' : 'create a';
     if (dry) {
       todo(`${verb} Convex project "${v.project}"${v.team ? ` on team ${v.team}` : ''} with a dev deployment`);
-      const teams = v.team ? [] : convexTeams();
+      // Off a Mac, asking before there's a login would download the Convex CLI to do it.
+      const teams = v.team || (!MAC && !readJson(path.join(os.homedir(), '.convex', 'config.json')).accessToken) ? [] : convexTeams();
       if (teams.length > 1) note(`your Convex login has ${teams.length} teams, so the real run needs --team and one of: ${teams.map((t) => `${t.slug} (${t.name})`).join(', ')}`);
       return undefined;
     }
-    const args = ['convex', 'dev', '--once', '--configure', v.existing ? 'existing' : 'new', '--project', v.project, '--dev-deployment', 'cloud'];
+    const args = ['dev', '--once', '--configure', v.existing ? 'existing' : 'new', '--project', v.project, '--dev-deployment', 'cloud'];
     const team = v.team ?? onlyTeam();
     if (team) args.push('--team', team);
-    runOrFail(v.existing ? 'Selecting the Convex project' : 'Creating the Convex project', npx, args);
+    runOrFail(v.existing ? 'Selecting the Convex project' : 'Creating the Convex project', ...convex(args));
     ok(`project ${v.project}`);
   } else ok('this clone already has a Convex project (.env.local)');
   if (dry) return todo(`create its production deployment${(v.region ?? nearestRegion()) ? ` in ${v.region ?? nearestRegion()}` : ''}`), undefined;
-  const args = ['convex', 'deployment', 'create', 'production', '--type', 'prod', '--default'];
+  const args = ['deployment', 'create', 'production', '--type', 'prod', '--default'];
   const region = v.region ?? nearestRegion();
   if (region) args.push('--region', region);
-  const made = run(npx, args);
+  const made = run(...convex(args));
   const text = `${made.stdout}\n${made.stderr}`;
   let url = text.match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.convex\.cloud/)?.[0];
   if (!url) {
@@ -431,7 +502,7 @@ async function keys(urlFromProject) {
     else {
       fs.mkdirSync(secrets, { recursive: true, mode: 0o700 });
       const keyName = `threadbear-runner-${os.hostname().split('.')[0].toLowerCase()}`;
-      runOrFail('Making a deploy key', npx, ['convex', 'deployment', 'token', 'create', keyName, '--prod', '--save-env', deployKeyFile]);
+      runOrFail('Making a deploy key', ...convex(['deployment', 'token', 'create', keyName, '--prod', '--save-env', deployKeyFile]));
       fs.chmodSync(deployKeyFile, 0o600);
       // By name, so tb runner rotate-owner knows this one is this Mac's own.
       fs.appendFileSync(path.join(secrets, 'made-deploy-keys'), keyName + '\n', { mode: 0o600 });
@@ -452,10 +523,10 @@ async function keys(urlFromProject) {
     else todo("the runner key: the deployment's own if it has one, else a new one set as RUNNER_KEY");
   }
   if (!dry && key) {
-    const got = run(npx, ['convex', 'env', 'get', 'RUNNER_KEY'], { env: adminEnv() });
+    const got = run(...convex(['env', 'get', 'RUNNER_KEY']), { env: adminEnv() });
     const existing = (got.stdout ?? '').trim();
     const local = fs.existsSync(runnerKeyFile) ? fs.readFileSync(runnerKeyFile, 'utf8').trim() : '';
-    const nextGet = run(npx, ['convex', 'env', 'get', 'RUNNER_KEY_NEXT'], { env: adminEnv() });
+    const nextGet = run(...convex(['env', 'get', 'RUNNER_KEY_NEXT']), { env: adminEnv() });
     const plan = runnerKeyPlan({ envGet: got, nextGet, local, joining });
     if (plan.action === 'fail') throw new Fail(plan.why);
     if (plan.action === 'joined') ok("runner key: this Mac's own, left as it is");
@@ -466,7 +537,7 @@ async function keys(urlFromProject) {
     } else {
       const fresh = local || crypto.randomBytes(32).toString('hex');
       if (!local) writeSecret(runnerKeyFile, fresh);
-      const r = spawnSync(npx, ['convex', 'env', 'set', 'RUNNER_KEY'], { cwd: repo, env: adminEnv(), input: fresh, encoding: 'utf8' });
+      const r = spawnSync(...convex(['env', 'set', 'RUNNER_KEY']), { cwd: repo, env: adminEnv(), input: fresh, encoding: 'utf8' });
       if (r.status !== 0) throw new Fail('Setting RUNNER_KEY on the deployment failed.');
       ok('runner key set as RUNNER_KEY');
     }
@@ -491,7 +562,7 @@ function nearestRegion() {
 // The Convex login's teams, from `convex login status` (which prints the list on stderr). None
 // when it isn't logged in yet.
 function convexTeams() {
-  const r = run(npx, ['convex', 'login', 'status']);
+  const r = run(...convex(['login', 'status']));
   const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
   return [...out.matchAll(/^\s+- (.+) \(([^)]+)\)$/gm)].map((m) => ({ name: m[1], slug: m[2] }));
 }
@@ -561,6 +632,7 @@ function tailnetSelf() {
 }
 
 function checkDocker() {
+  if (WINDOWS) throw new Fail('Setup can\'t self-host the backend on Windows yet: nobody has tried it there. Leave out --self-hosted and use Convex cloud, which we recommend.');
   if (!has('docker')) throw new Fail('A self-hosted backend runs in Docker, which isn\'t installed. Install Docker Desktop or OrbStack, start it, and run setup again. Or leave out --self-hosted and use Convex cloud, which we recommend.');
   if (docker(['info', '--format', '{{.ServerVersion}}']).status !== 0) throw new Fail("Docker is installed but not running. Start Docker Desktop (or OrbStack), and set it to start when you log in, as the backend stops with it. Then run setup again.");
 }
@@ -974,7 +1046,7 @@ async function runnerJson(url, site) {
     if (v.cwd) note(`${cwd} is inside this repo, so threads there get its patches and a worktree each.`);
     else cwd = THREADS_FOLDER;
   }
-  const cwdPath = cwd.replace(/^~(?=$|\/)/, os.homedir());
+  const cwdPath = fromHome(cwd);
   if (!dry && !fs.existsSync(cwdPath)) fs.mkdirSync(cwdPath, { recursive: true });
   // A new install's threads start on Auto: a safety check approves or
   // blocks each action (Claude only; on Codex it's Ask before edits).
@@ -1004,32 +1076,129 @@ function backend() {
   runOrFail('Deploying the backend', process.execPath, [path.join(repo, 'runner', 'scripts', 'deploy-backend.mjs'), '--home', home, '--repo', repo, ...force]);
 }
 
-function install() {
+// Whether setup puts the desktop app in on Windows or Linux, and why not.
+function appPlan() {
+  if (v['no-app']) return { skip: '--no-app' };
+  if (!v.app && !hasDesktop()) return { skip: 'there is no screen here; --app builds it anyway' };
+  return { missing: missingBuildTools() };
+}
+
+// Returns false when the app still needs something installed.
+async function installElsewhere() {
+  const app = appPlan();
+  if (dry) {
+    todo(WINDOWS ? 'node runner/scripts/install-windows.mjs (the runner, as a Scheduled Task)' : 'runner/scripts/install-runner.sh (the runner, as a systemd user service)');
+    if (app.skip) note(`no desktop app (${app.skip})`);
+    else {
+      const { releases, why = checkingGh().why } = archiveFor() ? releasesFor(repo, { look: true }) : { why: `there's none for ${process.arch} yet` };
+      if (releases && !why) todo(`download the desktop app, check it's Mike's, and put it in ${appPlaces().dir}`);
+      else {
+        note(`no ready-made desktop app: ${why}`);
+        if (app.missing.length) sayMissing(app.missing);
+        else todo(`build the desktop app and put it in ${appPlaces().dir}`);
+      }
+    }
+    return true;
+  }
+  if (LINUX && !userServices()) throw new Fail(NO_USER_SERVICES);
+  const args = skipChecksArgs();
+  const env = { ...process.env, THREADBEAR_NODE: process.execPath };
+  // It's the usual data folder by now, perhaps by another spelling the installers would refuse.
+  delete env.THREADBEAR_HOME;
+  delete env.THREADBARE_HOME;
+  const scripts = path.join(repo, 'runner', 'scripts');
+  // The Node itself, not a link to it: fnm's is a folder that goes with its terminal.
+  if (WINDOWS) runOrFail('Installing the runner', fs.realpathSync.native(process.execPath), [path.join(scripts, 'install-windows.mjs'), ...args], { env });
+  else runOrFail('Installing the runner', 'bash', [path.join(scripts, 'install-runner.sh'), ...args], { env });
+  ok('runner installed');
+  if (joining) skipTour();
+  if (app.skip) {
+    note(`no desktop app (${app.skip})`);
+    return true;
+  }
+  return desktopApp(app);
+}
+
+// The ready-made app, or one built here. Returns false when it still needs
+// something installed.
+async function desktopApp(app) {
+  const had = fs.existsSync(appPlaces().exe);
+  let places;
+  let libraries = [];
+  try {
+    const ready = await installReadyMade(repo, { note });
+    places = ready.places;
+    libraries = ready.libraries ?? [];
+    if (places) ok(`desktop app from ${ready.tag} installed in ${places.dir}`);
+    else {
+      note(`No ready-made desktop app: ${ready.why}.`);
+      if (ready.later) {
+        note('The one that was here stays.');
+        return true;
+      }
+      if (app.missing.length) {
+        sayMissing(app.missing);
+        return false;
+      }
+      note('Building the desktop app: the first build takes 20 to 40 minutes.');
+      places = installDesktopApp(repo, { note });
+      ok(`desktop app installed in ${places.dir}`);
+    }
+  } catch (e) {
+    throw new Fail(e.message);
+  }
+  note(`It doesn't update itself yet, as it does on a Mac. For the newest, run ${WINDOWS ? 'node scripts\\setup.mjs' : './threadbear setup'} --app-only.`);
+  if (smartAppControl()) note("Smart App Control is on here, and it stops apps that aren't signed, this one included. It's in Windows Security, under App & browser control.");
+  if (libraries.length) {
+    note(`The app needs libraries this computer doesn't have yet (${libraries.join(', ')}). On Ubuntu or Debian: sudo apt-get install -y ${APP_LIBRARIES} mesa-vulkan-drivers. Then open it from the apps menu.`);
+    return true;
+  }
+  // Two open at once would write over each other's settings.
+  if (had) note('If Threadbear is open, close it and open it again to get the new one.');
+  else if (hasDesktop()) openDesktopApp(places.exe);
+  return true;
+}
+
+function sayMissing(missing) {
+  note("To build it here instead, this computer still needs:");
+  for (const { what, how } of missing) say(`      ${what}: ${how}`);
+}
+
+// The runner's unit tests, only for code Mike's repo doesn't have.
+function skipChecksArgs() {
+  const checked = v['run-checks'] ? { checked: false, why: '--run-checks' } : checkedUpstream({ repo, mikesRepo: MIKES_REPO });
+  // Only said for a release it builds: one already built from HEAD is kept as it is.
+  if (checked.checked) note(`A new release leaves out the runner's unit tests: this is Mike's code as his main on ${checked.remote} has it, and they passed there (--run-checks runs them anyway)`);
+  else note(`A new release runs the runner's unit tests first (${checked.why}); they can take up to an hour`);
+  return checked.checked ? ['--skip-checks'] : [];
+}
+
+// A Mac joining a Threadbear you already use: you know your way round,
+// so the app's setup cards stay away (Help > Set Up Threadbear and Take
+// the Tour still have them). Written before the app first opens, which
+// keeps a tourSeen it finds there (swift_import.rs, fill_missing).
+function skipTour() {
+  const file = path.join(home, 'desktop-settings.json');
+  writeJson(file, { ...readJson(file), tourSeen: true });
+}
+
+// Returns false when setup finished but the desktop app isn't in yet.
+async function install() {
   say('8. Runner and Mac app');
   if (v['skip-install']) {
     note('skipped (--skip-install)');
     // The runner reads sync.url when it starts, and a move changed it.
     if (plan?.from || plan?.readdressed) note('The backend moved, so restart the runner to pick up its new address: tb restart, or run setup again without --skip-install.');
-    return;
+    return true;
   }
-  if (dry) return todo('runner/scripts/install-runner.sh, then desktop/scripts/switch-from-swift.sh (the Mac app)');
+  if (!MAC) return installElsewhere();
+  if (dry) return todo('runner/scripts/install-runner.sh, then desktop/scripts/switch-from-swift.sh (the Mac app)'), true;
   if (!desktopSession()) throw new Fail("Nobody is logged in to this Mac's desktop, and macOS only starts the runner (a login agent) for someone who is. Log in, in person or with Screen Sharing, then run setup again.");
   const env = { ...process.env, THREADBEAR_NODE: process.execPath };
   const homeArgs = path.resolve(home) === DEFAULT_HOME ? [] : ['--home', home];
-  const checked = v['run-checks'] ? { checked: false, why: '--run-checks' } : checkedUpstream({ repo, mikesRepo: MIKES_REPO });
-  // Only said for a release it builds: one already built from HEAD is kept as it is.
-  if (checked.checked) note(`A new release leaves out the runner's unit tests: this is Mike's code as his main on ${checked.remote} has it, and they passed there (--run-checks runs them anyway)`);
-  else note(`A new release runs the runner's unit tests first (${checked.why}); they can take up to an hour`);
-  const skipChecks = checked.checked ? ['--skip-checks'] : [];
+  const skipChecks = skipChecksArgs();
   runOrFail('Installing the runner', 'bash', [path.join(repo, 'runner', 'scripts', 'install-runner.sh'), ...homeArgs, ...skipChecks], { env });
-  // A Mac joining a Threadbear you already use: you know your way round,
-  // so the app's setup cards stay away (Help > Set Up Threadbear and Take
-  // the Tour still have them). Written before the app first opens, which
-  // keeps a tourSeen it finds there (swift_import.rs, fill_missing).
-  if (joining) {
-    const file = path.join(home, 'desktop-settings.json');
-    writeJson(file, { ...readJson(file), tourSeen: true });
-  }
+  if (joining) skipTour();
   // The desktop app (desktop/), not the frozen Swift one in app/: Mike, 18 Nov,
   // "we should definitely be retiring the Swift app. It should not be
   // recommended on the install path". The same installer as the Swift
@@ -1042,10 +1211,15 @@ function install() {
   // updateBuildHosts Mac), not the default folder's.
   runOrFail('Installing the Mac app', 'bash', [path.join(repo, 'desktop', 'scripts', 'switch-from-swift.sh'), repo], { env: { ...env, THREADBEAR_HOME: home } });
   ok('runner and app installed');
+  return true;
 }
 
 function joined() {
   say('9. Join your first Mac');
+  if (!MAC) {
+    for (const line of joinStepsElsewhere({ platform: process.platform, hostname: os.hostname(), user: os.userInfo().username, name: v.name, home })) note(line);
+    return;
+  }
   const localHost = run('scutil', ['--get', 'LocalHostName']).stdout?.trim() ?? '';
   // Remote Login on: something answers on port 22. nc needs no admin, where
   // systemsetup -getremotelogin does.
@@ -1073,30 +1247,39 @@ function finish(url, sh) {
   // tailnet, or only on this Mac.
   if (sh?.local) {
     note('Open Threadbear for a short tour that ends with your first thread. While it runs, Finish setting up has the rest: open your website, to check on your threads from a browser on this Mac.');
-    note('The website is in Settings (⌘,) › Phone & browser too.');
+    note(`The website is in Settings (${MAC ? '⌘,' : 'Ctrl+,'}) › Phone & browser too.`);
   } else {
     note(`Open Threadbear for a short tour that ends with your first thread. While it runs, Finish setting up has the rest: pair your iPhone and open your website, to check on your threads ${sh?.own ? 'from anything that reaches your address' : sh ? 'from anything on your tailnet' : 'from anywhere'}.`);
-    note('Pairing and the website are in Settings (⌘,) › Phone & browser too.');
+    note(`Pairing and the website are in Settings (${MAC ? '⌘,' : 'Ctrl+,'}) › Phone & browser too.`);
   }
   // The terminal scripts still work, for a Mac with no app window to hand.
   const at = url ?? '<your deployment URL>';
   // These scripts only know Convex cloud addresses; a self-hosted backend pairs from Settings.
-  if (!sh) note(`From a terminal instead: swift ios/scripts/pair-qr.swift --prod --url ${at}  and  npm run web:sign-in`);
+  if (!sh && MAC) note(`From a terminal instead: swift ios/scripts/pair-qr.swift --prod --url ${at}  and  npm run web:sign-in`);
   // docs/on-your-mac.md, "Who it talks to", has the longer version.
   note('Your threads\' text goes to your own Convex deployment with known secret shapes and values taken out first. That catches what it knows, not everything, and it can\'t read pictures. If a key does leak into a thread, rotate it. `tb status` says what this runner does.');
 }
 
 try {
   say(dry ? 'Threadbear setup (dry run: nothing changes)\n' : 'Threadbear setup\n');
+  if (v['app-only']) {
+    if (MAC) throw new Fail('--app-only is for Windows and Linux: on a Mac the app updates itself.');
+    if (dry) throw new Fail("--app-only has no dry run: it only replaces the app.");
+    const got = await desktopApp({ missing: missingBuildTools() });
+    process.exit(got ? 0 : 1);
+  }
   // Before anything else, so flags that can't go together stop it straight away.
   plan = selfHostedPlan({ flags: selfHostedFlags, joining, adminKeyFile: fs.existsSync(selfHostedFile), syncUrl: readRunnerJson().sync?.url, syncSite: readRunnerJson().sync?.site });
   if (plan.fail) throw new Fail(plan.fail);
-  checkMac();
+  if (!MAC && home !== path.resolve(DEFAULT_HOME) && joining) throw new Fail(`Joining a setup you already have only works with the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME).`);
+  if (!MAC && home !== path.resolve(DEFAULT_HOME) && !v['skip-install']) throw new Fail(`Setup only installs the runner for the usual data folder (${DEFAULT_HOME}) here. Leave out --home (and THREADBEAR_HOME), or add --skip-install.`);
+  checkComputer();
   say();
   yourCopy();
   say();
   packages();
   say();
+  await privateSecrets();
   let url = readRunnerJson().sync?.url;
   let sh;
   if (joining) {
@@ -1120,13 +1303,13 @@ try {
   if (joining) say('7. Backend and website: skipped (the first Mac deploys them)');
   else backend();
   say();
-  install();
+  const complete = await install();
   say();
   if (joining) joined();
   else finish(url, sh);
-  say(dry ? '\nDry run done.' : '\nThreadbear is set up.');
+  say(dry ? '\nDry run done.' : complete ? '\nThreadbear is set up.' : '\nThreadbear is set up, apart from the desktop app. Install what step 8 lists, open a new terminal, and run setup again to get it.');
 } catch (e) {
   if (!(e instanceof Fail)) throw e;
-  console.error(`\n✗ ${e.message}\nFix that and run setup again; it carries on from where it stopped.`);
+  console.error(`\n✗ ${words(e.message)}\nFix that and run setup again; it carries on from where it stopped.`);
   process.exit(1);
 }

@@ -283,6 +283,9 @@ pub struct ThreadSummary {
     /// thread (panel_requests.rs).
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub panel_request: Option<crate::panel_requests::PanelRequest>,
+    /// It waits here to start on Cloud, its message in its queue (cloud.rs).
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub cloud_start: Option<crate::cloud::CloudStart>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -694,6 +697,16 @@ impl ThreadSummary {
     pub fn wants_you(&self) -> bool {
         self.urgency() <= 2
     }
+    /// Waits on an answer now: `wants_you`, less one at its login's usage limit
+    /// (it carries on by itself) and one that's put away. With no wait state,
+    /// one read but not answered still counts, as the runner has it.
+    pub fn awaits_answer(&self, now_ms: i64) -> bool {
+        let wants = match self.wait_state() {
+            Some(state) => state != "limit" && self.wants_you(),
+            None => self.wants_you() || self.waiting_on_mike(),
+        };
+        wants && !self.is_archived() && !self.snoozed(now_ms)
+    }
     /// The line under a row's title: its projects, or its folder (`ProjectMark.place`).
     pub fn place(&self) -> String {
         match self.projects.as_deref() {
@@ -1063,6 +1076,26 @@ pub fn next_decision<'a>(
                 && t.waiting_on_mike()
                 && t.asks.as_ref().is_some_and(|asks| !asks.is_empty())
         })
+        .map(|t| t.id.as_str())
+}
+
+/// Next Thread That Needs You: the first of `rows` after `current` that waits
+/// on an answer, going round to the top once. `rows` are Starred's and the
+/// Inbox's as the sidebar draws them. None when no other thread is waiting.
+pub fn next_needing_you<'a>(
+    rows: &[&'a ThreadSummary],
+    current: Option<&str>,
+    now_ms: i64,
+) -> Option<&'a str> {
+    let start = rows
+        .iter()
+        .position(|t| Some(t.id.as_str()) == current)
+        .map_or(0, |at| at + 1);
+    let (above, below) = rows.split_at(start);
+    below
+        .iter()
+        .chain(above)
+        .find(|t| Some(t.id.as_str()) != current && t.awaits_answer(now_ms))
         .map(|t| t.id.as_str())
 }
 
@@ -1696,6 +1729,59 @@ mod tests {
         assert_eq!(next_decision(&rows, Some("t3"), now()), Some("t1"));
         assert_eq!(next_decision(&rows, Some("missing"), now()), Some("t1"));
         assert_eq!(next_decision(&[&first, &ordinary], Some("t1"), now()), None);
+    }
+
+    #[test]
+    fn next_needing_you_goes_down_the_rows_and_round_past_threads_that_can_wait() {
+        let in_state = |n: u32, state: &str| thread(n, json!({ "waitState": state }));
+        let starred = in_state(1, "needsYou");
+        let done = in_state(2, "done");
+        let card = in_state(3, "card");
+        let limit = in_state(4, "limit");
+        let review = in_state(5, "review");
+        let rows = [&starred, &done, &card, &limit, &review];
+        let next = |current: Option<&str>| next_needing_you(&rows, current, 0);
+        assert_eq!(next(None), Some(starred.id.as_str()));
+        assert_eq!(next(Some(&starred.id)), Some(card.id.as_str()));
+        assert_eq!(next(Some(&done.id)), Some(card.id.as_str()));
+        assert_eq!(next(Some(&card.id)), Some(review.id.as_str()));
+        assert_eq!(next(Some(&review.id)), Some(starred.id.as_str()), "round");
+        // Just answered, so it's under Running: from the top.
+        assert_eq!(next(Some("elsewhere")), Some(starred.id.as_str()));
+        // The open one is the only one waiting.
+        assert_eq!(next_needing_you(&[&done, &card], Some(&card.id), 0), None);
+        assert_eq!(next_needing_you(&[&done, &limit], None, 0), None);
+    }
+
+    #[test]
+    fn next_needing_you_leaves_out_threads_put_away_or_with_an_answer_on_its_way() {
+        let asleep = thread(
+            1,
+            json!({ "needsYou": true, "starredAt": "2026-12-01T00:00:00Z", "snoozedUntil": "2038-01-01T00:00:00Z" }),
+        );
+        let answered = as_sending(&thread(2, json!({ "waitState": "needsYou" })));
+        // A runner from before wait states.
+        let old_runner = thread(3, json!({ "needsYou": true }));
+        let rows = [&asleep, &answered, &old_runner];
+        assert_eq!(
+            next_needing_you(&rows, None, 0),
+            Some(old_runner.id.as_str())
+        );
+        assert_eq!(next_needing_you(&rows, Some(&old_runner.id), 0), None);
+    }
+
+    #[test]
+    fn next_needing_you_comes_back_to_a_question_read_but_not_answered() {
+        // Reading it took its `needsYou` off, and there's no wait state: an
+        // older runner's, or a row the app has just changed itself.
+        let asked = |ticked: bool| json!({ "needs": "you", "needsYou": false, "asks": [{ "action": "Which one?", "ticked": ticked }] });
+        let read = thread(1, asked(false));
+        let answered = thread(2, asked(true));
+        assert_eq!(
+            next_needing_you(&[&answered, &read], None, 0),
+            Some(read.id.as_str())
+        );
+        assert_eq!(next_needing_you(&[&answered], None, 0), None);
     }
 
     #[test]

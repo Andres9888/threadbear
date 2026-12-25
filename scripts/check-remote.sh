@@ -101,9 +101,14 @@ if [ "${1:-}" = "--on-host" ]; then
   # Everything the tests make in a temp folder goes here and is deleted
   # with the run, so nothing piles up in /var/folders.
   export TMPDIR="$base/tmp-$id"
+  # A plugin's kept copy is a read-only folder (agent-plugins.ts), which rm
+  # can't empty: one a killed test left kept its whole temp folder for good.
+  unlock_dirs() { find "$@" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true; }
   rm -rf "$src" "$TMPDIR"
   # Anything a run cut short left (a copy that never got the lock, logs
   # nobody fetched) goes after half a day.
+  find "$base" -mindepth 1 -maxdepth 1 -name 'tmp-*' -mmin +720 -print0 2>/dev/null |
+    while IFS= read -r -d '' old; do unlock_dirs "$old"; done
   find "$base/runs" "$base" -mindepth 1 -maxdepth 1 \( -name '[0-9]*' -o -name 'tmp-*' -o -name 'kept-*' -o -name 'shots-*' -o -name 'check-*.pid*' \) \
     -mmin +720 -exec rm -rf {} + 2>/dev/null
   # A checkout's mirror that hasn't sent a run for a week (a removed worktree).
@@ -176,6 +181,7 @@ if [ "${1:-}" = "--on-host" ]; then
     for d in "$TMPDIR"/threadbear-check.*; do
       [ -d "$d" ] && mkdir -p "$base/kept-$id" && mv "$d" "$base/kept-$id/"
     done
+    unlock_dirs "$TMPDIR"
     rm -rf "$src" "$TMPDIR"
   }
   trap keep_logs EXIT
@@ -554,13 +560,23 @@ timed() {
 # stopped answering and it was killed, or 125 past MAX_SECS. A command that
 # finishes before the first ping never sees one.
 watched() {
-  local host="$1" pid watcher why
+  local host="$1" pid watcher why begun
   shift
+  # Read before the command starts, not once the watcher has: a sleep in
+  # between (a watcher slow to start on a busy computer) went uncredited.
+  begun="$(date +%s)"
   "$@" &
   pid=$!
   (
+    # The command's over: a sleep since the last look at the clock is
+    # credited first, as it may have ended with it (the connection dead).
+    over() {
+      now="$(date +%s)"
+      [ $((now - prev)) -le 15 ] || credit_sleep "$prev" "$now"
+      exit 0
+    }
     misses=0
-    prev="$(date +%s)"
+    prev="$begun"
     while :; do
       for _ in $(seq 1 $((PING_SECS * 5))); do
         now="$(date +%s)"
@@ -574,7 +590,7 @@ watched() {
           misses=0
         fi
         prev="$now"
-        kill -0 "$pid" 2>/dev/null || exit 0
+        kill -0 "$pid" 2>/dev/null || over
         [ "$now" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
         sleep 0.2
       done
@@ -584,7 +600,7 @@ watched() {
         misses=0
       fi
       prev="$ping_start"
-      kill -0 "$pid" 2>/dev/null || exit 0
+      kill -0 "$pid" 2>/dev/null || over
       [ "$ping_start" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
       if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then
         ping_ok=1

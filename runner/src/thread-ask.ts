@@ -70,7 +70,7 @@ export function askWords(text: string): string[] {
 
 // A word matches itself, and a longer form of itself ("upload" and
 // "uploading"), when the shorter is 4 letters or more.
-function alike(a: string, b: string): boolean {
+export function alike(a: string, b: string): boolean {
   if (a === b) return true;
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
   return short.length >= 4 && long.startsWith(short);

@@ -230,6 +230,12 @@ export class KnownValues {
   // Folders marked to be looked at (new, or lookSoon) whose look hasn't
   // answered yet: what's known of them isn't in.
   private unanswered = new Set<string>();
+  // Whether the last look read the secrets folder and the answers, or found none.
+  private secretsRead: boolean;
+  // Whether a look has been at them at all, read or not.
+  private secretsLooked: boolean;
+  // Waiting for a look to have more to say (answered).
+  private waiting: (() => void)[] = [];
   private lookInFolders: boolean;
   private folderMs: number;
 
@@ -240,6 +246,7 @@ export class KnownValues {
     this.refuseOn = opts.refuseOn;
     this.onSplit = opts.onSplit;
     this.answersDir = opts.answersDir;
+    this.secretsRead = this.secretsLooked = !opts.secretsDir && !opts.answersDir;
     // Tests that check what's read, not how fast, give it longer: a busy
     // check host took over 5 s on 600 small files (7 Nov).
     this.folderMs = opts.folderMs ?? FOLDER_MS;
@@ -302,6 +309,14 @@ export class KnownValues {
     void this.refresh();
   }
 
+  // Every folder read again, however lately it was, those looked at only once
+  // too: settled() waits for it. What's known of each stands meanwhile, so
+  // none counts as not read (folderRead).
+  readAgain(): void {
+    for (const dir of this.folders.keys()) this.folders.set(dir, -Infinity);
+    this.answerSoon();
+  }
+
   // A folder a thread works in. Looked at soon, and mask() is right for it
   // once settled() has answered.
   noteFolder(dir: string | undefined, once = false): void {
@@ -336,6 +351,31 @@ export class KnownValues {
     return true;
   }
 
+  // Waits till each of these folders has answered or been given up on, and the
+  // secrets folder been looked at: not for the other folders in the same look,
+  // as settled() does, nor again for one already given up on. vouchesFor()
+  // says how it went. False if there was nothing to wait for.
+  async answered(dirs: string[], ms: number): Promise<boolean> {
+    const end = Date.now() + ms;
+    let waited = false;
+    while (this.refreshing && (!this.secretsLooked || dirs.some((dir) => this.unanswered.has(dir)))) {
+      const left = end - Date.now();
+      if (left <= 0) break;
+      waited = true;
+      let timer: NodeJS.Timeout | undefined;
+      await new Promise<void>((r) => {
+        this.waiting.push(r);
+        timer = setTimeout(r, left);
+      });
+      clearTimeout(timer);
+    }
+    return waited;
+  }
+
+  private tellWaiting(): void {
+    for (const r of this.waiting.splice(0)) r();
+  }
+
   // Whether mask() is right for this folder now: looked through, and it
   // answered. One never looked through (home, an external drive) only
   // ever has the shape rules, as everywhere else.
@@ -344,7 +384,15 @@ export class KnownValues {
     return !this.unanswered.has(dir) && !this.unreadFolders.has(dir);
   }
 
-  // Folders that didn't answer in time on the last look: stuck disks, say. Only
+  // Whether mask() knows all it ever will of text from these folders: the
+  // secrets folder read, and each of these (folderRead).
+  // For a caller that can't wait for settled().
+  vouchesFor(dirs: string[]): boolean {
+    return this.secretsRead && dirs.every((dir) => this.folderRead(dir));
+  }
+
+  // Folders that didn't answer in time on the last look, or couldn't be read:
+  // stuck disks, say, or ones macOS keeps from us. Only
   // the shape rules cover what's in those, and `tb status` says so.
   get unread(): number {
     return this.unreadFolders.size;
@@ -361,6 +409,7 @@ export class KnownValues {
       // A folder that turned up during this look. Started here, before anyone
       // waiting on this one runs, so settled() sees there's more to wait for.
       if (this.lookAgain || [...this.folders.values()].some((at) => at === -Infinity)) void this.refresh();
+      this.tellWaiting();
     });
     return this.refreshing;
   }
@@ -371,37 +420,44 @@ export class KnownValues {
     this.lookAgain = false;
     this.seen = new Set();
     const lookedIn = new Set<string>();
+    // One it can't read isn't counted as looked through: what's known from it stays.
+    let secretsRead = true;
     if (this.secretsDir) {
       this.owner = this.secretsDir;
-      lookedIn.add(this.owner);
-      await this.lookInSecrets(this.secretsDir, 0);
+      if (await this.lookInSecrets(this.secretsDir, 0)) lookedIn.add(this.owner);
+      else secretsRead = false;
     }
     // Only a folder of this account's own (not a link to elsewhere), and only
     // its answer files: it sits beside the data folder, not in it.
     if (this.answersDir && ownFolder(this.answersDir, false)) {
       this.owner = this.answersDir;
-      lookedIn.add(this.owner);
-      await this.lookInSecrets(this.answersDir, 3, true);
+      if (await this.lookInSecrets(this.answersDir, 3, true)) lookedIn.add(this.owner);
+      else secretsRead = false;
     }
+    this.secretsRead = secretsRead;
+    this.secretsLooked = true;
+    this.tellWaiting();
     const due = [...this.folders.entries()].filter(([d, at]) => at === -Infinity || started - at >= (this.onceOnly.has(d) ? (this.unreadFolders.has(d) ? ONCE_AGAIN_MS : Infinity) : REFRESH_MS)).map(([d]) => d);
     for (const dir of due) {
       // Set first: one marked due again during its look gets looked at again.
       this.folders.set(dir, started);
       this.owner = dir;
       let timer: NodeJS.Timeout | undefined;
-      const answered = await Promise.race([
-        this.lookInFolder(dir).then(() => true),
-        new Promise<boolean>((r) => (timer = setTimeout(() => r(false), this.folderMs))),
+      const not = await Promise.race([
+        this.lookInFolder(dir),
+        new Promise<'unread'>((r) => (timer = setTimeout(() => r('unread'), this.folderMs))),
       ]);
       clearTimeout(timer);
       // This look's answer is in (unread below when there was none), unless
       // it was marked due again meanwhile: the next look's answers that.
       if (this.folders.get(dir) !== -Infinity) this.unanswered.delete(dir);
-      // Not counted as looked through: what's known from it stays.
-      if (answered) {
-        lookedIn.add(dir);
-        this.unreadFolders.delete(dir);
-      } else this.unreadFolders.add(dir);
+      // Not counted as looked through: what's known from it stays. Nor is one
+      // that's gone (a removed worktree): what its commands printed is still
+      // in its thread's log.
+      if (!not) lookedIn.add(dir);
+      if (not === 'unread') this.unreadFolders.add(dir);
+      else this.unreadFolders.delete(dir);
+      this.tellWaiting();
     }
     // A file that's gone takes its values with it. An answer to ask_secret
     // doesn't, as those are kept in `sticky`.
@@ -413,27 +469,35 @@ export class KnownValues {
     }
   }
 
-  private async lookInSecrets(dir: string, depth: number, answers = false): Promise<void> {
+  // False if it, or a folder in it, is there but can't be read.
+  private async lookInSecrets(dir: string, depth: number, answers = false): Promise<boolean> {
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
+    } catch (e) {
+      const { code } = e as NodeJS.ErrnoException;
+      if (code === 'ENOENT') return true;
+      this.onError(`${path.basename(dir)}: ${code ?? 'unreadable'}`);
+      return false;
     }
+    let read = true;
     for (const e of entries) {
       const file = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (depth < 3) await this.lookInSecrets(file, depth + 1);
+        if (depth < 3 && !(await this.lookInSecrets(file, depth + 1))) read = false;
       } else if (e.isFile() && (!answers || /^[0-9a-f]{32}$/.test(e.name)) && !e.name.endsWith('.host') && !e.name.endsWith('.askpass') && !e.name.endsWith('.pub')) {
         // Answers to ask_secret outlive their file.
         const sticky = answers || path.basename(dir) === 'asked';
         await this.readSource(file, (text) => valuesOfSecretFile(file, text), sticky);
       }
     }
+    return read;
   }
 
   // The folder, up to its repo's root, and one level down (web/.env.local).
-  private async lookInFolder(dir: string): Promise<void> {
+  // Whether it couldn't be: gone, or there but not readable.
+  private async lookInFolder(dir: string): Promise<'gone' | 'unread' | undefined> {
+    let not: 'gone' | 'unread' | undefined;
     const seen = new Set<string>();
     const lookFor = async (d: string) => {
       if (seen.has(d)) return;
@@ -441,7 +505,8 @@ export class KnownValues {
       let entries;
       try {
         entries = await fsp.readdir(d, { withFileTypes: true });
-      } catch {
+      } catch (e) {
+        if (d === dir) not = (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unread';
         return;
       }
       const names = new Set<string>();
@@ -473,6 +538,7 @@ export class KnownValues {
       d = parent;
       await lookFor(d);
     }
+    return not;
   }
 
   private async readSource(file: string, values: (text: string) => string[], sticky: boolean): Promise<void> {

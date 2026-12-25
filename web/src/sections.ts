@@ -115,7 +115,7 @@ export type ScheduleRow = { threadId?: string; nextRunAt?: string; paused?: bool
 // Only for rows without `waitState`, from a runner before 23 Nov: the old copy
 // of the Mac's rule. Goes once every runner sends waitState.
 
-const isBusy = (r: ThreadRow) => r.status === 'running' || r.status === 'starting';
+export const isBusy = (r: ThreadRow) => r.status === 'running' || r.status === 'starting';
 const reviewWaiting = (r: ThreadRow) => (r.pendingReviews ?? 0) > 0 && !isBusy(r) && r.working === undefined;
 const needsAnswer = (r: ThreadRow) => !!r.pendingApproval || r.status === 'waiting';
 

@@ -815,6 +815,8 @@
 //    suggests each follow-up, drawn as a muted line under its row ("" for a
 //    row with none). A runner sends it only to a backend of 163 or later; an
 //    older app ignores it and ticking a row still sends only its text.
+//    Retired 23 Dec 2026: Mike had the line taken out, so no runner sends it
+//    now and no app draws it; an older runner's is still taken.
 // 164: the runner's heartbeat can carry `taskBadges` ([{ color: "red" |
 //    "amber" | "blue", count, view }]): a pill for each saved view holding a
 //    badge colour, the open tasks it matches, and the view's name
@@ -884,4 +886,78 @@
 // 174: phone:messages returns `reply` (173) too, so the phones and the
 //    website draw the message that woke a thread as its sender's, as the
 //    Mac does. The shared page still doesn't have it.
-export const API_VERSION = 174;
+// 175: phone:prStates({ token, threadId, urls }), the title and state of the
+//    pull requests a thread links to, for their pills on the phones and the
+//    website: a `prStates` command for no thread, answered with
+//    [{ url, state, title? }] as phone:command's `result`. It returns null,
+//    queueing nothing, unless the thread's runner is online and its heartbeat
+//    says `prStates: true`, which a runner sends only to 175 or later.
+// 176: a thread started on the owner's cloud runner from the Mac's Runs on
+//    (docs/protocol/cloud-start.md): the `call`s cloud.prepare,
+//    cloud.thread and github.signIn, which wake it as logins.share now does
+//    too, and `cloud` on a relay:queueCommand `create`. A runner offers Cloud only to
+//    176 or later (CLOUD_HOST_API_VERSION).
+// 177: a task's Ask librarian box on the phones and the website
+//    (docs/protocol/task-workspace.md, "Asking from the phone and the
+//    website"): phone:askTask({ token, runnerId, taskId, text, turns? }) and
+//    phone:applyTaskChanges({ token, runnerId, changes, undo? }), both an
+//    `askTask` command for no thread, answered as phone:command's `result`
+//    with tasks.ask's reply, or { undo }. phone:cancel takes one back while
+//    its runner hasn't started it. Only for a runner whose heartbeat says
+//    `askTask: true`, which it sends only to 177 or later.
+// 178: the archive searched in Convex (docs/protocol/keys.md, "Archive
+//    text"). Text being taken out is out of reach from the first call:
+//    archive:dropText lowers the thread's mark to where the drop starts
+//    before it says `more` (it was lowered a page at a time), addText is
+//    `stale` until the rest is gone, and the backend finishes a drop its
+//    runner doesn't. moves:moveClaim takes `private: true`, a thread put in
+//    a folder that isn't shared: its archive text goes in the switch.
+//    archive:indexReport, what a runner's part of the index may lack (or
+//    that it can't say), in a small row of its own, by any runner for
+//    itself, in the order it says them (`after`). dropText and putSegment
+//    (`lacks`) amend that row as they take text out of reach, and answer
+//    `taken`, as textMarks does. archive:movedIn, threads that came in a
+//    move before this (a switch now writes it on the mark). addText's
+//    `stale` says `going` while a drop isn't done. A runner sends any of
+//    these only to 178 or later.
+//    archive:search, an action, the owner's alone: the events that match, as
+//    their text is now, and what it may have missed. archive:addText's files
+//    take `first` and `last`, their own seqs, sent only to 178 or later.
+// 179: other computers' index segments. archive:indexUploadUrl, liveSegments
+//    and putSegment take a runner key for its own runner, once the owner
+//    allows it (allowTextUploads), as its text, no period in the
+//    future. A runner key's runner asks them only of 179 or later.
+//    archive:search goes through each computer's segments by itself, within an
+//    even share, and says what it left out of each one's text (`leftOutOn`).
+// 180: which other computers share their archive, for the main Mac.
+//    archive:listRunnerArchives, each one's switch, bytes and last report in
+//    a word, and archive:clearRunnerArchive, which takes out one computer's
+//    archive and nothing else, a batch a call. Both the owner's alone. A
+//    purge (sync:purgeRunner) now gives text of a thread that has moved to
+//    the runner it's with, as a clear does.
+// 181: agents on the main Mac search and read other computers' threads.
+//    archive:search takes `elsewhere` (every computer but the asking one),
+//    `withinMs` and `asker` (the agent's thread, refused when outside content
+//    holds it back), lists every active computer, one that never sent
+//    anything as `off`, and throws `tooManyWords`, `outside` and `failed`.
+//    archive:readText, an action: a thread's text as the archive holds it.
+//    archive:others: which other computers there are, and which share. All
+//    the owner's alone, and sent only to 181 or later.
+// 182: another computer's agents search and read the others' threads, once
+//    the owner says so of that computer: archive:allowSearch, a switch of its
+//    own, off for every one until then and gone with the key.
+//    archive:search (with `elsewhere`), readText and others take that
+//    runner's key; without the switch the first two throw `searchOff`, and others says
+//    `notLet`. What a key may
+//    read is a quarter of the main one's. archive:listRunnerArchives says
+//    `searches` and `used`, what each has searched and read today. A runner
+//    asks with a runner key only of 182 or later.
+// 183: sharing a computer's threads for search is a switch of its own there.
+//    A runner's heartbeat says `threadSearch` (`off`, `here`: its own agents
+//    search its own threads, `shared`: they're sent here too), never a box's,
+//    and archive:listRunnerArchives gives each one's. A runner sends it only
+//    to 183 or later.
+// 184: archive:liveSegments takes `newest`: of more than it gives at once,
+//    the newest rather than the oldest, and says so in its answer. A runner
+//    asks for it only of 184 or later.
+export const API_VERSION = 184;

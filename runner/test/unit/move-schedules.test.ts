@@ -70,6 +70,8 @@ test("a compromised old runner's schedule check and Always allow rules don't rea
       messageRecoveries: [{ seq: 1, messages: [1] }],
       // A notice naming the old runner's folders, which aren't here.
       agentNotice: "[Threadbear] Your folder /gone isn't there any more, so this thread now runs in /source-default.",
+      // A council queued there, for that machine's logins and folder.
+      councilNext: { question: 'phone or runner?', askedAt: '2026-12-24T10:00:00.000Z' },
       // Started by the main Mac's thread, whose replies it passed back.
       startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123', passedBack: true },
       // A Run button on an open card, for a command and folder of its choosing.
@@ -88,6 +90,7 @@ test("a compromised old runner's schedule check and Always allow rules don't rea
   assert.equal(moved.interruptedMessages, undefined, 'another runner cannot designate old instructions to replay');
   assert.equal(moved.messageRecoveries, undefined, 'editing cannot restore replay instructions from another runner');
   assert.equal(moved.agentNotice, undefined, "a pending notice names the old runner's folders (Codex's review, 1 Dec 2026)");
+  assert.equal(moved.councilNext, undefined, 'nobody here asked for that council');
   assert.equal(moved.buttons, undefined);
   // Moved, nothing may be passing its replies back any more
   // (far-reports.ts stops for one moved onto the main Mac), so it isn't

@@ -190,7 +190,9 @@ Ayush's "Plan View UI".
   up to 24,000 characters, and from API 76 `planDecision` (`go` or
   `revise`) once it's resolved, which `phone:messages` and `share:view`
   pass on. The iPhone app draws it as a plan card that
-  opens the plan in a sheet (Copy, and Share as a `.md` file), and Claude's
+  opens the plan in a sheet (Copy, and Share as a `.md` file) and says
+  whether it's waiting, approved or sent back by the relay's rule above, as
+  Android's and the website's do (a shared page says only "Waiting"), and Claude's
   `ExitPlanMode` card as "The plan is ready" with Read plan. That card's
   `planSeq` is the seq of the plan row it waits on, as the card can reach
   the phone before the row: the phone pairs the card with that row only,
@@ -432,6 +434,44 @@ Claude, Codex and Gemini are working on it alone, ..."), then
   early, during round 1, so ..." with the stages that were left out.
   With one answer in, it ends as "The council ran short". Once the chair
   is deciding the command changes nothing and a note says so.
+- **Not started, for work kept to a pool.** When the question or a fact
+  names a path in a folder a pool is kept for (or in a worktree of a repo
+  there), or a repo checked out in one, or the thread's own checkout has
+  such a folder inside it, and the thread isn't kept to that pool,
+  `/council` gets a `system.note` "The council didn't start: ..." and
+  `ask_council` fails with "Not started: ...", each saying what was found
+  and where to move the thread. No seat thread, copy or model call is
+  made. A repo that is also the thread's own checkout, or checked out at a
+  folder of one of the user's projects, doesn't count by name. A message
+  meant as a fact is checked too: its note says it went to nobody.
+- **Kept to a pool.** The pool is written down at the start and looked at
+  again each time something is sent. A seat whose thread is on a login
+  outside it by then is sent no attack round, script or reminder, and the
+  answer says so. An asking agent on one isn't woken with the answer,
+  which says why and ends on the user's card.
+- **Asked while the runner restarts.** `threads.send` is refused as busy
+  for a thread the old runner isn't keeping, `/council` or not, and the
+  app sends it again. Behind a turn under way, `/council` waits in the
+  thread's queue and crosses with it, as any message does. `ask_council`
+  gets a result that starts "Queued:" and tells the agent to end its turn,
+  and so does `/council`, with a `system.note` "Council · queued: ...",
+  when its turn does run on the old runner (background work holds the
+  thread there). The question is on the thread's record (`councilNext`),
+  and the next runner starts it once, in a turn that opens with a
+  `user.message` of `origin: 'runner'` and `wakeReason: 'The queued
+  council starts'`. It is there from before the first copy is made until
+  the seats are going, so a runner that stops in between has the next one
+  start it over. Every check is made again then. If one says no, a
+  `system.note` "The queued council didn't start: ..." says why. After
+  `/council` the turn ends in Needs you with that as its ask. An agent that
+  asked is woken (`wakeReason: "The council it queued didn't start"`) and
+  told only that it didn't start and that the thread's note says why: not
+  the question, nor what was found. Until it starts the summary has no
+  `council`, and `waitState` is `working`. Stop, `/council stop`,
+  archiving, deleting the thread, going back to an earlier message, a turn
+  cut short or a card that lapsed in the handover drops it, and one the
+  agent asked for on its own is given back to its count. One over an hour
+  old isn't started: a `system.note` says so and the thread is unread.
 - **Stopping.** `/council stop`, `threads.interrupt` on the asking thread
   while it has no turn, archiving it or deleting it all end the council
   at any stage: a `system.note` "The council stopped: ..." and the
@@ -1089,6 +1129,23 @@ follow-ups (each clipped, as data between tagged lines). A model that can't run 
 gives no clear answer has no guess. The guesses are kept on the thread's
 record as `inboxGuess: { seq, guesses: [{ by, skip, why }] }` (`by` is the
 model's id, or `"rule"`), which no summary carries.
+
+**A question settled elsewhere.** A card that asked Mike something gets no
+guess, as it needs him. Once what he said in another thread has `resolved`
+every ask on it with no turn (needs-you.md, "Asks settled elsewhere"), the
+guess is made then (`clearedCard`), under the same rules. The model is also
+shown what was asked, how it was settled, and that no turn has run there
+since, so a decision the agent still has to act on is a show. His having seen
+the card doesn't hold it, as he'd left it there for the question.
+
+It stays in the inbox if anything else happens there before the model answers
+(an approval, a snooze and its wake, a note), if he opens or changes it
+(`threadTouched`), with work, mail or a message still on its way, a plan
+waiting for his go-ahead, another thread waiting on it, an unread mark, or a
+runner handing over. So does a card with a rule's ask on it, or one held for a
+job (`afterJobs`), and cards cleared earlier are never gone back to. On 23 Dec
+2026 a CI fix whose one question he'd answered in another thread sat in his
+inbox with nothing on it.
 
 **A guess lost with its runner.** A guess takes a few seconds, and a
 runner handing over lets a thread go half a second after its turn ends,

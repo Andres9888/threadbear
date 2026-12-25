@@ -75,6 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikerosoft.threadbear.android.LocalModel
 import com.mikerosoft.threadbear.android.LocalSnackbar
 import com.mikerosoft.threadbear.kit.InboxSections
+import com.mikerosoft.threadbear.kit.InboxTasks
 import com.mikerosoft.threadbear.kit.PhoneProject
 import com.mikerosoft.threadbear.kit.PhoneSection
 import com.mikerosoft.threadbear.kit.PhoneThread
@@ -112,6 +113,8 @@ private class RowContext(
     val hibernate: (PhoneThread) -> Unit,
     /** Rows glide to their new places only when a thread changed heading (InboxMoves). */
     val glide: Boolean,
+    /** The Inbox's tasks, for the one a thread there stands for. */
+    val tasks: InboxTasksRows,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -164,8 +167,10 @@ fun InboxScreen(
     val glide = remember(sections) { previous[0]?.changedHeadings(sections) ?: false }
     SideEffect { previous[0] = sections }
     val projectsByRunner = remember(projects) { ProjectsByRunner(projects) }
-    val rows = RowContext(now, projectsByRunner, wakeMap, open, { hibernating = it }, glide)
     val searching = query.isNotBlank()
+    val inboxIds = remember(sections) { sections.inbox.mapTo(HashSet()) { it.threadId } }
+    val taskRows = rememberInboxTasks(inboxIds, now)
+    val rows = RowContext(now, projectsByRunner, wakeMap, open, { hibernating = it }, glide, taskRows)
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -284,8 +289,9 @@ fun InboxScreen(
                 heading(PhoneSection.STARRED, sections.starred.size)
                 if (!folds.isFolded(PhoneSection.STARRED)) threadRows(sections.starred, PhoneSection.STARRED, rows)
             }
-            if (sections.inbox.isNotEmpty()) {
+            if (sections.inbox.isNotEmpty() || taskRows.tasks.isNotEmpty()) {
                 heading(PhoneSection.INBOX, null)
+                inboxTaskRows(taskRows)
                 threadRows(sections.inbox, PhoneSection.INBOX, rows)
             } else if (sections.isInboxZero) {
                 // In the Inbox's place, so anything still running sits under it.
@@ -538,6 +544,7 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
     val model = LocalModel.current
     // Only under Starred can a row be asleep: elsewhere it's in Hibernating.
     val asleep = under == PhoneSection.STARRED && InboxSections.isAsleep(t, rows.now)
+    val task = if (under == PhoneSection.INBOX) rows.tasks.state.inboxHeld[t.threadId] else null
     var menu by remember { mutableStateOf(false) }
     val state = rememberSwipeToDismissBoxState()
     LaunchedEffect(state.currentValue) {
@@ -579,9 +586,10 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
                 underRunning = under == PhoneSection.RUNNING,
                 wake = if (under == PhoneSection.HIBERNATING) rows.wakes[t.threadId] else null,
                 asleep = asleep,
+                held = task,
             )
         }
-        RowMenu(t, asleep, menu, dismiss = { menu = false }, hibernate = { rows.hibernate(t) })
+        RowMenu(t, asleep, menu, dismiss = { menu = false }, hibernate = { rows.hibernate(t) }, task = task?.task, openTask = { rows.tasks.actions.open(it) })
     }
 }
 
@@ -693,6 +701,8 @@ fun ThreadRow(
     wake: ScheduleWake? = null,
     /** Under Starred and hibernating: a moon says so, as there's no heading to. */
     asleep: Boolean = false,
+    /** The task it stands for in the Inbox, which isn't listed over the threads. */
+    held: InboxTasks.Held? = null,
 ) {
     val signals = LocalSignals.current
     val kind = RowStatus.kind(t)
@@ -732,6 +742,10 @@ fun ThreadRow(
                 t.startedBy?.let {
                     Icon(Line.startedBy(it.kind), null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(4.dp))
+                }
+                held?.let {
+                    ThreadTaskTag(it, now)
+                    Spacer(Modifier.width(6.dp))
                 }
                 val model = LocalModel.current
                 val runners by model.runners.collectAsStateWithLifecycle()

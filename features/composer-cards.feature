@@ -117,15 +117,10 @@ Feature: The open card in the composer
     Then the card in the composer says "Done"
     And the card offers the follow-up "Turn on the lint rule that sorts imports"
 
-  # Mike kept pressing ? on follow-ups to learn why the agent offered them
-  # (21 Dec 2026): each row now says why under it, muted, as an answer's note
-  # does, and ticking it still sends only the row's words.
   @card.done
-  Scenario: A done card's follow-ups say why the agent suggests them
+  Scenario: Ticking a follow-up sends its words
     When I open the thread "Tidy the imports in the uploader"
-    Then the follow-up "Run the upload end-to-end test" says why "Only the unit tests ran. Moving the side-effect import in s3-client.ts could change start-up order."
-    And the follow-up "Turn on the lint rule that sorts imports" says why "Nothing stops new files drifting back: ESLint runs in CI but has no import order rule yet."
-    When I tick follow-up 2 on the card
+    And I tick follow-up 2 on the card
     And I press Return
     Then the transcript shows my message "Run the upload end-to-end test"
 
@@ -256,9 +251,13 @@ Feature: The open card in the composer
     And I archive the open thread
     And I click the Archived note
     Then the open thread is "Tidy the imports in the uploader"
+    When I scroll to the top of the Done card
+    Then the open decision card is on screen with no sticky bar
     And the done card's button is "Unarchive this thread"
-    When I press "archive" on the card
+    When I press the control "Unarchive this thread"
     Then the "Inbox" section lists "Tidy the imports in the uploader"
+    When I scroll to the top of the Done card
+    Then the open decision card is on screen with no sticky bar
     And the done card's button is "Archive this thread"
 
   @card.done @planned.exp.looseends
@@ -399,3 +398,53 @@ Feature: The open card in the composer
     And the rule card puts in "- For a Slack link, try the connector first, then slack-read."
     When I pick answer 1 of ask 1 on the card
     Then ask 1 on the card is answered "Replace"
+
+  # Andres Gutierrez's idea, from his fork (24 Dec 2026).
+  @card.keys @card.answers
+  Scenario: A number picks an answer from the empty message box, and Return sends it
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I press "2" with ""
+    Then ask 1 on the card is answered "Keep testing"
+    And the composer is empty
+    When I press "3" with ""
+    Then ask 1 on the card is answered "Leave it here"
+    When I press Return
+    Then the transcript shows my message "Ship the depth cutout prototype? Leave it here"
+
+  @card.keys @card.answers
+  Scenario: 0 opens Something else, where numbers type
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I press "0" with ""
+    Then ask 1 on the card is answered 'something else: ""'
+    When I press "2" with ""
+    Then ask 1 on the card is answered 'something else: "2"'
+
+  @card.keys @card.answers
+  Scenario: A number with no answer beeps and types nothing
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I press "7" with ""
+    Then the app beeps
+    And the composer is empty
+
+  @card.keys @card.answers
+  Scenario: With words in the box a number types
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I type "Try" in the composer
+    And I press "2" with ""
+    Then the composer says "Try2"
+    And the box shows no picked answers
+
+  # Scrolled away, he can't see what a number would pick.
+  @card.keys @card.answers
+  Scenario: With the card scrolled out of sight a number types
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I scroll to the top of the transcript
+    Then the composer shows the sticky decision bar "Decision needed: Ship the depth cutout prototype?"
+    When I press "2" with ""
+    Then the composer says "2"
+    And the box shows no picked answers

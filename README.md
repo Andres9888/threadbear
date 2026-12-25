@@ -107,11 +107,19 @@ and [docs/guide.md](docs/guide.md) is the full guide.
 
 ## Installing it
 
+Setup installs a runner that starts at login and keeps working
+after you quit the app. On a fork, it can start a Claude or Codex thread
+when an update is available. Stop it and uninstall Threadbear:
+[on a Mac](docs/uninstall-mac.md), or
+[on Windows and Linux](INSTALL.md#taking-it-off-again-on-windows-or-linux).
+
 You'll need:
 
-- A Mac with Apple silicon, on macOS 26 or later (Windows and Linux work too,
-  but these steps are written for a Mac for now)
-- Xcode's command line tools (`xcode-select --install`), and Node 24 or newer
+- A Mac with Apple silicon, on macOS 26 or later, with Xcode's command line
+  tools (`xcode-select --install`). Or a Windows 10 or 11 PC, or Linux, with no
+  Mac at all: both are newer, so expect rough edges, and
+  [INSTALL.md](INSTALL.md#1-check-the-computer) lists what to install first
+- Node 24 or newer
 - Claude Code or Codex, installed and logged in. Grok, Cursor, OpenCode
   and Gemini can run threads too (titles and the librarian run on Claude,
   Codex, Grok or OpenCode)
@@ -140,15 +148,15 @@ can't do itself, like approving a login in your browser.
 ```sh
 gh repo fork mikecann/threadbear --clone
 cd threadbear
-./threadbear setup
+./threadbear setup            # on Windows: node scripts\setup.mjs
 ```
 
-Setup checks your Mac, logs you in to Convex, makes a Convex project in your
+Setup checks your computer, logs you in to Convex, makes a Convex project in your
 account and deploys the backend and website to it, then builds and installs
-the runner and the Mac app (the first build takes 20 to 40 minutes and needs
-about 5 GB free; it fetches the exact Rust it needs, without rustup). The app opens on a
+the runner and the desktop app (the first build takes 20 to 40 minutes and needs
+about 5 GB free; on a Mac it fetches the exact Rust it needs, without rustup). The app opens on a
 few setup cards. Messages go to that deployment; tool output stays on
-your Mac unless you turn on full sync (`tb settings full on`), which sends that
+your computer unless you turn on full sync (`tb settings full on`), which sends that
 too (scrubbed first, not a guarantee) so your phone and other machines can show it. If something goes wrong, fix it and run setup
 again: it only does what's missing. `./threadbear setup --dry-run` shows what
 it would do first.
@@ -165,7 +173,8 @@ fine, setup forks it for you as long as `gh` is logged in.
   or [for Android](docs/guide.md#on-android) (an APK from GitHub for now)
   and pair it from Settings > Phone & browser on the Mac, which shows a code
   to scan. The same place opens the website in your browser, signed in.
-- Your copy updates itself whenever your `main` changes. My changes come as a
+- Your copy updates itself whenever your `main` changes (on Windows and Linux
+  the runner does, and `setup --app-only` gets the newest app). My changes come as a
   signed release about once a day. The Updates panel tells you when there's
   one, and Bring Them In starts a thread that merges it with your changes and
   asks you before it lands.

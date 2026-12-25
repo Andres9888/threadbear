@@ -34,11 +34,13 @@ use threadbear_dock::DockModel;
 
 mod activity;
 mod body;
+mod code;
 mod dock;
 mod drafting;
 #[cfg(feature = "automation")]
 mod drive;
 mod entry;
+mod heading;
 mod kept;
 mod parts;
 mod pictures;
@@ -48,6 +50,7 @@ mod select;
 
 pub(crate) use dock::own_keys;
 pub(crate) use entry::EntryAct;
+pub(crate) use heading::ListAct;
 
 /// The tip on a PR's buttons while the copy kept from an earlier run is
 /// read again.
@@ -82,12 +85,13 @@ pub(crate) struct PrUi {
     /// summaries, by the same keys, kept until the words change.
     blocks: HashMap<String, (String, Arc<Vec<BodyBlock>>)>,
     summaries: HashMap<String, (String, SharedString)>,
-    /// Activity rows and `<details>` blocks clicked away from how they
-    /// start (bots' rows shut, or open with `bots_full`; details shut), by
-    /// a key that holds across a refresh (`activity_key`).
+    /// Folded Activity rows and `<details>` blocks clicked open, by a key
+    /// that holds across a refresh (`activity_key`).
     flipped: std::collections::HashSet<String>,
-    /// "Show bots in full" is on.
-    bots_full: bool,
+    /// What Activity shows, till he leaves the PR.
+    filter: threadbear_core::pr_code::ActivityFilter,
+    /// Threads on lines of code whose Resolve is spinning.
+    resolving: std::collections::HashSet<String>,
     /// The reply box and what's kept with it (pr_view/reply.rs).
     reply: reply_state::ReplyUi,
     /// Diff files folded shut, by path.
@@ -128,6 +132,10 @@ pub(crate) struct PrPanes {
     /// When each PR showing was read from GitHub, for reading it again
     /// behind it once that's a while ago (`rules::PR_FRESH_MS`).
     read_at: HashMap<String, i64>,
+    /// How many reads of PRs have begun, and by PR the first whose answer
+    /// still counts: one begun before that is older than what's showing.
+    reads_begun: u64,
+    first_read: HashMap<String, u64>,
     /// The PRs showing as the cache kept them from an earlier run, until
     /// GitHub's answer replaces them: their buttons wait for that.
     from_cache: std::collections::HashSet<String>,
@@ -176,13 +184,19 @@ impl PrPanes {
                             crate::rows::diff::diff_highlight_stats(&format!("pr-diff-{url}-{i}"));
                         (syn + s.syntax_lines, word + s.word_diff_lines)
                     });
-                json!({ "title": pr.title, "state": pr.state.words(), "status": rules::status_words(pr), "checks": checks, "failed": failed, "files": pr.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), "filesLater": pr.files_later, "activity": drive::describe_words(pr, ui), "activityRows": drive::describe_rows(self, pr, ui), "reply": drive::describe_reply(self, ui), "sort": self.sort().id(), "newLine": drive::describe_new_line(self, pr, ui), "folds": activity::describe_folds(pr, ui), "canMerge": pr.can_merge, "fromCache": self.from_cache.contains(url), "diffHighlights": { "syntaxLines": syntax_lines, "wordDiffLines": word_diff_lines } })
+                json!({ "title": pr.title, "state": pr.state.words(), "status": rules::status_words(pr), "checks": checks, "failed": failed, "files": pr.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), "filesLater": pr.files_later, "activity": drive::describe_words(pr, ui), "activityRows": drive::describe_rows(self, pr, ui), "reply": drive::describe_reply(self, ui), "sort": self.sort().id(), "filter": ui.map(|u| u.filter.id()), "newLine": drive::describe_new_line(self, pr, ui), "folds": activity::describe_folds(pr, ui), "canMerge": pr.can_merge, "fromCache": self.from_cache.contains(url), "diffHighlights": { "syntaxLines": syntax_lines, "wordDiffLines": word_diff_lines } })
             }
             Some(PrLoad::Failed(e)) => json!({ "error": e }),
             _ => json!("loading"),
         };
         json!({ "url": url, "pr": load, "tab": ui.map(|u| u.tab.title()), "busy": ui.and_then(|u| u.busy), "error": ui.and_then(|u| u.error.clone()) })
     }
+}
+
+/// Just under a click, for its menu.
+fn under(e: &ClickEvent) -> Point<Pixels> {
+    let at = e.position();
+    point(at.x, at.y + px(12.))
 }
 
 /// The canonical URL of a PR link, if it's one that opens here.
@@ -288,6 +302,8 @@ impl SidePane {
         }
         self.prs.early_files.remove(url);
         let began = now_ms();
+        self.prs.reads_begun += 1;
+        let read = self.prs.reads_begun;
         let (client, url) = (self.client.clone(), url.to_owned());
         cx.spawn({
             let (client, url) = (client.clone(), url.clone());
@@ -301,6 +317,10 @@ impl SidePane {
         cx.spawn(async move |this, cx| {
             let res = call(client, "github.pr", json!({ "url": url, "files": false })).await;
             this.update(cx, |this, cx| {
+                // A later one is in, or on its way.
+                if this.prs.first_read.get(&url).is_some_and(|n| read < *n) {
+                    return;
+                }
                 let load = match res {
                     Ok(v) => match serde_json::from_value::<PrView>(v) {
                         Ok(mut pr) => {
@@ -315,6 +335,9 @@ impl SidePane {
                                 {
                                     pr = pr.keeping_files_of(before);
                                 }
+                            }
+                            if let Some(before) = this.prs.ready(&url) {
+                                pr = pr.keeping_lines_of(before);
                             }
                             PrLoad::Ready(Arc::new(pr))
                         }
@@ -337,10 +360,11 @@ impl SidePane {
                         (ui.error, ui.error_at_box) = (Some(e), false)
                     }
                     (load, _) => {
-                        if matches!(load, PrLoad::Ready(_)) {
+                        if let PrLoad::Ready(pr) = &load {
                             this.prs.read_at.insert(url.clone(), now_ms());
+                            this.prs.first_read.insert(url.clone(), read);
                             this.prs.from_cache.remove(&url);
-                            this.drop_posted(&url, began);
+                            this.drop_posted(&url, pr, began);
                         }
                         this.prs.loads.insert(url.clone(), load);
                         this.keep_pr(&url, cx);
@@ -1402,6 +1426,8 @@ impl SidePane {
         let reply = self.reply(url);
         let note = if reply.editing.is_some() {
             Some(says("Save or stop your edit first"))
+        } else if reply.is_on_line() && !reply.is_empty() {
+            Some(says("Post your reply on the line first"))
         } else if !reply.pictures.is_empty() {
             Some(says("Pictures only go with a comment"))
         } else {
@@ -1535,7 +1561,7 @@ impl SidePane {
             );
         }
         // What's happened on it.
-        if !pr.activity.is_empty() || self.has_sent(url) {
+        if !pr.activity.is_empty() || pr.lines_error.is_some() || self.has_sent(url) {
             col = col.child(self.pr_activity(place, pr, cx));
         }
         col.children(self.pr_footer(url, pr, cx)).into_any_element()

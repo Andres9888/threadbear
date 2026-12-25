@@ -10,6 +10,7 @@ import type { Notification } from './runner.ts';
 import type { Models } from './models/index.ts';
 import type { BringInSetting } from './bring-in.ts';
 import { DEFAULT_BRING_IN_DAYS, parseBringIn } from './bring-in.ts';
+import { ARCHIVE_SHARE_EXPERIMENT, SHARE_REFUSED, withShareSaid, type AskedBy } from './archive-share.ts';
 import { EXPERIMENTS, REMOVED_EXPERIMENTS, experimentOn, type Experiment } from './experiments.ts';
 
 // One experiment as Settings > General lists it, with its switch.
@@ -140,12 +141,16 @@ export class SettingsService {
         privateFolders: [...this.cfg.models.privateFolders],
         providers: this.cfg.models.providers ? [...this.cfg.models.providers] : null,
       },
-      experiments: this.experimentList.map((x) => ({ id: x.id, name: x.name, does: x.does, on: experimentOn(this.cfg.home, x.id, this.experimentList) })),
+      experiments: this.experimentList.map((x) => ({ id: x.id, name: x.name, does: x.does, on: x.id === ARCHIVE_SHARE_EXPERIMENT ? withShareSaid(peekRunnerJson(this.cfg.home).experiments)[x.id] === true : experimentOn(this.cfg.home, x.id, this.experimentList) })),
     };
   }
 
   // Checks everything before saving anything, so a bad field changes nothing.
-  update(u: SettingsUpdate): Settings {
+  // `by`: who asks. Sharing this computer's threads is only ever the user's
+  // to switch, on or off, whichever way it's asked for (a recipe's experiment
+  // is switched in here too, for whoever added it): refused unless it's said they do.
+  update(u: SettingsUpdate, by?: AskedBy): Settings {
+    if (u.experiments && Object.hasOwn(u.experiments, ARCHIVE_SHARE_EXPERIMENT) && by?.user !== true) throw new RpcError(ErrorCode.notAllowed, SHARE_REFUSED);
     let cwd: string | undefined;
     if (u.defaultCwd !== undefined) {
       cwd = u.defaultCwd.trim();
@@ -238,7 +243,8 @@ export class SettingsService {
       }
     }
     // Read at each use (experimentOn), so this takes effect at once.
-    if (Object.keys(experiments).length) json.experiments = { ...json.experiments, ...experiments };
+    // Sharing threads for search is always said, as it was before this: search turned on never turns it on too (archive-share.ts).
+    if (Object.keys(experiments).length) json.experiments = { ...withShareSaid(json.experiments), ...experiments };
     writeRunnerJson(this.cfg.home, json);
     return this.changed();
   }
@@ -250,10 +256,10 @@ export class SettingsService {
   }
 }
 
-export function settingsMethods(s: SettingsService): Record<string, (p: Record<string, unknown>) => unknown> {
+export function settingsMethods(s: SettingsService): Record<string, (p: Record<string, unknown>, by?: AskedBy) => unknown> {
   return {
     'settings.get': () => ({ settings: s.get() }),
-    'settings.update': (p) => {
+    'settings.update': (p, by) => {
       const u: SettingsUpdate = {};
       if (p.defaultCwd !== undefined) u.defaultCwd = str(p.defaultCwd, 'defaultCwd');
       if (p.idleMinutes !== undefined) u.idleMinutes = num(p.idleMinutes, 'idleMinutes');
@@ -359,7 +365,7 @@ export function settingsMethods(s: SettingsService): Record<string, (p: Record<s
         }
         u.experiments = x as Record<string, boolean>;
       }
-      return { settings: s.update(u) };
+      return { settings: s.update(u, by) };
     },
   };
 }

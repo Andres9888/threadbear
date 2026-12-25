@@ -74,7 +74,7 @@ From `pending`:
 - `CANCEL (phone)` → `failed`. The phone takes the message back before its runner has it.
 - `WAKE_FAILED (server)` → `failed`. The personal cloud runner could not be reached before it took this command.
 - `THREAD_ELSEWHERE (runner)` → `failed`. Its thread moved to another runner or was deleted before it was taken, so this runner never runs it.
-- `SENDER_GONE (runner)` → `failed`. The phone or browser that asked was signed out, or its sign-in ran out, before its runner took it: nothing it asked for runs after that.
+- `SENDER_GONE (runner)` → `failed`. The sending device lost access or the owner key changed before the runner took the command.
 - `EXPIRED after 14 days` → `failed`. Nobody took it in two weeks.
 - `EXPIRE (server)` → `failed`. The sweep finds it waiting past two weeks (rows from before timers).
 
@@ -513,6 +513,7 @@ kept, and no key works for it.
   awake --> awake : SAVED(storageId, bytes) (runner) / saved
   awake --> asleep : PAUSED(attempt?) (server) [notStale] / pausedByGuard
   awake --> awake : CREATED(providerBoxId, attempt?) (server) [notStale] / noteBox
+  awake --> shelved : START_CANCELLED (owner) / shelve
   awake --> archiving : ARCHIVE (owner) / askArchiveSave
   saving --> asleep : SAVED(storageId, bytes) (runner) / sleep
   saving --> saving : CREATED(providerBoxId, attempt?) (server) [notStale] / noteBox
@@ -628,6 +629,7 @@ From `awake`:
 - `SAVED(storageId, bytes) (runner)` stays put. The box saved the thread unasked: the save replaces the last one, and it stays awake.
 - `PAUSED(attempt?) (server)` [notStale] → `asleep`. The billing guard paused the box (past its day's hours, or silent past its lease): the thread sleeps as it was.
 - `CREATED(providerBoxId, attempt?) (server)` [notStale] stays put. The provider's id for the box that's up, arriving late: kept, for pausing and deleting it.
+- `START_CANCELLED (owner)` → `shelved`. The key that asked for the thread retired before its first command ran. There is no thread to save. Pause the box and keep any work on it.
 - `ARCHIVE (owner)` → `archiving`. Mike archives the thread: the box is asked to save it first, so unarchiving comes back to where it was.
 
 From `saving`:

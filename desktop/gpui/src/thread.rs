@@ -299,6 +299,29 @@ pub(crate) fn review_answer_queued(thread_id: &str, queued: QueuedAnswer, cx: &m
     }
 }
 
+/// The first message of a thread held for Cloud (cloud_card.rs): it waits in
+/// the runner's queue, which no event says, so it's shown as a queued one
+/// until it lands here or the thread goes on there.
+pub(crate) fn held_for_cloud(thread_id: &str, text: &str, images: Vec<ImageRef>, cx: &mut App) {
+    let event = OutboxEvent::Queued {
+        thread: thread_id.to_owned(),
+        turn_id: String::new(),
+        text: text.to_owned(),
+        images,
+        after_seq: 0,
+    };
+    // Its pane isn't made yet, and shows what's queued as it is.
+    move_outbox(event, None, cx);
+}
+
+/// A thread that goes on as another: the new one's transcript has its messages.
+pub(crate) fn let_go_queued(thread_id: &str, cx: &mut App) {
+    let event = OutboxEvent::QueuedLost {
+        thread: thread_id.to_owned(),
+    };
+    move_outbox(event, None, cx);
+}
+
 /// What's on its way to a thread, for its transcript.
 pub(crate) fn outbox(thread_id: &str, cx: &App) -> Vec<PendingMessage> {
     read_outbox(cx, |o| o.pending(thread_id))
@@ -955,6 +978,11 @@ impl ThreadPane {
             cx.notify();
         }
         then
+    }
+
+    /// Read, with something in it to show.
+    pub(crate) fn has_words(&self) -> bool {
+        self.load.is_shown() && !self.feed.model().rows().is_empty()
     }
 
     /// Kept loaded while another thread's shown (pane_cache.rs): not in
@@ -1672,17 +1700,11 @@ impl ThreadPane {
                 }
             }
             // A connection that closed with it on its way, or no answer in
-            // time: it may have arrived, which its echo says.
+            // time (from the runner, or from Convex for another's): it may
+            // have arrived, which its echo says.
             let answer = match &res {
                 Ok(_) => Answer::Took,
-                Err(e)
-                    if matches!(
-                        e.code,
-                        threadbear_client::runner::TIMED_OUT | threadbear_client::runner::CLOSED
-                    ) =>
-                {
-                    Answer::MayHaveArrived
-                }
+                Err(e) if e.may_have_arrived() => Answer::MayHaveArrived,
                 Err(_) => Answer::Refused,
             };
             let event = OutboxEvent::Answered {
@@ -1733,7 +1755,9 @@ impl ThreadPane {
     /// still queued after the thread has sat idle a while was lost on the
     /// way: it goes rather than wait there for good (`checkQueued`).
     pub(crate) fn check_queued(&mut self, cx: &mut Context<Self>) {
+        // One held for Cloud waits as long as Cloud takes.
         if self.summary.busy()
+            || self.summary.cloud_start.is_some()
             || !self.feed.model().pending().iter().any(|m| m.queued)
             || self.queued_check.is_some()
         {
@@ -1743,7 +1767,10 @@ impl ThreadPane {
             cx.background_executor().timer(QUEUED_GRACE).await;
             this.update(cx, |this, cx| {
                 this.queued_check = None;
-                if !this.summary.busy() && this.feed.model().pending().iter().any(|m| m.queued) {
+                if !this.summary.busy()
+                    && this.summary.cloud_start.is_none()
+                    && this.feed.model().pending().iter().any(|m| m.queued)
+                {
                     let event = OutboxEvent::QueuedLost {
                         thread: this.summary.id.clone(),
                     };

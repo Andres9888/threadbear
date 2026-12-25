@@ -9,6 +9,9 @@
 #                                  one, where only that is installed), or
 #                                  runs setup when neither is
 #
+# It's for a Mac and Linux. On Windows, setup is run as
+# node scripts\setup.mjs [options], and the app is in the Start menu.
+#
 # Until 21 Nov 2026 this was a link to the Swift app's launcher
 # (app/threadbear). Its other commands (restart, mock, perf, stop, kill,
 # install) were for that app only, and went with it on 2 Dec 2026.
@@ -24,6 +27,10 @@ ROOT="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.ar
 APP="$HOME/Applications/Threadbear GPUI.app"
 [[ -d "$APP" ]] || APP="$HOME/Applications/Threadbear.app"
 SWIFT_APP="${THREADBEAR_APP_DIR:-$HOME/Applications/Threadbear.app}"
+# On Linux, where setup puts it (scripts/desktop-app.mjs, appPlaces).
+LINUX_DATA="$HOME/.local/share"
+[[ "${XDG_DATA_HOME:-}" != /* ]] || LINUX_DATA="$XDG_DATA_HOME"
+LINUX_APP="$LINUX_DATA/threadbear/threadbear-gpui"
 
 setup() {
   if ! command -v node >/dev/null 2>&1 || [[ "$(node -p 'process.versions.node.split(".")[0]')" -lt 24 ]]; then
@@ -39,7 +46,9 @@ case "${1:-start}" in
     setup "$@"
     ;;
   start)
-    if [[ -d "$APP" ]]; then
+    if [[ "$(uname)" = Linux && -x "$LINUX_APP" ]]; then
+      exec "$LINUX_APP"
+    elif [[ -d "$APP" ]]; then
       exec open "$APP"
     elif [[ -d "$SWIFT_APP" ]]; then
       exec open "$SWIFT_APP"

@@ -7,10 +7,11 @@
 // The runner only holds its own threads, so it's told how many there are
 // across every runner, once they've all been heard from. A thousand threads
 // and up takes the window over; everything else is a note at the top. Neither
-// comes while Mike's away, typing, or anything else is up.
+// comes while Mike's away, typing, or anything else is up. Opening the quilt
+// gives each square waiting the same party, and it's new until it's had it.
 mod art;
-mod gif_file;
 mod paint;
+mod video_file;
 mod view;
 
 use crate::a11y::A11yRole as _;
@@ -25,7 +26,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use threadbear_core::quilt::{self as rules, Moment, Quilt};
+use threadbear_core::quilt::{self as rules, Moment, Quilt, ALL};
 use view::{Page, QuiltView};
 
 /// A celebration waits for a pause this long, so it doesn't land on someone
@@ -73,7 +74,7 @@ impl Threadbear {
         self.quilt.quilt.is_some()
     }
 
-    /// A square nobody's looked at yet: the left-bar button's dot.
+    /// A square that hasn't been seen going on: the left-bar button's dot.
     pub(crate) fn has_new_square(&self) -> bool {
         self.quilt
             .quilt
@@ -122,11 +123,9 @@ impl Threadbear {
         cx.notify();
     }
 
-    pub(crate) fn mark_quilt_seen(&mut self, cx: &mut Context<Self>) {
-        let unseen = self.quilt.quilt.as_ref().map(Quilt::unseen);
-        if let Some(unseen) = unseen.filter(|u| !u.is_empty()) {
-            self.mark_quilt("quilt.seen", &unseen, cx);
-        }
+    /// The new square's been seen going on.
+    pub(crate) fn mark_quilt_seen(&mut self, square: usize, cx: &mut Context<Self>) {
+        self.mark_quilt("quilt.seen", &[square], cx);
     }
 
     fn take_quilt(
@@ -282,7 +281,8 @@ impl Threadbear {
         }
     }
 
-    /// The quilt as it hangs, from the left bar, ⌘K or the note.
+    /// The quilt, from the left bar, ⌘K or the note: a party for each square
+    /// waiting, then as it hangs.
     pub(crate) fn show_quilt(&mut self, cx: &mut Context<Self>) {
         if !self.quilt_on() || self.quilt.is_open() {
             return;
@@ -290,8 +290,12 @@ impl Threadbear {
         self.clear_quilt_note(cx);
         // Its progress may have moved on: that alone sends no update.
         self.load_quilt(cx);
-        self.open_quilt(Page::Hanging, cx);
-        self.mark_quilt_seen(cx);
+        let waiting = self.quilt.quilt.as_ref().map(|q| q.waiting(&[false; ALL]));
+        let first = waiting.and_then(|w| w.first().copied());
+        self.open_quilt(first.map_or(Page::Hanging, Page::Celebration), cx);
+        if let Some(view) = &self.quilt.view {
+            view.update(cx, |view, _| view.play_the_rest());
+        }
     }
 
     fn open_quilt(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -381,7 +385,6 @@ impl Threadbear {
         json!({
             "on": self.quilt_on(),
             "loaded": self.quilt.loaded,
-            "earned": self.quilt.quilt.as_ref().map(Quilt::earned_count),
             "new": self.quilt.quilt.as_ref().map(|q| q.unseen().len()),
             "open": self.quilt.view.as_ref().map(|v| v.read(cx).dump()),
             "note": self.quilt.note.as_ref().map(|(i, _)| rules::DESIGNS[*i].name),
@@ -460,26 +463,66 @@ fn log(message: &str) {
     threadbear_client::log::write("quilt", message);
 }
 
-/// Saves to Downloads as `<name>.gif`, not over one that's there.
-fn save_to_downloads(name: &str, gif: &[u8]) -> std::io::Result<PathBuf> {
-    save_beside(
-        &Path::new(&crate::files::home_dir()).join("Downloads"),
-        name,
-        gif,
-    )
+/// Whether a copied video is the one in Downloads. Browsers on Linux are often
+/// snaps or flatpaks, which can't read a hidden folder like the app's cache.
+pub(super) const COPIES_FROM_DOWNLOADS: bool = cfg!(target_os = "linux");
+
+/// Copies a file, to paste into a post or a message.
+#[cfg(target_os = "macos")]
+fn copy_file(path: &Path, _cx: &mut App) {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+    use objc2_foundation::{NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let Some(address) = url.absoluteString() else {
+        return;
+    };
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    // SAFETY: AppKit's own constant, there for as long as the app runs.
+    let _ = board.setString_forType(&address, unsafe { NSPasteboardTypeFileURL });
 }
 
-fn save_beside(dir: &Path, name: &str, gif: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::Write as _;
+/// The vendored Windows and Linux platforms put files on the clipboard;
+/// GPUI's Mac one only reads them.
+#[cfg(not(target_os = "macos"))]
+fn copy_file(path: &Path, cx: &mut App) {
+    let files = ExternalPaths(vec![path.to_path_buf()].into());
+    cx.write_to_clipboard(ClipboardItem {
+        entries: vec![ClipboardEntry::ExternalPaths(files)],
+    });
+}
+
+/// Writes the video to the app's own cache, where a copied one has to stay
+/// until it's pasted.
+fn keep_video(threads: u64, film: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = Path::new(&crate::files::home_dir()).join(if cfg!(target_os = "macos") {
+        "Library/Caches/Threadbear/quilt"
+    } else {
+        ".cache/threadbear/quilt"
+    });
+    let path = dir.join(format!("threadbear-{threads}-threads.mp4"));
+    threadbear_core::private_file::write(&path, film)?;
+    Ok(path)
+}
+
+/// Copies the video to Downloads, not over one that's there.
+fn save_to_downloads(film: &Path) -> std::io::Result<PathBuf> {
+    let downloads = Path::new(&crate::files::home_dir()).join("Downloads");
+    std::fs::create_dir_all(&downloads)?;
+    save_beside(&downloads, film)
+}
+
+fn save_beside(dir: &Path, film: &Path) -> std::io::Result<PathBuf> {
+    let name = film.file_stem().unwrap_or_default().to_string_lossy();
     for n in 1..1000 {
         let path = dir.join(if n == 1 {
-            format!("{name}.gif")
+            format!("{name}.mp4")
         } else {
-            format!("{name}-{n}.gif")
+            format!("{name}-{n}.mp4")
         });
         match std::fs::File::create_new(&path) {
             Ok(mut file) => {
-                file.write_all(gif)?;
+                std::io::copy(&mut std::fs::File::open(film)?, &mut file)?;
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -490,7 +533,7 @@ fn save_beside(dir: &Path, name: &str, gif: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 /// `{"cmd":"quilt"}`: opens a page (`hanging`, `share`, or a square's id to
-/// celebrate), holds its motion at `at` seconds for a picture, points at a
+/// celebrate), turns to the other (`turn`), holds its motion at `at` seconds for a picture, points at a
 /// square, or turns the moments on as the installed app has them.
 #[cfg(feature = "automation")]
 pub(crate) fn automation(app: &Entity<Threadbear>, cmd: &Value, cx: &mut App) -> Value {
@@ -520,8 +563,11 @@ pub(crate) fn automation(app: &Entity<Threadbear>, cmd: &Value, cx: &mut App) ->
             if !cmd["at"].is_null() {
                 view.held_at = cmd["at"].as_f64().map(|t| t as f32);
             }
-            if let Some(id) = cmd["pointAt"].as_str() {
-                view.point_at(place(id), cx);
+            if let Some(quilt) = cmd["turn"].as_u64() {
+                view.turn_to(quilt as usize, cx);
+            }
+            if let Some(square) = cmd["pointAt"].as_str().and_then(place) {
+                view.point_at(rules::on_quilt(square), cx);
             }
             cx.notify();
         });
@@ -537,11 +583,14 @@ mod tests {
     #[test]
     fn saving_twice_keeps_both() {
         let dir = tempfile::tempdir().unwrap();
-        let save = |bytes: &[u8]| save_beside(dir.path(), "threadbear-5000-threads", bytes);
-        let first = save(b"one").unwrap();
-        let second = save(b"two").unwrap();
-        assert_eq!(first.file_name().unwrap(), "threadbear-5000-threads.gif");
-        assert_eq!(second.file_name().unwrap(), "threadbear-5000-threads-2.gif");
+        let film = dir.path().join("made").join("threadbear-5000-threads.mp4");
+        std::fs::create_dir(film.parent().unwrap()).unwrap();
+        std::fs::write(&film, b"one").unwrap();
+        let first = save_beside(dir.path(), &film).unwrap();
+        std::fs::write(&film, b"two").unwrap();
+        let second = save_beside(dir.path(), &film).unwrap();
+        assert_eq!(first.file_name().unwrap(), "threadbear-5000-threads.mp4");
+        assert_eq!(second.file_name().unwrap(), "threadbear-5000-threads-2.mp4");
         assert_eq!(std::fs::read(first).unwrap(), b"one");
     }
 }

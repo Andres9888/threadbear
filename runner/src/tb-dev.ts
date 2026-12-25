@@ -5,6 +5,7 @@
 // formatting and export functions are pure enough to test on their own.
 import { formatArchive } from './agent-archive.ts';
 import { formatArchiveSearch } from './archive-search.ts';
+import { accessInTime, archiveAccessLines } from './archive-access.ts';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -111,7 +112,10 @@ export async function runDev(client: RunnerClient, cmd: string, args: string[], 
         return 0;
       }
       if (f.json) return printJson(s);
-      process.stdout.write(formatStatus(s, await listAll(client), Date.now(), env.THREADBEAR_THREAD_ID));
+      // The main Mac's line for each other computer that shares its threads.
+      const access = s.archiveSearch ? await accessInTime(client) : undefined;
+      const now = Date.now();
+      process.stdout.write(formatStatus(s, await listAll(client), now, env.THREADBEAR_THREAD_ID, archiveAccessLines(access, now)));
       return 0;
     }
     case 'updates': {
@@ -476,7 +480,7 @@ function threadLine(id: string, threads: ThreadSummary[], self?: string): string
   return t ? `${id.slice(0, 8)}  ${t.title}  [${t.status}]${mine}` : `${id.slice(0, 8)}${mine}`;
 }
 
-export function formatStatus(s: RunnerStatus, threads: ThreadSummary[], now: number, self?: string): string {
+export function formatStatus(s: RunnerStatus, threads: ThreadSummary[], now: number, self?: string, others: string[] = []): string {
   const lines = [`Runner ${s.version}${s.branch ? ` (branch ${s.branch})` : ''}, pid ${s.pid}, up ${duration(now - Date.parse(s.startedAt))}`];
   // A deploy can report success just before its release dies; this is how
   // anyone checking afterwards finds out the change isn't live.
@@ -519,9 +523,9 @@ export function formatStatus(s: RunnerStatus, threads: ThreadSummary[], now: num
   // A held release is the one thing here that wants doing something about.
   if (s.upstream?.held) lines.push(heldLine(s.upstream.held));
   if (s.sync) lines.push(formatSync(s.sync, now));
-  if (s.sync?.scrub) lines.push(...formatSecrets(s.sync.scrub, s.secretCheck, now, s.sync.full));
+  if (s.sync?.scrub) lines.push(...formatSecrets(s.sync.scrub, s.secretCheck, now, s.sync.full, s.archiveSearch?.upload !== undefined && s.archiveSearch.upload.state !== 'notAllowed'));
   if (s.archive) lines.push(formatArchive(s.archive, now, duration));
-  if (s.archiveSearch) lines.push(formatArchiveSearch(s.archiveSearch));
+  if (s.archiveSearch) lines.push(formatArchiveSearch(s.archiveSearch), ...others);
   // Releases never touch the LaunchAgent (launch.mjs, the plist, Threadbear
   // Runner.app); only Mike's install-runner.sh does.
   if (u?.launcherChanged) lines.push(`${u.launcherReason ?? 'launch.mjs on main differs from the installed one.'} The runner stages it by itself for the next login; Update it in the app's Updates panel tries again after a failure.`);
@@ -576,9 +580,9 @@ function mbText(bytes: number): string {
 
 // What stands between this runner's threads and the Convex deployment
 // (src/scrub.ts), said plainly: docs/on-your-mac.md has the longer version.
-export function formatSecrets(y: NonNullable<NonNullable<RunnerStatus['sync']>['scrub']>, c: RunnerStatus['secretCheck'], now: number, full?: NonNullable<RunnerStatus['sync']>['full']): string[] {
+export function formatSecrets(y: NonNullable<NonNullable<RunnerStatus['sync']>['scrub']>, c: RunnerStatus['secretCheck'], now: number, full?: NonNullable<RunnerStatus['sync']>['full'], shared = false): string[] {
   const backend = y.backendChecks === false ? "; its backend is too old to check again" : y.backendChecks ? '; the backend checks again' : '';
-  const lines = [`Secrets: rules v${y.rulesVersion} and ${plural(y.knownValues, 'known value', 'known values')} on everything sent to Convex${backend}. ${full ? 'Tool output goes up too, after those and a withhold list' : 'Tool output stays here, with a withhold list ready for when it does not'}. Not a guarantee: rotate any key that leaks.`];
+  const lines = [`Secrets: rules v${y.rulesVersion} and ${plural(y.knownValues, 'known value', 'known values')} on everything sent to Convex${backend}. ${full ? 'Tool output goes up too, after those and a withhold list' : shared ? 'Tool output goes up only for search from your other computers, after those and a withhold list, never from a private folder' : 'Tool output stays here, with a withhold list ready for when it does not'}. Not a guarantee: rotate any key that leaks.`];
   if (y.foldersUnread) lines.push(`Secrets: ${plural(y.foldersUnread, 'thread folder', 'thread folders')} didn't answer, so values in their .env files aren't known; only the rules cover those.`);
   if (y.failed) lines.push(`Secrets: the check failed on ${plural(y.failed, 'string', 'strings')}, held back rather than sent${y.lastFailure ? ` (${y.lastFailure})` : ''}.`);
   if (!c || c.state === 'off' || c.state === 'unsupported') {

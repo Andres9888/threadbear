@@ -1,6 +1,7 @@
 # Plugins: the plan that replaces patches
 
-Status: a plan, 22 Dec 2026 (thread eef61e14). Nothing here is built. Mike has
+Status, 23 Dec 2026 (thread eef61e14): stages 1 and 2 are built and on for Mike
+as an experiment, and stage 3 is under way ("Built in stages"). Mike has
 decided that patches go and plugins replace them. The rest is a proposal, from
 a council of Codex, Grok and Gemini, a look at Mike's own patches, and a read of
 Ghostex's public extension catalogue. Plugins get a page of their own on the left
@@ -9,7 +10,7 @@ bar (Mike's pick, 22 Dec), which can be hidden like any other button there.
 ## What a plugin is for
 
 A plugin can add things you see (buttons, side panels, badges), things that
-happen (a check after a turn, setting up a worktree) and things agents use
+happen (a check after a turn) and things agents use
 (skills, MCP servers). One plugin can hold any mix.
 
 Rules everything below follows:
@@ -72,8 +73,7 @@ your settings and other plugins may refer to it.
 | `button` | A chip above the message box: a `url`, a `prompt`, or a `run` command | Only when pressed, and only `run` |
 | `panel` with `url` | A web page beside the thread | No |
 | `panel` with `read` | Rows, a badge and a summary from the plugin's script | Yes, held to its list |
-| `afterTurn` | A command after a turn that changed matching files | Yes, by itself |
-| `worktree` | Setup, check and teardown for new worktrees | Yes, by itself |
+| `afterTurn` | A command after a turn that changed matching files | Yes, by itself, where the agent has Full access |
 
 ```json
 {
@@ -140,7 +140,7 @@ handful of functions Threadbear provides, each checked against the plugin's list
 | `thread: ["title"]` | Sees thread titles | Only the named fields |
 
 **Full access.** Anything with its own native program, an MCP server, a skill, a
-command that runs one of the plugin's own files, or jobs that run by themselves.
+command that runs one of the plugin's own files.
 The screen says "It can do anything you can do on this computer". No list is
 shown, as it would promise something we can't keep.
 
@@ -148,7 +148,11 @@ Rules that make Limited mean something:
 
 - **Commands run by themselves only in projects you've turned the plugin on for.**
   Even `npm run storybook` runs whatever that project's files say, so a plugin on
-  everywhere must not do it in a repo you've just opened.
+  everywhere must not do it in a repo you've just opened. Anything else is one yes for
+  every project (Mike, 23 Dec 2026: "Do I have to approve it for every single
+  project?"): reading git runs nothing of the repo's, a button is pressed, and a check
+  that names its files runs by itself only where an agent with Full access has just changed
+  one, and could have run it anyway (his Lint is on everywhere this way).
 - **What it reads and where it talks are shown together:** "Can send what it reads
   to api.example.com".
 - **A prompt button's words are part of the list**, as they tell an agent with your
@@ -205,9 +209,26 @@ agent changing a plugin in its own worktree tries it with `tb plugin preview`, a
 threads get it once it lands. (The first plan had each thread use its own
 worktree's version. A second list of what's allowed per branch wasn't worth it.)
 
-**After-turn checks and worktree setup** use scripts in the repo, not in the
-plugin. The approval lists those scripts, and a changed one asks again before
-it runs by itself, as patches do now. So `script-trust.ts` stays.
+**After-turn checks are Limited** (23 Dec 2026). This plan first had them as Full
+access, each repo script they run approved by its bytes and asked about again when it
+changed, as patches do. But a panel's command already runs by itself approved by its words
+alone, so that was half a wall, and a click for every change to a script is what Mike said
+no to. Instead the thread decides: with Full access the check just runs, as its agent could
+have run it, and in any other thread it waits as a button. Live panels that run commands
+now go by the same rule. (Gemini Neon's second opinion, checked against the code.) It
+leaves one gap patches don't have: a script changed by an agent that asks first, in a
+checkout it shares with a Full access thread, runs after that thread's turn. That thread's
+agent would run it too.
+
+**Worktree setup isn't a plugin.** One of Mike's 20 or so patches has it, it means nothing
+outside its own repo, a repo can have only one, and `tb land` reads it with no runner
+running. So it's a setting of the repo's own (`.threadbear/worktree.json`: `setup`,
+`check`, `teardown`, `keep`). Mike passed over a card on the new thread page for it (23 Dec
+2026): almost nobody would see it, and he'd said yes to his already. It's held by the
+trust patches have (`patch-trust.ts`), with one yes of its own per repo, given on the
+button above the message box that patches had. Threadbear's own checkout is trusted
+already, so he's asked nothing. When patches go, that
+trust stays for this file, Claude settings and schedule checks.
 
 ### Working on your own plugin
 
@@ -279,6 +300,12 @@ In every case:
   may offer to share it, and it prepares everything first.
 
 ## A good plugin page
+
+Built on 23 Dec 2026, the layout Mike picked (permissions asked when you turn it on, over
+a page with everything on it and a box at the side): `page.json` has the icon, colour,
+paragraph, three lines on using it and made-up rows, which the app draws as a picture of
+the plugin in a thread (docs/protocol/plugins.md, "The page"). The rest of this is for the
+directory's pages, and `sample` there takes the place of `preview.json`.
 
 The page is the author's files, laid out by us. Beside `ui.json`:
 
@@ -362,20 +389,61 @@ about four months, some by outside authors, so a directory grows slowly.
 
 ## Built in stages
 
-1. **Buttons and one live panel.** The new section, the Limited engine in its own
+1. **Buttons and one live panel** (built 22 Dec 2026). The new section, the Limited engine in its own
    process with `run` and `git`, the list of what it can reach, repo
    suggestions, the Plugins page, asking only when the list grows, Go back, and
    `tb plugin new`, `check` and `preview`. This repo's own Worktrees panel moves
    over. Behind an experiment, off by default. Not in it: scripts with imports,
    `fetch` and `files`, a command that runs the plugin's own files, commands on
    Windows, and other computers' threads.
-2. **After-turn checks, worktree setup.** The first Full access jobs. This repo's
-   `checks.ts` goes.
+2. **After-turn checks** (built 23 Dec 2026), then **worktree setup** as a repo's own
+   setting, not a plugin (above, built 23 Dec 2026). With both, this repo's
+   `checks.ts` goes, once every runner of Mike's reads the setting.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
-   built-in features and stop being "patches" underneath.
+   built-in features and stop being "patches" underneath. Under way:
+   - Built for it, 23 Dec 2026: a button that comes and goes (`button.read`), a
+     count beside a web page (`panel.url.read`), plugins that follow a thread's
+     projects as patches do, and `replaces`, which takes over a patch's parts one
+     at a time while the plugin is on, so the two never show together and turning
+     it off brings the patch back.
+   - 11 of Mike's repos have one each, 23 Dec 2026: Walkies, Poddle, Stash It,
+     Cannvas, Sammy Cam, Bruce, Dad's shed, Pool, Stocks, Port Geo and the blog.
+     Every panel and button gave the same rows as its patch on live data. Turn on
+     all is for this: one yes to a list of what each can do, rather than eleven.
+   - A pipe or `~` moves into a script in the repo. A script's own code can't be
+     approved that way, only its name, which is why a plugin that runs one is on
+     per project.
+   - This repo's App Store panel is Mike's alone, so a plugin suggested here would
+     be offered to everyone with a copy. His own are suggested from
+     `~/.threadbear/plugins.json` instead, each for the project it names (built 23
+     Dec 2026). It can't take over a repo's patch, which isn't beside it, so
+     `app-store.ts` goes once he has the plugin on.
+   - Built for the rest, 23 Dec 2026: a page on this computer whose port is worked
+     out as it's shown (`storybook`), a picture for an icon (`tandem`), and his own
+     list's `for` taking several folders or every project (`lint`, `storybook`).
 4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
-   listing, updates from it, reports and the block list.
+   listing, updates from it, reports and the block list. Under way:
+   - Mike picked how you find one, 24 Dec 2026: the page asks "What would you like
+     Threadbear to do?" and finds it, or an agent makes it. He passed over a
+     Directory tab in the list and a page of cards like a shop window: don't
+     offer either as new.
+   - Built, 24 Dec 2026: the box, over the plugins you have and the ones
+     suggested, and **Make it** (docs/protocol/plugins.md, "Finding one, or having
+     it made"). Matching on words alone missed 5 of 11 real asks, so a small model
+     picks.
+   - Built, 24 Dec 2026, but with no list to read yet: other people's plugins in the
+     same box and underneath it, one's page, Turn on, updates after three days and
+     the block list (docs/protocol/plugins.md, "Other people's, from the
+     directory"). Only Limited ones, and none with `replaces`. Left: the public repo
+     and the check that builds its list, `tb plugin submit` and Share, a Report
+     link, then Full access ones with a switch each for updates.
+   - For the directory, from a second opinion on this plan (Gemini, 24 Dec 2026):
+     one digest of the files that works out the same on GitHub and on any
+     computer, with links in a folder refused; the repo's and owner's numeric ids
+     kept, since names change hands; the three days counted from when the listing
+     was merged, not the commit's own date, which its author sets; and each
+     version downloaded to a folder of its own, deleted with the plugin.
 5. **Patches go.** First a release that says so in What's new, with a prompt
    that has an agent convert a patch. The release after it deletes the code.
    Anyone who hasn't moved sees which files stopped working and that prompt.
@@ -383,6 +451,13 @@ about four months, some by outside authors, so a directory grows slowly.
 Later, with no change to the design: row toggles, app-wide pages (a
 contribution with no thread), background checks (a `read` on a timer), and
 panels on the phone and website.
+
+Mike also wants a plugin to add a section of its own to the thread list, beside
+Inbox and Running (23 Dec 2026). That's a new kind of contribution with no
+thread: read like a panel, listed in the menu that ticks sections on and off. An
+older Threadbear leaves out a kind it doesn't know, so it needs no new API
+number. To settle first: a plugin that runs commands by itself is on per project,
+in that project's folder, and a section has none.
 
 ## What Mike's patches showed
 
@@ -425,5 +500,5 @@ run, on 22 Dec 2026:
    `release/2026-12-01` and record what starts and what it asks. Stage 1. *Held
    there and on `release/2026-12-22`: our section is listed as ignored, nothing
    starts, and it stays off until it's trusted, as before.*
-4. **Script approval covers real worktree setup.** Change
+4. **A repo's worktree setup can't run what you didn't say yes to.** Change
    `runner/scripts/find-node.sh`, which setup runs, and see it wait. Stage 2.

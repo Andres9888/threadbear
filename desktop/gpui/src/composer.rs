@@ -302,6 +302,7 @@ impl Composer {
                 // The send button, the picture strip and the slash palette follow
                 // what's in the box.
                 InputEvent::Change => {
+                    this.number_keys_follow_box(cx);
                     this.palette_text_changed(cx);
                     this.thread_picker_text_changed(cx);
                     this.emoji_picker_text_changed(window, cx);
@@ -1609,12 +1610,6 @@ impl Composer {
         self.take_paths_in(target, paths, window, cx);
     }
 
-    pub(crate) fn svg_previews(&self, cx: &App) -> bool {
-        self.app
-            .upgrade()
-            .is_some_and(|app| app.read(cx).experiment_on("svgPreviews"))
-    }
-
     pub(crate) fn take_paths_in(
         &mut self,
         target: &Entity<TextareaState>,
@@ -1624,7 +1619,7 @@ impl Composer {
     ) {
         // Keep each SVG's editable source beside its own preview. A failed
         // picture import takes out just that picture, leaving the file chip.
-        if paths.iter().any(|p| is_svg(p)) && self.svg_previews(cx) {
+        if paths.iter().any(|p| is_svg(p)) {
             for path in paths {
                 if is_svg(&path) {
                     let preview = if transient_picture(&path) {
@@ -2669,6 +2664,12 @@ impl Composer {
                     cx.stop_propagation();
                 }
             }))
+            // A number picks an answer on the open card while the box is empty.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.number_key(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // The palette's keys, while it's open (ComposerView.paletteKey);
             // otherwise the box has them as usual.
             // Then the open card's, with the box empty (composer_keys.rs).
@@ -2960,6 +2961,9 @@ impl Render for Composer {
         // A thread on a virtual runner whose login needs a cloud token
         // (token_card.rs), in the same place.
         let token_card = self.render_token_card(window, cx);
+        // A thread waiting for Cloud, or a new one with it still to set up
+        // (cloud_card.rs), there too.
+        let cloud_card = self.render_cloud_card(cx);
         // An edit is a message of its own: the open card waits for after it.
         let card = if self.editing.is_some() {
             None
@@ -3133,6 +3137,7 @@ impl Render for Composer {
                                 }),
                             )
                             .children(token_card)
+                            .children(cloud_card)
                             .children(limit)
                             .children(card)
                             .child(body)

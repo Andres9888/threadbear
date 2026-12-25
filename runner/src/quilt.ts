@@ -8,14 +8,18 @@
 //   - Quilt, the ledger, where a square only moves on (moveSquare). The
 //     squares records can't show (the Inbox emptied, a week's allowance gone)
 //     are earned here as they happen.
+// There are two quilts of 16. The second counts from the day it's first worked
+// out (Ledger.second), so it starts empty however long the history is.
 // Everything is a no-op while the experiment is off, and nothing here may
 // throw into the runner: it's called from the middle of its work.
 import fs from 'node:fs';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { Notification, ThreadActivity } from './runner.ts';
+import type { RemoteThreads } from './thread-index.ts';
 import type { ThreadRecord } from './store.ts';
 import { ErrorCode, RpcError, type Account } from './protocol.ts';
+import { fromMike } from './runner/messages.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
 import { inboxStep, NEW_WATCH } from './inbox-empty.ts';
 import { findFirsts, fromAway, writesPlugin } from './quilt-scan.ts';
@@ -24,29 +28,38 @@ const DAY_MS = 86_400_000;
 const MONTH_MS = 30 * DAY_MS;
 const UNTOUCHED_MS = 2 * 3_600_000;
 const NIGHT_ENDS = 6;
+const LONG_TURN_MS = 3 * 3_600_000;
+const YEAR_DAYS = 365;
 const WORK_AFTER_MS = 2_000;
 const INBOX_LOOK_AFTER_MS = 1_000;
 // A start is busy enough without a look through every old event.
 const SCAN_AFTER_START_MS = 60_000;
 
-const THREAD_COUNTS = [100, 1_000, 5_000, 10_000];
+const FIRST_COUNTS = [100, 1_000, 5_000, 10_000];
+const LAST_COUNT = 25_000;
+const THREAD_COUNTS = [...FIRST_COUNTS, LAST_COUNT];
 const DAY_RUNS = [30, 100];
 const BUSY_DAY = 100;
 const AGENTS = 5;
+const AT_ONCE = 10;
+const HUNDRED = 100;
 
 const own = (name: string) => `threadbear.${name}`;
 const threadSquare = (n: number) => own(`threads-${n}`);
 
-// Every square, in the quilt's order.
+// Every square, in the quilts' order: 16 on the first, then the second's.
 const SQUARES: readonly string[] = [
-  ...THREAD_COUNTS.map(threadSquare),
+  ...FIRST_COUNTS.map(threadSquare),
   ...DAY_RUNS.map((n) => own(`days-${n}`)),
   ...['day-100', 'agents-5', 'night', 'away', 'month', 'max', 'allowance', 'plugin', 'asleep', 'inbox'].map(own),
+  ...['council', 'schedules-100', 'two-computers', 'moved', 'shared', 'tasks-100', 'long-turn', 'at-once-10'].map(own),
+  ...['messages-100', 'merged', 'dawn', 'day-off', 'revived', 'year', 'lab-review'].map(own),
+  threadSquare(LAST_COUNT),
 ];
 
 // ---- what the records earn ---------------------------------------------------
 
-export type QuiltThread = Pick<ThreadRecord, 'id' | 'provider' | 'createdAt' | 'lastActivityAt'> & Partial<Pick<ThreadRecord, 'startedBy' | 'sample' | 'effort' | 'effortInUse'>>;
+export type QuiltThread = Pick<ThreadRecord, 'id' | 'provider' | 'createdAt' | 'lastActivityAt'> & Partial<Pick<ThreadRecord, 'startedBy' | 'sample' | 'effort' | 'effortInUse' | 'status' | 'council' | 'reviewOf' | 'reviewVerdict'>>;
 type Progress = { have: number; of: number };
 type QuiltStats = { threads: number; daysInARow: number; mostInADay: number; agents: number };
 
@@ -58,6 +71,17 @@ export type Facts = {
   // Threads the user started on each day, as last kept: a deleted thread's
   // day still counts.
   days: Readonly<Record<string, number>>;
+  // What the second quilt has counted since it opened.
+  second?: SecondFacts;
+};
+
+type SecondFacts = {
+  since: string;
+  scheduleRuns: number;
+  // The most messages the user has sent in one thread.
+  messages: number;
+  // When each finished task was.
+  tasksDone: readonly string[];
 };
 
 export type WorkedOut = { earned: Map<string, string>; progress: Map<string, Progress>; stats: QuiltStats; days: Record<string, number> };
@@ -109,6 +133,23 @@ export function workOut(f: Facts): WorkedOut {
   const mostInADay = Math.max(0, ...Object.values(days));
   countTo(own('day-100'), mostInADay, BUSY_DAY, () => undefined);
   countTo(own('agents-5'), agents.size, AGENTS, () => undefined);
+
+  if (f.second) {
+    const { since, scheduleRuns, messages, tasksDone } = f.second;
+    const providers = new Map(real.map((x) => [x.t.id, x.t.provider]));
+    for (const { t, at } of real) {
+      if (t.council && t.council.startedAt >= since) earn(own('council'), t.council.startedAt);
+      if (t.createdAt < since) continue;
+      if (!t.startedBy && new Date(at).getHours() === 5) earn(own('dawn'), t.createdAt);
+      if (t.reviewOf && t.reviewVerdict && providers.get(t.reviewOf) !== t.provider) earn(own('lab-review'), t.lastActivityAt);
+    }
+    const begun = real[0]?.at;
+    if (begun !== undefined && f.now - begun >= YEAR_DAYS * DAY_MS) earn(own('year'), new Date(begun + YEAR_DAYS * DAY_MS).toISOString());
+    countTo(own('schedules-100'), scheduleRuns, HUNDRED, () => undefined);
+    countTo(own('messages-100'), messages, HUNDRED, () => undefined);
+    const done = tasksDone.filter((at) => at >= since).sort();
+    countTo(own('tasks-100'), done.length, HUNDRED, () => done[HUNDRED - 1]);
+  }
   return { earned, progress, stats: { threads, daysInARow: current, mostInADay, agents: agents.size }, days };
 }
 
@@ -160,6 +201,11 @@ export type QuiltAnswer =
   | { on: false }
   | { on: true; squares: ({ id: string; progress?: Progress } & Partial<Square>)[]; stats: QuiltStats };
 
+// What only the code doing it knows of: a thread moved to or from another
+// computer, a page shared, a pull request merged with the app's button, a
+// thread the user brought back from the archive.
+export type QuiltMoment = 'moved' | 'shared' | 'merged' | 'revived';
+
 export type QuiltDeps = {
   file: string;
   clock: Clock;
@@ -172,12 +218,24 @@ export type QuiltDeps = {
   inboxCount: () => number | undefined;
   // Since the last key press or mouse move (presence.ts), if it can be read.
   idleMs: () => Promise<number | undefined>;
+  // When each finished task was closed.
+  tasksDone: () => readonly string[];
   publish: (n: Notification) => void;
 };
 
 // quilt.json. A newer runner's keeps whatever this one doesn't know, and so
 // does a square of someone else's.
-type Ledger = { version: number; threads: number; days: Record<string, number>; scanned?: true; squares: Record<string, unknown> };
+type Ledger = { version: number; threads: number; days: Record<string, number>; scanned?: true; second?: Second; squares: Record<string, unknown> };
+
+// The second quilt's own counts, all from `since`, when it opened.
+type Second = {
+  since: string;
+  scheduleRuns: number;
+  // Each thread's messages from the user, until one has a hundred.
+  messages: Record<string, number>;
+  // The last day the user did anything here: a whole one missed is a day off.
+  lastActive: string;
+};
 
 const INBOX_SLEEPER = 'quilt';
 
@@ -195,6 +253,12 @@ export class Quilt {
   private scanTimer?: TimerHandle;
   private scan?: Promise<void>;
   private stopped = false;
+  // A count went up since the ledger was last saved.
+  private unsaved = false;
+  // The last day the user started a thread on another computer.
+  private elsewhere?: string;
+  // `gh pr merge`s an agent has under way, by thread and call.
+  private merging = new Set<string>();
 
   constructor(deps: QuiltDeps) {
     this.deps = deps;
@@ -247,6 +311,7 @@ export class Quilt {
           const e = n.params.event as PersistedEventLike;
           if (fromAway(e)) this.earnNow('away');
           else if (writesPlugin(e)) this.earnNow('plugin');
+          this.hearForSecond(n.params.threadId, e);
           return;
         }
         case 'thread.updated':
@@ -255,6 +320,13 @@ export class Quilt {
           return;
         case 'remoteThreads.updated':
           this.lookAtInboxSoon();
+          this.lookElsewhere(n.params);
+          return;
+        case 'tasks.updated':
+          if (!this.isEarned('tasks-100')) this.workSoon();
+          return;
+        case 'artifacts.visibilityChanged':
+          if (n.params.visibility === 'public') this.happened('shared');
           return;
         case 'accounts.updated':
           if (!this.isEarned('allowance') && n.params.accounts.some((a) => weekIsGone(a, this.deps.clock.now()))) this.earnNow('allowance');
@@ -267,12 +339,77 @@ export class Quilt {
     });
   }
 
-  turnEnded(a: ThreadActivity): void {
-    if (a.kind !== 'turn.end') return;
-    this.guard('a turn ending', () => {
+  happened(what: QuiltMoment): void {
+    this.guard(what, () => this.earnNow(what));
+  }
+
+  hearActivity(a: ThreadActivity): void {
+    this.guard('a turn', () => {
+      if (a.kind === 'turn.start' && !this.isEarned('at-once-10') && this.isLive()) {
+        const running = this.deps.threads().filter((t) => t.status === 'running' || t.status === 'starting');
+        if (running.length >= AT_ONCE) this.earnNow('at-once-10');
+      }
+      if (a.kind !== 'turn.end') return;
       this.workSoon();
       if (a.outcome === 'completed') void this.checkAsleep().catch((e: unknown) => this.failed('the hours asleep', e));
     });
+  }
+
+  // ---- the second quilt's
+
+  // Every event of every thread comes through, so what it is comes first.
+  private hearForSecond(threadId: string, e: PersistedEventLike): void {
+    if (e.type === 'user.message') {
+      if (e.origin === 'schedule') {
+        if (e.scheduleId && !this.isEarned('schedules-100')) this.count((s) => void (s.scheduleRuns += 1));
+      } else if (fromMike(e.text, e)) {
+        this.noteActive();
+        if (!this.isEarned('messages-100')) this.count((s) => void (s.messages[threadId] = (s.messages[threadId] ?? 0) + 1));
+      }
+    } else if (e.type === 'turn.completed') {
+      if (e.outcome === 'completed' && e.durationMs >= LONG_TURN_MS) this.earnNow('long-turn');
+    } else if (e.type === 'tool.call') {
+      if (!this.isEarned('merged') && mergesPr(e.input.command)) this.merging.add(`${threadId} ${e.itemId}`);
+    } else if (e.type === 'tool.result') {
+      if (this.merging.delete(`${threadId} ${e.itemId}`) && e.ok) this.earnNow('merged');
+    }
+  }
+
+  // Lost if the runner stops within the couple of seconds before it's saved.
+  private count(add: (second: Second) => void): void {
+    if (!this.isLive() || !this.ledger?.second) return;
+    add(this.ledger.second);
+    this.unsaved = true;
+    this.workSoon();
+  }
+
+  // The user did something today, here or on another computer.
+  private noteActive(): void {
+    const second = this.ledger?.second;
+    const today = dayOf(this.deps.clock.now());
+    if (!second || second.lastActive === today || !this.isLive()) return;
+    const { answer, changed } = this.work(() => {
+      const dayOff = second.lastActive < previousDay(today);
+      second.lastActive = today;
+      return dayOff && this.move(own('day-off'), 'earn', this.isoNow());
+    });
+    if (changed) this.tell(answer);
+  }
+
+  // Threads the user started today on another of their computers, which a
+  // cloud box isn't.
+  private lookElsewhere(remote: RemoteThreads): void {
+    const second = this.ledger?.second;
+    const now = this.deps.clock.now();
+    const today = dayOf(now);
+    if (!second || this.elsewhere === today || !this.isLive()) return;
+    const midnight = new Date(new Date(now).setHours(0, 0, 0, 0)).toISOString();
+    const from = midnight > second.since ? midnight : second.since;
+    const boxes = new Set(remote.runners.filter((r) => r.box).map((r) => r.id));
+    if (!remote.threads.some((t) => t.createdAt >= from && !t.startedBy && !boxes.has(t.runnerId))) return;
+    this.elsewhere = today;
+    this.noteActive();
+    this.workSoon();
   }
 
   // ---- earning
@@ -337,6 +474,8 @@ export class Quilt {
     const on = this.deps.on();
     if (this.stopped || on === this.wasOn) return;
     this.wasOn = on;
+    // Days it was off for weren't days off.
+    if (on && this.ledger?.second) this.ledger.second.lastActive = dayOf(this.deps.clock.now());
     if (!on) this.tell({ on: false });
     // Nobody has asked, so there's no app to tell and no count to start from.
     else if (this.ledger || this.countGiven) {
@@ -351,9 +490,22 @@ export class Quilt {
     const first = this.ledger === undefined;
     const ledger = (this.ledger ??= { version: 1, threads: 0, days: {}, squares: {} });
     const before = JSON.stringify(ledger);
+    const second = (ledger.second ??= { since: this.isoNow(), scheduleRuns: 0, messages: {}, lastActive: dayOf(this.deps.clock.now()) });
     const threads = this.deps.threads();
     this.known = new Set(threads.map((t) => t.id));
-    const w = workOut({ threads, now: this.deps.clock.now(), countGiven: Math.max(ledger.threads, this.countGiven), days: ledger.days });
+    const w = workOut({
+      threads,
+      now: this.deps.clock.now(),
+      countGiven: Math.max(ledger.threads, this.countGiven),
+      days: ledger.days,
+      second: {
+        since: second.since,
+        scheduleRuns: second.scheduleRuns,
+        messages: Math.max(0, ...Object.values(second.messages)),
+        tasksDone: this.isEarned('tasks-100') ? [] : this.deps.tasksDone(),
+      },
+    });
+    if (this.elsewhere && w.days[this.elsewhere]) w.earned.set(own('two-computers'), this.isoNow());
     ledger.threads = w.stats.threads;
     ledger.days = w.days;
     const now = this.isoNow();
@@ -364,7 +516,9 @@ export class Quilt {
     // Only the highest count is left to celebrate.
     for (const id of reached) changed = this.move(id, 'see', now) || changed;
     changed = also?.() || changed;
-    if (JSON.stringify(ledger) !== before) this.save();
+    // Earned, so there's nothing left to count them for.
+    if (this.isEarned('messages-100')) second.messages = {};
+    if (this.unsaved || JSON.stringify(ledger) !== before) this.save();
     if (first) this.startScan();
     const squares = SQUARES.map((id) => {
       const s = this.square(id);
@@ -425,10 +579,13 @@ export class Quilt {
     }
     try {
       const raw = JSON.parse(text) as Partial<Ledger> | null;
-      const isMap = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
       if (!isMap(raw) || !isMap(raw.squares)) throw new Error('not a ledger');
       const days = Object.entries(isMap(raw.days) ? raw.days : {}).filter((d): d is [string, number] => /^\d{4}-\d{2}-\d{2}$/.test(d[0]) && typeof d[1] === 'number' && d[1] > 0);
-      return { ...raw, version: raw.version ?? 1, threads: typeof raw.threads === 'number' ? raw.threads : 0, days: Object.fromEntries(days), squares: raw.squares };
+      const second = readSecond(raw.second);
+      const ledger = { ...raw, version: raw.version ?? 1, threads: typeof raw.threads === 'number' ? raw.threads : 0, days: Object.fromEntries(days), squares: raw.squares };
+      if (second) return { ...ledger, second };
+      delete ledger.second;
+      return ledger;
     } catch (e) {
       // Kept to look at: what was earned may still be read out of it.
       this.failed('quilt.json', e);
@@ -444,6 +601,7 @@ export class Quilt {
   private save(): void {
     try {
       atomicWriteFileSync(this.deps.file, `${JSON.stringify(this.ledger, null, 1)}\n`);
+      this.unsaved = false;
     } catch (e) {
       this.failed('saving quilt.json', e);
     }
@@ -469,6 +627,29 @@ export class Quilt {
   private failed(what: string, e: unknown): void {
     this.deps.log.error(`quilt: ${what} failed`, { error: String(e) });
   }
+}
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+// Undefined for one that can't be read, which opens the second quilt again.
+function readSecond(v: unknown): Second | undefined {
+  if (!isMap(v) || typeof v.since !== 'string' || !Number.isFinite(Date.parse(v.since))) return undefined;
+  const messages = Object.entries(isMap(v.messages) ? v.messages : {}).filter((m): m is [string, number] => typeof m[1] === 'number' && m[1] > 0);
+  return {
+    ...v,
+    since: v.since,
+    scheduleRuns: typeof v.scheduleRuns === 'number' ? v.scheduleRuns : 0,
+    messages: Object.fromEntries(messages),
+    lastActive: typeof v.lastActive === 'string' ? v.lastActive : dayOf(Date.parse(v.since)),
+  };
+}
+
+// `gh pr merge` run as a command, not quoted in one, and merging now rather
+// than once its checks pass.
+function mergesPr(command: unknown): boolean {
+  if (typeof command !== 'string') return false;
+  const run = /(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*gh\s+pr\s+merge\b([^;&|\n]*)/.exec(command);
+  return run !== null && !/--(?:disable-)?auto\b|--help\b/.test(run[1]!);
 }
 
 type PersistedEventLike = Parameters<typeof fromAway>[0];

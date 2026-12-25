@@ -29,16 +29,6 @@ Then('the card offers the follow-up {string}', async function (this: ThreadbearW
   await this.until(`the card offering "${followUp}"`, (d) => cardLines(d).some((l) => l.includes(followUp)));
 });
 
-// The muted line under a follow-up: its reason (end_turn's nextNotes), as
-// the dump gives it on the line after the row's.
-Then('the follow-up {string} says why {string}', async function (this: ThreadbearWorld, followUp: string, why: string) {
-  await this.until(`"${followUp}" saying why`, (d) => {
-    const lines = cardLines(d);
-    const at = lines.findIndex((l) => /^\[[ x]\] /.test(l) && l.includes(followUp));
-    return at >= 0 && lines[at + 1] === `    why: ${why}`;
-  });
-});
-
 Then('the follow-up {string} is ticked', async function (this: ThreadbearWorld, followUp: string) {
   await this.until(`"${followUp}" ticked`, (d) => cardLines(d).some((l) => l.startsWith('[x] ') && l.includes(followUp)));
 });
@@ -189,6 +179,15 @@ Then('the open decision card is on screen with no sticky bar', async function (t
       d.transcript.rows.some((r) => r.kind === 'asks' && r.onScreen && (r.height ?? 0) > 40) &&
       stickyCard(d) === null,
   );
+});
+
+// In a narrow pane the follow-ups can push the card's heading above the viewport.
+When('I scroll to the top of the Done card', async function (this: ThreadbearWorld) {
+  const card = await this.until('the selected thread’s Done card', (d) =>
+    d.transcript.threadId === d.selection?.id && d.transcript.state === 'loaded' &&
+    d.transcript.rows.findLast((row) => row.kind === 'asks' && row.text.includes('nothing needed')),
+  );
+  await this.app.do({ cmd: 'scroll', row: card.id, offset: 0 });
 });
 
 When('I scroll to the top of the transcript', async function (this: ThreadbearWorld) {

@@ -39,6 +39,8 @@ export type TaskView = {
   // The Tasks badge colour this view counts for (task-view-edit.ts setBadge):
   // 'red', 'amber' or 'blue'; anything else is kept and shows no badge.
   badge?: unknown;
+  // Its open tasks show in the Inbox (inbox-tasks.ts) while it's `true`.
+  inbox?: unknown;
   filter: { all: unknown[]; any?: unknown; [key: string]: unknown };
   sort?: TaskSort;
   group?: TaskGroup;

@@ -18,7 +18,8 @@ use gpui_kit::*;
 use serde_json::json;
 use std::ops::Range;
 use std::time::Duration;
-use threadbear_core::pr_activity::{activity_key, list_activity_rows};
+use threadbear_core::pr_activity::list_activity_rows;
+use threadbear_core::pr_code::ActivityFilter;
 use threadbear_core::pr_reply::{
     self as rules, ActivitySort, EditingComment, KeptReply, Mark, ReplyTo,
 };
@@ -29,6 +30,8 @@ const HOLD: Duration = Duration::from_secs(5);
 /// Said when nothing's certain: no answer, or the app quit waiting for one.
 const MAY_HAVE_GONE: &str =
     "This may already be on GitHub. Look for it above before you post it again.";
+/// gh uploads pictures only with a comment on the PR itself.
+pub(super) const NO_PICTURES_ON_LINES: &str = "Pictures can't go on a line of code. Take them off, or press × by the line to post it on the PR.";
 const READING: &str = "Still reading the latest from GitHub. Try again in a moment.";
 
 /// The cursor's place at byte `at`, as the box counts it.
@@ -65,6 +68,7 @@ impl SidePane {
                 // before go first.
                 let typed = std::mem::take(&mut ui.text);
                 ui.take_back(&kept);
+                ui.aside.clone_from(&kept.aside);
                 if kept.going.is_some() {
                     ui.note = Some(Note::Words(MAY_HAVE_GONE.into()));
                     ui.open = true;
@@ -79,7 +83,11 @@ impl SidePane {
                     ui.to = None;
                     ui.editing = Some(Editing {
                         comment: edit,
-                        before: KeptReply { edit: None, ..kept },
+                        before: KeptReply {
+                            edit: None,
+                            aside: Vec::new(),
+                            ..kept
+                        },
                         saving: false,
                     });
                     ui.put(text, false);
@@ -233,7 +241,13 @@ impl SidePane {
     }
 
     pub(super) fn fold_reply(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.reply(url).open = false;
+        let ui = self.reply(url);
+        ui.open = false;
+        // Shut with nothing in it, it's the PR's box again: what's typed in
+        // it next isn't for the line he'd pressed Reply on.
+        if ui.editing.is_none() && ui.drafting.is_none() && ui.is_empty() {
+            ui.to = None;
+        }
         cx.notify();
     }
 
@@ -256,17 +270,15 @@ impl SidePane {
         words: &str,
         cx: &mut Context<Self>,
     ) {
-        let to = key.and_then(|k| self.prs.entry(url, k)).map(|a| ReplyTo {
-            key: activity_key(a),
-            id: a.id.clone(),
-            author: a.author.clone(),
-        });
+        let to = key
+            .zip(self.prs.ready(url))
+            .and_then(|(key, pr)| ReplyTo::comment(&pr.activity, key));
         let ui = self.reply(url);
         let Some(text) = rules::add_quote(&ui.text, words) else {
             return;
         };
-        if ui.editing.is_none() && to.is_some() {
-            ui.to = to;
+        if ui.editing.is_none() {
+            ui.to = rules::retarget(ui.to.take(), to, ui.is_empty());
         }
         ui.put(text, true);
         self.open_reply(url, cx);
@@ -373,6 +385,11 @@ impl SidePane {
             ui.note = Some(Note::Words("A picture is still coming in.".into()));
             return cx.notify();
         }
+        if ui.is_on_line() && !ui.pictures.is_empty() {
+            ui.open = true;
+            ui.say(NO_PICTURES_ON_LINES);
+            return cx.notify();
+        }
         if ui.gaps() > 0 && !ui.confirm_gap {
             (ui.confirm_gap, ui.open) = (true, true);
             return cx.notify();
@@ -386,7 +403,7 @@ impl SidePane {
             ui.note = Some(Note::Words(MAY_HAVE_GONE.into()));
             return self.load_pr(url, cx);
         }
-        let id = ui.next_id();
+        let (id, on_line) = (ui.next_id(), ui.is_on_line());
         ui.held = Some(Held {
             id,
             text: ui.text.trim().to_owned(),
@@ -401,7 +418,11 @@ impl SidePane {
         self.reply(url).open = false;
         self.prs.ui.entry(url.to_owned()).or_default().error = None;
         self.keep_replies(cx);
-        self.scroll_to_comment(url);
+        // A reply shows on its line, which is where he is.
+        if !on_line {
+            self.unfilter_for_comment(url);
+            self.scroll_to_comment(url);
+        }
         let key = url.to_owned();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOLD).await;
@@ -429,6 +450,14 @@ impl SidePane {
     /// of the box, so it isn't posted twice. Not while an edit has the box.
     fn settle_going(&mut self, url: &str, cx: &mut Context<Self>) {
         let ui = self.reply(url);
+        if ui.aside.iter().any(|a| a.going.is_some()) && !self.prs.from_cache.contains(url) {
+            if let Some(pr) = self.prs.ready(url).cloned() {
+                if rules::settle_aside(&mut self.reply(url).aside, &pr.activity) {
+                    self.keep_replies_soon(cx);
+                }
+            }
+        }
+        let ui = self.reply(url);
         if ui.editing.is_some() || ui.held.is_some() {
             return;
         }
@@ -448,7 +477,10 @@ impl SidePane {
         if let Some(rest) = going.taken_out_of(&ui.text) {
             ui.pictures
                 .retain(|p| p.path.as_ref().is_none_or(|p| !going.images.contains(p)));
-            ui.to = None;
+            // What's left is for where it was going.
+            if rest.is_empty() {
+                ui.to = None;
+            }
             ui.put(rest, false);
             ui.note = Some(Note::Words(
                 "That comment did reach GitHub, so it's been taken out of here.".into(),
@@ -463,7 +495,8 @@ impl SidePane {
 
     /// The words sent with a review: out of the box, unless he's typed since.
     pub(super) fn review_sent(&mut self, url: &str, sent: &str, cx: &mut Context<Self>) {
-        if self.reply(url).text == sent {
+        // With no words to send, what's in the box came after.
+        if !sent.is_empty() && self.reply(url).text == sent {
             self.reply(url).to = None;
             self.empty_reply(url, cx);
         }
@@ -476,9 +509,43 @@ impl SidePane {
             return;
         }
         if let Some(held) = ui.held.take() {
-            ui.put_held_back(held, true);
+            ui.put_held_back(held, None, true);
         }
         self.keep_replies(cx);
+        cx.notify();
+    }
+
+    /// A comment put to one side goes in the box, and what's there takes its
+    /// place.
+    pub(super) fn use_aside(&mut self, url: &str, at: usize, cx: &mut Context<Self>) {
+        let ui = self.reply(url);
+        if ui.editing.is_some() {
+            ui.say("Save or stop your edit first.");
+            return cx.notify();
+        }
+        if ui.pictures.iter().any(|p| p.path.is_none()) {
+            ui.say("A picture is still coming in.");
+            return cx.notify();
+        }
+        if at >= ui.aside.len() {
+            return;
+        }
+        let kept = ui.aside.remove(at);
+        ui.swap_in(&kept);
+        ui.note = kept
+            .going
+            .is_some()
+            .then(|| Note::Words(MAY_HAVE_GONE.into()));
+        self.open_reply(url, cx);
+        self.keep_replies_soon(cx);
+    }
+
+    pub(super) fn drop_aside(&mut self, url: &str, at: usize, cx: &mut Context<Self>) {
+        let ui = self.reply(url);
+        if at < ui.aside.len() {
+            ui.aside.remove(at);
+        }
+        self.keep_replies_soon(cx);
         cx.notify();
     }
 
@@ -498,7 +565,12 @@ impl SidePane {
             return;
         };
         (held.sending, held.sent_at) = (true, now_ms());
-        let mut params = json!({ "url": url, "action": "comment", "body": held.text });
+        let mut params = match held.thread() {
+            Some(thread) => {
+                json!({ "url": url, "action": "reply", "thread": thread, "body": held.text })
+            }
+            None => json!({ "url": url, "action": "comment", "body": held.text }),
+        };
         if !held.images.is_empty() {
             params["images"] = json!(held.images);
         }
@@ -514,9 +586,13 @@ impl SidePane {
                     return;
                 };
                 match res {
-                    Ok(_) => {
+                    Ok(v) => {
                         held.posted_at = Some(now_ms());
-                        ui.posted.push(held);
+                        if v["pending"] == json!(true) {
+                            ui.say("GitHub added this to the review you've started there. It shows once you submit that review.");
+                        } else {
+                            ui.posted.push(held);
+                        }
                         this.prs.status.remove(&key);
                         this.load_pr(&key, cx);
                     }
@@ -526,14 +602,11 @@ impl SidePane {
                         // Whatever was said, the PR is read again to see: gh
                         // can be stopped just after GitHub took it.
                         let going = held.going();
-                        ui.put_held_back(held, false);
-                        match &mut ui.editing {
-                            Some(e) => e.before.going = Some(going),
-                            None => ui.going = Some(going),
-                        }
-                        ui.warned = !unsure;
-                        if unsure {
-                            ui.note = Some(Note::Words(MAY_HAVE_GONE.into()));
+                        if ui.put_held_back(held, Some(going), false) {
+                            ui.warned = !unsure;
+                            if unsure {
+                                ui.note = Some(Note::Words(MAY_HAVE_GONE.into()));
+                            }
                         }
                         this.load_pr(&key, cx);
                         this.reply_error(&key, e.message);
@@ -555,12 +628,23 @@ impl SidePane {
         ui.error_at_box = true;
     }
 
-    /// The PR's been read, by a read that began at `began`: comments
-    /// GitHub had by then are in it.
-    pub(super) fn drop_posted(&mut self, url: &str, began: i64) {
-        self.reply(url)
-            .posted
-            .retain(|h| h.posted_at.is_some_and(|at| at > began));
+    /// `pr` is in, by a read that began at `began`: comments GitHub had by
+    /// then are in it, but for a reply on a line when those weren't all read.
+    pub(super) fn drop_posted(&mut self, url: &str, pr: &PrView, began: i64) {
+        self.reply(url).posted.retain(|h| {
+            let missed = pr.lines_error.is_some()
+                && h.thread().is_some()
+                && !h.going().went_through(&pr.activity);
+            missed || h.posted_at.is_some_and(|at| at > began)
+        });
+    }
+
+    /// A comment that's just been pressed shows whatever the filter is.
+    fn unfilter_for_comment(&mut self, url: &str) {
+        let ui = self.prs.ui.entry(url.to_owned()).or_default();
+        if ui.filter != ActivityFilter::People {
+            ui.filter = ActivityFilter::Everything;
+        }
     }
 
     /// To where the new comment shows: the end with the oldest first, or
@@ -612,16 +696,8 @@ impl SidePane {
             return;
         }
         let ui = self.reply(url);
-        let before = KeptReply {
-            text: ui.text.clone(),
-            images: ui.images(),
-            to: ui.to.take(),
-            edit: None,
-            before_draft: ui.before_draft.clone(),
-            drafted: ui.drafted.clone(),
-            spare_draft: ui.spare_draft.clone(),
-            going: ui.going.clone(),
-        };
+        let before = ui.in_box();
+        ui.to = None;
         ui.pictures.clear();
         ui.drafting = None;
         ui.set_drafts_aside();
@@ -659,6 +735,10 @@ impl SidePane {
         };
         ui.take_back(&editing.before);
         ui.open = !ui.is_empty();
+        // Shut, it's the PR's box again, as when it's folded.
+        if !ui.open {
+            ui.to = None;
+        }
         self.keep_replies_soon(cx);
         cx.notify();
     }
@@ -764,9 +844,13 @@ impl SidePane {
         let ui = self.reply(url);
         let why = if ui.editing.is_some() {
             "Save your edit or stop it first, then review."
+        } else if ui.is_on_line() && !ui.is_empty() {
+            "What's typed here is a reply on a line of code. Post it with Reply first, then review."
         } else if !ui.pictures.is_empty() {
             "Pictures only go with a comment, not a review. Post them with Comment, or take them off."
         } else if needs_words && ui.text.trim().is_empty() {
+            // What he types next is for the review.
+            ui.to = None;
             "Say what to change here, then Request changes."
         } else if ui.gaps() > 0 && !ui.confirm_gap {
             ui.confirm_gap = true;
@@ -784,12 +868,16 @@ impl SidePane {
 pub(super) fn drawn_rows(
     pr: &PrView,
     sort: ActivitySort,
+    filter: ActivityFilter,
     seen: Option<i64>,
 ) -> (
     Vec<threadbear_core::pr_activity::ActivityRow>,
     Option<usize>,
 ) {
-    let rows = rules::order_rows(list_activity_rows(&pr.activity), sort);
-    let line = rules::place_new_line(&rows, &pr.activity, seen, sort);
+    let rows = rules::order_rows(list_activity_rows(&pr.activity, filter, seen), sort);
+    // With only what's new showing there's nothing to part it from.
+    let line = (filter != ActivityFilter::New)
+        .then(|| rules::place_new_line(&rows, &pr.activity, seen, sort))
+        .flatten();
     (rows, line)
 }

@@ -87,6 +87,9 @@ pub struct ProjectTask {
     pub links: Vec<TaskLink>,
     #[serde(default)]
     pub thread_ids: Vec<String>,
+    /// Threads the user took off it, so nothing links or shows them again.
+    #[serde(default)]
+    pub unlinked_thread_ids: Vec<String>,
     #[serde(default)]
     pub order: f64,
     #[serde(default)]

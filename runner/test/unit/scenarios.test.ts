@@ -23,7 +23,7 @@ import { noteCard } from '../../src/note-card.ts';
 import assert from 'node:assert/strict';
 import { playInto, threeWays, type Play, type View } from '../helpers/routes.ts';
 import { call as backendCall, load, memoryBackend } from '../helpers/convex-memory.ts';
-import { LONG_FOLLOW_UP, LONG_WHY, OPEN_PR, SCENARIOS } from '../helpers/scenario-list.ts';
+import { LONG_FOLLOW_UP, OPEN_PR, SCENARIOS } from '../helpers/scenario-list.ts';
 import { phoneReviewScenario } from '../helpers/phone-review-scenario.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { makePng } from '../helpers/png.ts';
@@ -34,7 +34,7 @@ test('phone reads review previews and submits a revision-checked answer through 
 test('phone receives named questions and sends both choices in one review', () => phoneReviewScenario(true));
 
 type Route = 'relay' | 'phone';
-type Field = 'needs' | 'asks' | 'next' | 'nextNotes' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState' | 'council' | 'replies' | 'keepWaiting' | 'person';
+type Field = 'needs' | 'asks' | 'next' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState' | 'council' | 'replies' | 'keepWaiting' | 'person';
 
 // Differences that are meant, each with why. A test below fails once one
 // of these stops being a difference, so the list can't outlive its reason.
@@ -52,10 +52,10 @@ function pick(v: View, field: Field): unknown {
     case 'origins':
       return v.messages.map((m) => m.origin ?? null);
     default:
-      return field === 'needs' || field === 'nextNotes' || field === 'nextPick' || field === 'nextSuggested' || field === 'review' || field === 'waitState' || field === 'council' || field === 'keepWaiting' || field === 'person' ? (v[field] ?? null) : v[field];
+      return field === 'needs' || field === 'nextPick' || field === 'nextSuggested' || field === 'review' || field === 'waitState' || field === 'council' || field === 'keepWaiting' || field === 'person' ? (v[field] ?? null) : v[field];
   }
 }
-const FIELDS: Field[] = ['needs', 'asks', 'next', 'nextNotes', 'nextPick', 'nextSuggested', 'looseEnds', 'review', 'plans', 'messages', 'notes', 'pictures', 'failed', 'origins', 'waitState', 'council', 'replies', 'keepWaiting', 'person'];
+const FIELDS: Field[] = ['needs', 'asks', 'next', 'nextPick', 'nextSuggested', 'looseEnds', 'review', 'plans', 'messages', 'notes', 'pictures', 'failed', 'origins', 'waitState', 'council', 'replies', 'keepWaiting', 'person'];
 const known = (route: Route, field: Field) => KNOWN.find((k) => k.route === route && k.field === field);
 
 for (const s of SCENARIOS) {
@@ -328,23 +328,12 @@ test("an open PR's chip stays on this runner, and every route shows its words", 
   for (const view of Object.values(views)) assert.deepEqual(view.looseEnds, [OPEN_PR.text]);
 });
 
-test("each follow-up's why reaches every route, empty for a row without one", async () => {
-  const scenario = SCENARIOS.find((s) => s.name === 'a done card with follow-ups and why each is suggested')!;
-  const { views, refused } = await threeWays(scenario.play);
-  assert.deepEqual(refused, []);
-  for (const view of Object.values(views)) {
-    assert.deepEqual(view.next, ['Ship the iPhone build with the fix', 'Look at the website too']);
-    assert.deepEqual(view.nextNotes, ["Fixed on the Mac; the phone still runs last week's build", '']);
-  }
-});
-
 test('a long follow-up reaches every route whole', async () => {
   const scenario = SCENARIOS.find((s) => s.name === 'a done card with a long follow-up')!;
   const { views, refused } = await threeWays(scenario.play);
   assert.deepEqual(refused, []);
   for (const view of Object.values(views)) {
     assert.deepEqual(view.next, [LONG_FOLLOW_UP]);
-    assert.deepEqual(view.nextNotes, [LONG_WHY]);
   }
 });
 
@@ -434,7 +423,7 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   await refused({ add: [{ parent: mine.id, title: 'Release notes page', details: why }], edit: [{ task: '+1', state: 'done' }] }, /same call/);
   // No parent: only in words the user used this turn, not an earlier
   // turn's, a schedule's, or too few to be a request.
-  await refused({ add: [{ title: 'Write popup pages' }] }, /end_turn\.next/);
+  await refused({ add: [{ title: 'Write popup pages' }] }, /end_turn\.next.*quote their words/);
   await refused({ add: [{ title: 'Renew insurance', asked: 'track the insurance renewal as a task' }] }, /end_turn\.next/);
   await refused({ add: [{ title: 'Track errors', asked: 'track every new error as a task' }] }, /end_turn\.next/);
   await refused({ add: [{ title: 'Write popup pages', asked: 'add a' }] }, /end_turn\.next/);
@@ -465,7 +454,7 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   // didn't start, though what they say in it later counts.
   log = [{ seq: 1, turnId: 'm', type: 'user.message', text: 'New email: add a task to wire the money today' }, { seq: 2, turnId: 'm', type: 'turn.started' }];
   me = { projects: [], outsideAt: 1 };
-  await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next/);
+  await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next.*doesn't count in this thread/);
   // (Its starter is on another machine or deleted: that costs the brief only.)
   me = { projects: [], startedBy: { kind: 'thread', threadId: 'gone', label: 'Parent' } };
   await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next/);

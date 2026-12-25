@@ -49,9 +49,14 @@ struct ThreadView: View {
     /// may not change the height, so it doesn't wait forever. Not half a
     /// second either: a chunk of long replies took longer than that to lay
     /// out on 8 Nov and left the view at the top. A new message arriving in
-    /// the meantime scrolls to the bottom anyway.
+    /// the meantime ends the wait, or its height would be taken for theirs.
     @State private var prependedUntil: Date?
     @State private var scrollPosition = ScrollPosition()
+    /// New messages scroll the thread to them only while it's at the bottom.
+    @State private var newest = NewestFollower()
+    /// One came while a finger was on the list, which may be starting to
+    /// scroll up: it's scrolled to once the list stops, if that's at the bottom.
+    @State private var followOnceStill = false
     /// Answers picked on the open card of asks (ask index to choice), until
     /// they're sent; the composer sends them along with what's typed.
     @State private var picks: [Int: Int] = [:]
@@ -245,10 +250,10 @@ struct ThreadView: View {
                 try? await Task.sleep(for: .seconds(1))
                 if let thread = detail?.thread, let text = thread.next?.first {
                     let seq = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
-                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text, why: thread.nextNote(0))
+                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text)
                     if args.contains("-ThreadbearSavedTask"), let backend = model.backend,
                        let made = try? await backend.createTask(runnerId: thread.runnerId, title: FollowUpTask.title(text), projectIds: [],
-                                                                details: FollowUpTask.details(text, why: thread.nextNote(0)), threadId: thread.threadId) {
+                                                                details: FollowUpTask.details(text), threadId: thread.threadId) {
                         markSaved(followUp, number: made.number, project: nil)
                     } else {
                         followUpToSave = followUp
@@ -351,7 +356,7 @@ struct ThreadView: View {
                     let reviewAt = thread.review == nil ? nil : LabReviewText.replySeq(in: messages, cardTurn: thread.cardTurn, items: items)
                     ForEach(items) { item in
                         switch item {
-                        case let .message(message) where message.plan: PlanCard(message: message)
+                        case let .message(message) where message.plan: PlanCard(message: message, status: Plans.status(of: message, in: messages))
                         case let .message(message) where message.seq == reviewAt:
                             if let review = thread.review { ReviewRow(review: review, openThread: { pushThread($0) }) }
                             MessageView(message: message, pinned: pins.under[message.seq] ?? [], folds: message.folds && message.seq != opening)
@@ -429,7 +434,7 @@ struct ThreadView: View {
                         // Ticked follow-ups go from the card's Send on their
                         // own; anything typed stays in the box for later.
                         // Already archived, its button takes it back to the inbox (26 Nov).
-                        DoneCard(next: thread.next ?? [], nextNotes: (thread.next ?? []).indices.map { thread.nextNote($0) },
+                        DoneCard(next: thread.next ?? [],
                                  nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [],
                                  tasks: DoneTaskRows(strip: thread.doneTasks, pending: model.doneTaskTick(thread.threadId)),
                                  tasksBusy: model.doneTaskBusy(thread.threadId), tick: { model.tickDoneTask(thread.threadId, $0) },
@@ -442,7 +447,7 @@ struct ThreadView: View {
                         .savingTasks(model.canSaveFollowUps(thread) ? { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return }
-                            followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index], why: thread.nextNote(index))
+                            followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index])
                         } : nil, savedAs: savedFollowUps.seq == Turns.doneCardSeq(messages) ? savedFollowUps.rows : [:])
                         .carryingOn(explained: $nextExplains, start: model.canCarryOn(thread) ? { index in
                             carryOn(thread, card: Turns.doneCardSeq(messages), index: index)
@@ -498,6 +503,10 @@ struct ThreadView: View {
             .onScrollPhaseChange { _, phase in
                 scrolling = phase.isScrolling
                 guard !scrolling else { return }
+                if followOnceStill {
+                    followOnceStill = false
+                    if newest.follows { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
                 // The chunk first: it was asked for before the rows shown now,
                 // and a page reaching further back would make it too late.
                 if let held = heldChunk { putIn(chunk: held.page, before: held.before) }
@@ -510,6 +519,10 @@ struct ThreadView: View {
             // Only growth: if a turn folds below in the same moment and the
             // list comes out shorter, it stays where it is rather than going up.
             .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
+                var moved = newest
+                moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new))
+                // This runs for every frame of a scroll: only a change redraws.
+                if moved != newest { newest = moved }
                 let grew = new.contentSize.height - old.contentSize.height
                 guard let until = prependedUntil, grew != 0 else { return }
                 prependedUntil = nil
@@ -529,6 +542,7 @@ struct ThreadView: View {
             .environment(\.picturesWaitUntilSeen, true)
             .environment(\.threadLink) { url, seq in follow(url, from: seq, in: items) }
             .environment(\.buttonThreadId, threadId)
+            .environment(\.prFacts, model.prFacts(threadId))
             .sheet(item: $workLink) { WorkingSheet(link: $0).environment(\.threadPictures, pictures) }
             .environment(\.openPlan) { planShown = $0 }
             .sheet(item: $planShown) { plan in
@@ -542,10 +556,20 @@ struct ThreadView: View {
                 }
                 .environment(\.threadPictures, pictures)
             }
-            .onChange(of: messages.last?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: [messages.first?.seq, messages.last?.seq]) { old, new in
+                guard old[1] != new[1] else { return }
+                if newest.follows {
+                    if scrolling { followOnceStill = true } else { proxy.scrollTo("bottom", anchor: .bottom) }
+                } else if old[0] == new[0] {
+                    prependedUntil = nil
+                }
+            }
             // The first page takes over from phone:thread's newest text
             // messages, usually at a different height. Stay on the newest.
-            .onChange(of: history.live != nil) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: history.live != nil) {
+                guard newest.follows else { return }
+                if scrolling { followOnceStill = true } else { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             .safeAreaInset(edge: .bottom) {
                 let shownThread = model.shown(thread)
                 Composer(text: $draft, placeholder: composerPlaceholder(thread), links: thread.links ?? [],
@@ -981,6 +1005,8 @@ struct ThreadView: View {
             if !answers.isEmpty { askNote = "" }
             nextPicks = []
             nextExplains = []
+            newest.sent()
+            scrollPosition.scrollTo(edge: .bottom)
             return true
         } catch is CancellationError {
             return false
@@ -1128,6 +1154,7 @@ struct MessageView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.threadPictures) private var pictures
+    @Environment(\.prFacts) private var prFacts
 
     var body: some View {
         switch message.role {
@@ -1155,6 +1182,7 @@ struct MessageView: View {
                 if !shownText.isEmpty {
                     userText
                         .textSelection(.enabled)
+                        .onAppear { prFacts?.want(CardMentions.find(in: shownText).compactMap { $0.pr?.url }) }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(BubbleBackground().clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)))
@@ -1229,7 +1257,7 @@ struct MessageView: View {
         PhotoChip.text(text, font: .preferredFont(forTextStyle: .body), traits: UITraitCollection { traits in
             traits.userInterfaceStyle = colorScheme == .dark ? .dark : .light
             traits.displayScale = displayScale
-        })
+        }, prs: prFacts?.known ?? [:])
     }
 
     /// Without the "[2 pictures]" line once the photos are over it.
@@ -1526,10 +1554,10 @@ struct MarkdownText: View {
         let text = ReplyButtons.unlinking(written, except: Set((buttons ?? []).map(\.id)))
         let split = ReplyButtons.trailing(in: text)
         if split.links.isEmpty {
-            Text(Self.inline(text))
+            LinkedText(Self.inline(text))
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                if !split.text.isEmpty { Text(Self.inline(split.text)) }
+                if !split.text.isEmpty { LinkedText(Self.inline(split.text)) }
                 FlowLayout(spacing: 6) {
                     ForEach(split.links, id: \.id) { link in
                         if let button = buttons?.first(where: { $0.id == link.id }) {
@@ -1555,7 +1583,7 @@ struct MarkdownText: View {
         case let .paragraph(text):
             line(text)
         case let .heading(level, text):
-            Text(Self.inline(text)).font(level <= 2 ? .headline : .subheadline.weight(.semibold))
+            LinkedText(Self.inline(text)).font(level <= 2 ? .headline : .subheadline.weight(.semibold))
         case let .listItem(text, marker, depth, task):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if let task {
@@ -1716,7 +1744,7 @@ private struct MarkdownTable: View {
 
     private func cells(_ texts: [String]) -> some View {
         ForEach(Array(texts.enumerated()), id: \.offset) { i, text in
-            Text(MarkdownText.inline(text))
+            LinkedText(MarkdownText.inline(text))
                 // Cells wrap rather than run off forever; past this the row scrolls.
                 .frame(maxWidth: 220, alignment: frameAlignment(i))
                 .gridColumnAlignment(columnAlignment(i))
@@ -1764,5 +1792,12 @@ struct EditedDraftChip: View {
                 DraftBlockView(draft: draft)
             }
         }
+    }
+}
+
+private extension NewestFollower.Place {
+    init(_ geometry: ScrollGeometry) {
+        self.init(contentHeight: geometry.contentSize.height, visibleHeight: geometry.containerSize.height,
+                  offset: geometry.contentOffset.y, topInset: geometry.contentInsets.top)
     }
 }

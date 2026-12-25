@@ -54,7 +54,8 @@ export class BackfillStatusError extends Fail {}
 // Start the installed CLI directly. Timing out npx can leave its child
 // waiting on Convex with the output pipes open and the whole deploy stuck.
 export function isBackfillDone(name, target, { cwd, env }, timeoutMs = 60_000) {
-  const cli = path.join(cwd, 'node_modules', '.bin', 'convex');
+  // Its script, not .bin/convex: on Windows that's a shell script, not a link to this.
+  const cli = path.join(cwd, 'node_modules', 'convex', 'bin', 'main.js');
   const r = spawnSync(process.execPath, [cli, 'run', 'migrations:done', JSON.stringify({ name }), ...target], {
     cwd, env, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024,
   });

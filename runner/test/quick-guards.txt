@@ -8,6 +8,11 @@
 # failed it). Picking the tests near a change (those importing what it
 # touched) caught 21 and ran dozens of files: what breaks is mostly tests that
 # read the whole repo, which import nothing. The full check still runs them all.
+#
+# Asked again on 24 Dec, on 41 failures since 8 Dec with a branch and a file to
+# blame: this list caught 24, and the nearest 12 tests by import would have
+# added 3, for about ten times the test time. Adding fork-view, forking-doc,
+# mock-kit, needs-property and slot, all quick, makes it 33.
 test/unit/cli-session.test.ts
 test/unit/command-lifecycle-backend.test.ts
 test/unit/context-budget.test.ts
@@ -15,8 +20,12 @@ test/unit/contracts.test.ts
 test/unit/desktop-ci-paths.test.ts
 test/unit/draw-parity.test.ts
 test/unit/find-node.test.ts
+test/unit/fork-view.test.ts
+test/unit/forking-doc.test.ts
 test/unit/gpui-focus-keyboard.test.ts
+test/unit/mock-kit.test.ts
 test/unit/mock-runner-imports.test.ts
+test/unit/needs-property.test.ts
 test/unit/needs.test.ts
 test/unit/parity.test.ts
 test/unit/protocol-citations.test.ts
@@ -26,5 +35,6 @@ test/unit/runner-access.test.ts
 test/unit/sentry.test.ts
 test/unit/shared-cases.test.ts
 test/unit/site-build-check.test.ts
+test/unit/slot.test.ts
 test/unit/spawn-gate.test.ts
 test/unit/system-tools.test.ts

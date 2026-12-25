@@ -356,6 +356,12 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         )
     }
 
+    /** The Inbox's own, which has none of the page's choices to follow or to save over. */
+    fun newInboxTasksStore(): TasksStore {
+        val epoch = pairingEpoch
+        return TasksStore(scope, backend = { liveBackend(epoch) })
+    }
+
     private fun userPrefFieldPending(field: String): Boolean =
         (inFlightUserPrefsPatch?.hasField(field) == true) ||
             (queuedUserPrefsSave?.first?.hasField(field) == true)

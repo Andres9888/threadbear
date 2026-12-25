@@ -37,7 +37,6 @@ export type View = {
   asks: Ask[];
   next: string[];
   // Why each follow-up is suggested, the line under its row.
-  nextNotes?: string[];
   nextPick?: string;
   nextSuggested?: number;
   // The done card's loose ends, as their words.
@@ -200,7 +199,7 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
     const t = h.runner.get(id);
     const events = h.runner.events(id, {}).events as Record<string, any>[];
     const end = events.filter((e) => e.type === 'turn.completed').at(-1);
-    return { unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextNotes: end?.nextNotes, nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).filter((e) => !(e.work && t.waitState === 'job' && t.waitingForWork)).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState, council: councilOf(t.council), replies: repliesOf(events), keepWaiting: t.keepWaiting, person: t.wakeWhen?.person };
+    return { unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).filter((e) => !(e.work && t.waitState === 'job' && t.waitingForWork)).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState, council: councilOf(t.council), replies: repliesOf(events), keepWaiting: t.keepWaiting, person: t.wakeWhen?.person };
   };
   let relayEvents: Record<string, any>[] = [];
   const viaRelay = async (): Promise<View> => {
@@ -216,12 +215,12 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
     const ends = listed?.looseEnds && end && listed.looseEnds.seq === end.seq ? listed.looseEnds.ends.map((e) => e.text) : [];
     // The state as another Mac's sidebar has it: the thread's index row.
     const indexed = ((await b.ctx.db.query('threadIndex').collect()) as unknown as { threadId: string; waitState?: string; unread?: boolean }[]).find((r) => r.threadId === id);
-    return { unread: indexed?.unread ?? false, needs: end?.needs, asks: (end?.asks ?? []) as Ask[], next: (end?.next ?? []) as string[], nextNotes: end?.nextNotes, nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: ends, review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: indexed?.waitState, council: councilOf(listed?.council), replies: repliesOf(events), keepWaiting: listed?.keepWaiting, person: listed?.wakeWhen?.person };
+    return { unread: indexed?.unread ?? false, needs: end?.needs, asks: (end?.asks ?? []) as Ask[], next: (end?.next ?? []) as string[], nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: ends, review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: indexed?.waitState, council: councilOf(listed?.council), replies: repliesOf(events), keepWaiting: listed?.keepWaiting, person: listed?.wakeWhen?.person };
   };
   const viaPhone = async (): Promise<View> => {
     const r = (await call(b.ctx, mods.phone.thread!, { token: TOKEN, threadId: id })) as { thread: Record<string, any>; messages: { role: 'user' | 'assistant'; text: string; origin?: string }[] };
     const page = await call(b.ctx, mods.phone.messages!, { token: TOKEN, threadId: id, notes: true }) as { messages: { role: string; text: string; plan?: boolean; planDecision?: string }[] };
-    return { unread: r.thread.unread, needs: r.thread.needs, asks: (r.thread.asks ?? []) as Ask[], next: (r.thread.next ?? []) as string[], nextNotes: r.thread.nextNotes, nextPick: r.thread.nextPick, nextSuggested: r.thread.nextSuggested, looseEnds: ((r.thread.looseEnds ?? []) as { text: string }[]).map((e) => e.text), review: r.thread.review, plans: page.messages.filter((m) => m.plan).map((m) => `${m.text.split('\n')[0]} (${m.planDecision ?? 'waiting'})`), messages: r.messages.map((m) => ({ role: m.role, text: m.text, pictures: 0, ...(m.origin ? { origin: m.origin } : {}) })), notes: page.messages.filter(m => m.role === 'note').map(m => m.text), failed: r.thread.status === 'error', waitState: r.thread.waitState, council: councilOf(r.thread.council), replies: repliesOf(page.messages), keepWaiting: r.thread.keepWaiting, person: r.thread.wakeWhen?.person };
+    return { unread: r.thread.unread, needs: r.thread.needs, asks: (r.thread.asks ?? []) as Ask[], next: (r.thread.next ?? []) as string[], nextPick: r.thread.nextPick, nextSuggested: r.thread.nextSuggested, looseEnds: ((r.thread.looseEnds ?? []) as { text: string }[]).map((e) => e.text), review: r.thread.review, plans: page.messages.filter((m) => m.plan).map((m) => `${m.text.split('\n')[0]} (${m.planDecision ?? 'waiting'})`), messages: r.messages.map((m) => ({ role: m.role, text: m.text, pictures: 0, ...(m.origin ? { origin: m.origin } : {}) })), notes: page.messages.filter(m => m.role === 'note').map(m => m.text), failed: r.thread.status === 'error', waitState: r.thread.waitState, council: councilOf(r.thread.council), replies: repliesOf(page.messages), keepWaiting: r.thread.keepWaiting, person: r.thread.wakeWhen?.person };
   };
   const views = { here: here(), relay: await viaRelay(), phone: await viaPhone() };
   await sync.stop();

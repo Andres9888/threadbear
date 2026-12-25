@@ -7,6 +7,8 @@
 // instead (see `try_symbol`).
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 /// `star.fill` has no Lucide twin (Lucide's stars are outlines), so it's drawn
 /// here: the star's shape, filled with the current text colour.
@@ -139,7 +141,55 @@ fn task_mark(name: &str) -> Option<Icon> {
     Some(Icon::default().data(svg))
 }
 
-/// The bundled icon for an SF Symbol name, if there is one yet.
+/// What a bundled icon's own name is written after, where a symbol's name
+/// goes: "lucide:coffee".
+const BUNDLED_PREFIX: &str = "lucide:";
+
+/// The kit's own marks among the bundled icons: its window buttons and the
+/// like, which aren't Lucide's or aren't drawn as its icons are.
+const NOT_LUCIDE: [&str; 7] = [
+    "dash",
+    "github",
+    "resize-corner",
+    "window-close",
+    "window-maximize",
+    "window-minimize",
+    "window-restore",
+];
+
+/// Every Lucide icon in the app, by its name as a symbol ("lucide:coffee").
+static BUNDLED: LazyLock<BTreeMap<String, IconName>> = LazyLock::new(|| {
+    IconName::ALL
+        .iter()
+        .filter_map(|icon| {
+            let path = icon.path();
+            let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+            (!NOT_LUCIDE.contains(&name)).then(|| (format!("{BUNDLED_PREFIX}{name}"), *icon))
+        })
+        .collect()
+});
+
+/// Every Lucide icon's name, for a picker to list or search.
+pub fn list_bundled() -> impl Iterator<Item = &'static str> {
+    BUNDLED
+        .keys()
+        .filter_map(|symbol| symbol.strip_prefix(BUNDLED_PREFIX))
+}
+
+/// The symbol (as `symbol` and a menu's rows take it) for a Lucide icon's
+/// name, if the app has it.
+pub fn find_bundled(name: &str) -> Option<&'static str> {
+    BUNDLED
+        .get_key_value(&format!("{BUNDLED_PREFIX}{name}"))
+        .map(|(symbol, _)| symbol.as_str())
+}
+
+fn draw_bundled(symbol: &str) -> Option<Icon> {
+    BUNDLED.get(symbol).map(|icon| Icon::new(*icon))
+}
+
+/// The bundled icon for an SF Symbol name, if there is one yet, or for a
+/// Lucide one after "lucide:".
 pub fn try_symbol(name: &str) -> Option<Icon> {
     let lucide = match name {
         "star" => IconName::Star,
@@ -356,12 +406,70 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         // A list panel row's switch when its patch names no icon.
         "power" => IconName::Power,
         _ if name.starts_with("task.") => return task_mark(name),
+        _ if name.starts_with(BUNDLED_PREFIX) => return draw_bundled(name),
         "arrow.left" => IconName::ArrowLeft,
         // The Live pages page, its panel and its list's filter (live_pages_list.rs).
         "macwindow" => IconName::AppWindow,
         "line.3.horizontal.decrease" => IconName::ListFilter,
         "scope" => IconName::Target,
-        _ => return None,
+        _ => return plugin_symbol(name).map(Icon::new),
     };
     Some(Icon::new(lucide))
+}
+
+/// What only plugins and patches name, for their tiles, panels and rows.
+fn plugin_symbol(name: &str) -> Option<IconName> {
+    Some(match name {
+        "app.badge" => IconName::SquareDot,
+        "banknote" => IconName::Banknote,
+        "chart.bar" => IconName::ChartColumn,
+        "chart.line.uptrend.xyaxis" => IconName::TrendingUp,
+        "chart.xyaxis.line" => IconName::ChartLine,
+        "chart.pie" => IconName::ChartPie,
+        "checkmark.circle" => IconName::CircleCheck,
+        "checkmark.seal" => IconName::BadgeCheck,
+        "cube" => IconName::Box,
+        "dog" => IconName::Dog,
+        "figure.walk" => IconName::Footprints,
+        "headphones" => IconName::Headphones,
+        "house.lodge" => IconName::Warehouse,
+        "internaldrive" => IconName::HardDrive,
+        "iphone.gen3" => IconName::Smartphone,
+        "list.number" => IconName::ListOrdered,
+        "map" => IconName::Map,
+        "memorychip" => IconName::MemoryStick,
+        "person.3" => IconName::UsersRound,
+        "person.badge.key" => IconName::UserKey,
+        "play.rectangle" => IconName::SquarePlay,
+        "plus.circle" => IconName::CirclePlus,
+        "puzzlepiece.extension" => IconName::Puzzle,
+        "rectangle.on.rectangle" => IconName::Copy,
+        "sofa" => IconName::Sofa,
+        "text.book.closed" => IconName::BookText,
+        "tray.and.arrow.down" => IconName::Import,
+        "video" => IconName::Video,
+        "water.waves" => IconName::WavesHorizontal,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_a_view_is_offered_has_a_drawing() {
+        let missing: Vec<&str> = threadbear_core::view_icons::list_named_icons()
+            .filter(|name| find_bundled(name).is_none())
+            .collect();
+        assert!(missing.is_empty(), "not in the bundle: {missing:?}");
+        assert!(list_bundled().all(|name| find_bundled(name).and_then(try_symbol).is_some()));
+    }
+
+    #[test]
+    fn an_unknown_or_kit_name_is_no_icon() {
+        assert_eq!(find_bundled("coffee"), Some("lucide:coffee"));
+        assert_eq!(find_bundled("window-close"), None);
+        assert_eq!(find_bundled("from-a-newer-app"), None);
+    }
 }

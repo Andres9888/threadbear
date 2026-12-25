@@ -4111,6 +4111,30 @@ test('what a kept thread starts is kept too, and only its pool reviews it, where
   assert.deepEqual([made.poolId, made.accountId, made.keptPoolId], ['client', 'claude-3', 'client']);
 });
 
+test('a folder kept by the pools in force is kept too when the only saved pool has no agent here', () => {
+  // The built-in pools are in force: Cursor's experiment is off.
+  const h = poolHarness({ pools: [{ id: 'cursor', title: 'Cursor', accountIds: ['cursor-main'] }] });
+  const clients = tmpDir();
+  h.runner.cfg.accountNotes = { 'claude-3': 'Client work' };
+  h.runner.cfg.poolFolders = { 'claude-3': [clients] };
+  const { rec } = h.runner.mustGet(h.runner.create({ text: 'x', cwd: clients }).thread.id);
+  assert.equal(keptForPool(h.runner, rec), true);
+  const pick = reviewPicker(h.runner, rec);
+  assert.deepEqual([pick('codex'), pick('claude')?.id], [undefined, 'claude-3']);
+  // A pool with no login here that keeps the folder above still keeps it, and
+  // nobody here reviews it.
+  h.runner.cfg.pools = [{ id: 'cursor', title: 'Cursor', accountIds: ['cursor-main'], folders: [path.dirname(clients)], keepThreads: true }];
+  assert.equal(h.runner.keptPool(rec)?.id, 'cursor');
+  assert.deepEqual([reviewPicker(h.runner, rec)('codex'), reviewPicker(h.runner, rec)('claude')], [undefined, undefined]);
+  // One with the id of a pool in force doesn't hide its folders.
+  h.runner.cfg.pools = [{ id: 'client', title: 'Client', accountIds: ['cursor-main'] }];
+  assert.ok(h.runner.pools().some((p) => p.id === 'client' && p.folders?.length));
+  assert.equal(reviewPicker(h.runner, { ...rec, cwd: tmpDir(), poolId: 'client' })('claude')?.id, 'claude-3', 'nor from a worktree beside the repo');
+  h.runner.cfg.pools = [{ id: 'client', title: 'Client', accountIds: ['cursor-main'], folders: [tmpDir()] }];
+  assert.equal(reviewPicker(h.runner, { ...rec, cwd: tmpDir(), poolId: 'client' })('claude')?.id, 'claude-3');
+  assert.deepEqual([reviewPicker(h.runner, rec)('codex'), reviewPicker(h.runner, rec)('claude')?.id], [undefined, 'claude-3']);
+});
+
 test('a message held for a compaction stays off the old login when the switch goes on meanwhile', async () => {
   const h = keptHarness(false);
   const { id } = h.runner.create({ text: 'x', cwd: h.clients, accountId: 'claude-main' }).thread;

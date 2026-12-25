@@ -64,6 +64,8 @@ data class TasksInput(
     val canSettle: Boolean = false,
     /** The open tasks an agent says it finished, by task, with the thread whose Done card it waits on. */
     val agentFinished: Map<String, String> = emptyMap(),
+    /** The threads in the Inbox, for the tasks it lists over them; null on the Tasks page, and with no view ticked for it. */
+    val inboxThreads: Set<String>? = null,
 )
 
 /** One heading's rows, folds applied. */
@@ -99,6 +101,10 @@ data class TasksState(
     val hiddenClosedCount: Int = 0,
     val columns: List<TaskBoardColumn> = emptyList(),
     val monthLayout: TaskMonthLayout? = null,
+    /** The Inbox's tasks, most pressing first ([InboxTasks]). */
+    val inboxTasks: List<TaskPair> = emptyList(),
+    /** The task each thread in the Inbox stands for there, by thread. */
+    val inboxHeld: Map<String, InboxTasks.Held> = emptyMap(),
 ) {
     /** The saved view picked, if one is. Its own sort and grouping hold while it is, as on the Mac. */
     val view: SavedTaskView? get() = filter.findView(input.views)
@@ -376,6 +382,7 @@ class TasksStore(
         val chips = TaskFilter.listChips(s.input.views)
         val matching = all.filter { filter.matches(it, clock, views) && TaskFilters.matchesSearch(it.task, s.query) }
         val kids = TaskView.Kids(all)
+        val listing = s.input.inboxThreads?.let { InboxTasks.list(views, all, s.input.agentFinished, it, clock) } ?: InboxTasks.Listing()
         val next = s.copy(
             loaded = serverTasks != null,
             filter = filter,
@@ -393,6 +400,8 @@ class TasksStore(
             hiddenClosedCount = if (show.closed) 0 else matching.count { it.status.isClosed },
             columns = TaskFilters.listBoardColumns(lines),
             monthLayout = TaskMonth.getLayout(s.month, every, lines, s.today, clock.zone),
+            inboxTasks = listing.tasks,
+            inboxHeld = listing.held,
         )
     }
 

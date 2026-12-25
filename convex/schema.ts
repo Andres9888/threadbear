@@ -263,8 +263,8 @@ export const threadFields = {
   nextPick: v.optional(v.literal('one')),
   // Index into `next` of the agent's recommendation when nextPick is "one" (API 103).
   nextSuggested: v.optional(v.number()),
-  // Why each of `next` is suggested, the muted line under its row (API 163):
-  // parallel to `next`, "" for a row without one.
+  // Retired 23 Dec 2026: why each of `next` was suggested (API 163). Nothing
+  // draws it; kept for an older runner's rows and ones already stored.
   nextNotes: v.optional(v.array(v.string())),
   // The done card's loose ends (docs/protocol/threads.md, "Loose ends"; experiment
   // looseEnds), since API 73: what the runner found still open on a thread
@@ -596,6 +596,12 @@ export const appSchema = defineSchema({
     // API 159: it reads the website's saved view sentences (a `parseView`
     // command, phone:parseView). Only with taskWorkspace; never a box's.
     parseView: v.optional(v.boolean()),
+    // API 175: it answers a phone's or browser's prStates commands (phone:prStates). Never a box's.
+    prStates: v.optional(v.boolean()),
+    // API 177: it answers a task's Ask librarian box (phone:askTask). Only with taskWorkspace; never a box's.
+    askTask: v.optional(v.boolean()),
+    // API 183: thread search there: off, on for its own agents (`here`), or its threads sent here for the others too (`shared`). Never a box's.
+    threadSearch: v.optional(v.union(v.literal('off'), v.literal('here'), v.literal('shared'))),
     // API 148: how many open tasks are overdue, due today or urgent, and red
     // when any is overdue (runner/src/task-badge.ts), for the Tasks button on
     // the phone and the website. Absent when none is.
@@ -624,7 +630,10 @@ export const appSchema = defineSchema({
     // runner's. Absent: never chosen, which gets nothing. A heartbeat keeps
     // it; a new or revoked key of its own clears it.
     memoryAccess: v.optional(v.union(v.literal('on'), v.literal('off'))),
-  }).index('by_runnerId', ['runnerId']),
+  })
+    .index('by_runnerId', ['runnerId'])
+    // The computers alone: those with no `box` (archiveSearch.ts runnersHere).
+    .index('by_box', ['box']),
 
   // The box image main's workflow last promoted for a Fly app, by digest:
   // what a virtual runner that follows main boots (boxImage.ts). One row an app.
@@ -1147,6 +1156,11 @@ export const appSchema = defineSchema({
     rules: v.number(),
     format: v.number(),
     at: v.number(),
+    // The first and last seq this file has anything of (API 178), of the
+    // stretch's: which of its files has an event. None: from before that, or
+    // an older runner's, and a search finds it by their headers.
+    first: v.optional(v.number()),
+    last: v.optional(v.number()),
     // The runner whose addText stored it (stage 3): never changed, a move
     // included (runnerId says whose it is now). None: stage 2's, before this.
     uploadedBy: v.optional(v.string()),
@@ -1159,6 +1173,8 @@ export const appSchema = defineSchema({
     .index('by_runnerId', ['runnerId']),
   // How far each thread's text is uploaded: every seq up to throughSeq is in
   // a file or had nothing to keep, but for `holes`. Moves with the thread.
+  // Files past it are a drop's not finished (archive.ts finishDrop): never
+  // shown (archiveGuard.ts).
   archiveMarks: defineTable({
     threadId: v.string(),
     runnerId: v.string(),
@@ -1183,13 +1199,28 @@ export const appSchema = defineSchema({
     // nothing's left, so this stays; a thread cleared, a runner purged, a
     // thread made private or an older runner's drop deletes it.
     high: v.optional(v.number()),
+    // When the rest of a drop not finished is due to go on (archive.ts
+    // finishDrop): a run for any other time stops, so there's one at a time.
+    finishAt: v.optional(v.number()),
     // The `rev` of the thread's newest stored stretch (stage 3; none: 0).
     // Kept through a drop to -1, as `high` is, and through a move (its
     // rows keep their stamps).
     rev: v.optional(v.number()),
+    // The runner a move last gave the thread to, and when (API 178, set in
+    // the switch, or by that runner for a move from before): its text from
+    // before then is in no segment for long, so a search reads it itself, or
+    // says it may be missing (archiveSearch.ts). Gone once the thread is private.
+    movedTo: v.optional(v.string()),
+    movedAt: v.optional(v.number()),
+    // How far its text went at that switch, by revision and by seq: what a
+    // search reads of it itself (archiveGuard.ts wholeBefore). None for a
+    // move from before these were kept.
+    movedRev: v.optional(v.number()),
+    movedSeq: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index('by_threadId', ['threadId'])
+    .index('by_moved', ['movedTo', 'movedAt'])
     .index('by_runner_thread', ['runnerId', 'threadId']),
   // The archive's deployment-wide counters (stage 3): `rev`, the newest
   // revision an addText took, and `num`, the last thread number given.
@@ -1209,6 +1240,44 @@ export const appSchema = defineSchema({
   })
     .index('by_threadId', ['threadId'])
     .index('by_num', ['num']),
+  // What each runner says of its own part of the archive's index (API 178,
+  // archive:indexReport; runner/src/archive-report.ts), one small row each,
+  // for a search from another computer to say what it may have missed: all
+  // its text before `to` can be found, but in `gaps` and, of `threads`
+  // (counted by why, the newest 20 by id), from their `from` on. `lost`:
+  // events it holds only in part itself. `at`: when it was last heard, by
+  // this clock. `off`: its search is switched off, so nothing of its is
+  // shown (archiveGuard.ts). `cant`, in place of all that: it's up, but
+  // can't say now, as it's reading its threads in again or for a reason of
+  // its own. No row: not known.
+  // What it says is true until something here is taken out of reach, and
+  // whatever does that says so in `again` in the same mutation (noteTaken):
+  // threads whose text went and comes back, and spans a put left some out
+  // of. `n`: which taking out it was (archiveUsage `taken`), so a report made
+  // before it doesn't wipe it; `many`: up to that one, more than are listed.
+  archiveReports: defineTable({
+    runnerId: v.string(),
+    at: v.number(),
+    off: v.optional(v.literal(true)),
+    to: v.optional(v.number()),
+    gaps: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
+    threads: v.optional(v.array(v.object({ why: v.string(), n: v.number(), from: v.number(), some: v.array(v.object({ id: v.string(), from: v.number() })) }))),
+    lost: v.optional(v.number()),
+    cant: v.optional(v.union(v.literal('reading'), v.literal('unsure'))),
+    again: v.optional(v.object({ threads: v.array(v.object({ id: v.string(), n: v.number() })), spans: v.array(v.object({ from: v.number(), to: v.number(), n: v.number() })), many: v.optional(v.number()) })),
+  }).index('by_runnerId', ['runnerId']),
+  // What searches of the archive have read this hour and this day (API 178,
+  // archiveSearch.ts), against what they may: one row for each key that
+  // searches (`owner`, `key:<its row>`) and one for the runner keys together
+  // (`keys`; `all`, from before API 182, is read by nothing). A search
+  // counts the most it may read before it reads any, and what it did read
+  // once it's done. `from`: when the hour or day began.
+  archiveSearchUse: defineTable({
+    key: v.string(),
+    hour: v.object({ from: v.number(), reads: v.number(), bytes: v.number() }),
+    // `searches` and `texts`: how many searches and reads of a thread's text it began (API 182), to be shown.
+    day: v.object({ from: v.number(), reads: v.number(), bytes: v.number(), searches: v.optional(v.number()), texts: v.optional(v.number()) }),
+  }).index('by_key', ['key']),
   // The owner's limits for the archive (archive:setLimits, API 152): one row,
   // or none for the defaults (archiveFiles.ts DEFAULT_TEXT_LIMIT).
   archiveSettings: defineTable({
@@ -1227,6 +1296,19 @@ export const appSchema = defineSchema({
     indexBytes: v.optional(v.number()),
     indexFiles: v.optional(v.number()),
     allowed: v.optional(v.boolean()),
+    // Whether its agents may search and read the others' (API 182,
+    // archive:allowSearch), sharing or not. Its key's, as `allowed` is: gone with it.
+    searches: v.optional(v.boolean()),
+    // How many times text of its that could be found was taken out of reach
+    // (API 178, archiveFiles.ts noteTaken), or a thread of its was made
+    // private: what its report is told apart by.
+    taken: v.optional(v.number()),
+    // The highest `taken` of a report of its that was accepted: one that knew of less is too old to say anything.
+    said: v.optional(v.number()),
+    // Threads made private since the report before its last, each with its number of
+    // `taken`: one made before that number, still on its way, doesn't get to
+    // name them (archiveFiles.ts neverName). `all`: more than are listed, so up to that one no thread is named.
+    unnamed: v.optional(v.object({ ids: v.array(v.object({ id: v.string(), n: v.number() })), all: v.optional(v.number()) })),
   }).index('by_runnerId', ['runnerId']),
 
   // A phone's photo uploads (phone:imageUploadUrl, convex/http.ts
@@ -1403,7 +1485,7 @@ export const appSchema = defineSchema({
     // interrupt and call (API 44) come only from the main Mac's runner (relay.ts queueCommand).
     // save only from the backend, for a thread's box before it sleeps (boxService.ts askToSave).
     // quickAsk is legacy (retained so existing rows still validate on deploy).
-    kind: v.union(v.literal('send'), v.literal('respond'), v.literal('update'), v.literal('create'), v.literal('page'), v.literal('share'), v.literal('quickAsk'), v.literal('interrupt'), v.literal('call'), v.literal('schedule'), v.literal('picture'), v.literal('press'), v.literal('slashCommands'), v.literal('designReviews'), v.literal('respondReview'), v.literal('save'), v.literal('parseView')),
+    kind: v.union(v.literal('send'), v.literal('respond'), v.literal('update'), v.literal('create'), v.literal('page'), v.literal('share'), v.literal('quickAsk'), v.literal('interrupt'), v.literal('call'), v.literal('schedule'), v.literal('picture'), v.literal('press'), v.literal('slashCommands'), v.literal('designReviews'), v.literal('respondReview'), v.literal('save'), v.literal('parseView'), v.literal('prStates'), v.literal('askTask')),
     args: v.any(),
     // The phone or browser token that queued it (phone.ts queue), so only that
     // token can cancel it, and its runner runs it only while that token is
@@ -1415,6 +1497,9 @@ export const appSchema = defineSchema({
     // every token's hash.
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- app data set once at insert and the same in every state; absent on rows no token queued
     issuerTokenId: v.optional(v.string()),
+    // Full digest of the owner key that queued it. Never sent to a runner.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Immutable sender on owner commands only, absent on older rows.
+    issuerOwnerHash: v.optional(v.string()),
     state: v.union(v.literal('pending'), v.literal('taken'), v.literal('done'), v.literal('failed')),
     // The same, as its state machine has it (commandMachine.ts), which writes
     // `state` from it on every move. Required, once the backfill has given
@@ -1434,7 +1519,7 @@ export const appSchema = defineSchema({
     // it shows as failed, and its runner's late finish still says how it went.
     lapsedAt: v.optional(v.number()),
     resultThreadId: v.optional(v.string()), // for create, once it lands
-    result: v.optional(v.string()), // a call's answer as JSON text (API 44), from an allow-listed method (relay.ts CALLS); a slashCommands list (API 62); a design review for the phone (API 86); a parseView answer (API 159)
+    result: v.optional(v.string()), // a call's answer as JSON text (API 44), from an allow-listed method (relay.ts CALLS); a slashCommands list (API 62); a design review for the phone (API 86); a parseView answer (API 159); a prStates list (API 175); an askTask answer (API 177)
     // What it wakes of a sleeping box (boxHooks.ts wakeLevelOf): 1 an asleep
     // one, 2 an archived one too. None for a box's own save.
     wakeLevel: v.optional(v.number()),

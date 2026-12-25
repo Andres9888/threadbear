@@ -137,7 +137,9 @@ backend"), so only on the owner key: `list_threads` lists and searches them
 with this runner's (the same lists and the same word match on title and
 preview), each row's flags ending `on <runner name>`; `read_thread` reads
 one's messages from `threads.events` in relay seqs (its settings say the
-runner, and tool output stays there; like the app's view, it still has
+runner, and tool output stays there, but for a thread whose computer shares its
+threads for search, which `fromSeq` reads from the archive (keys.md, "Reading a
+hit"); like the app's view, it still has
 messages an edit there took out, as `thread.rewound` isn't mirrored);
 `send_message` sends with `threads.send`, and says the message is queued
 rather than sent when that runner hasn't taken it (`queued`). A thread id or prefix is looked for in both, and one that

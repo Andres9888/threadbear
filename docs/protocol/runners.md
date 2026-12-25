@@ -286,8 +286,18 @@ only way the app opens another runner's thread.
   used last. A path in this runner's own inbox (a picture the app has just
   sent to that runner, drawn in the bubble it keeps until the message shows)
   answers with that file. Any other path is `-32000`, `Files on another runner
-  are kept there for now.` Pictures in replies and pinned ones stay as they
-  were: only the phone and the website show them.
+  are kept there for now.` Pinned pictures stay as they were: only the phone
+  and the website show them.
+- **Pictures in replies.** A picture an agent shows in its reply
+  (`![chart](/a/chart.png)`) is drawn by the Mac app from what the owning
+  runner put up for the phone. The app asks `files.read` for
+  `threadbear-relay:<threadId>/<seq>/Reply <address as written>`, `seq` being
+  the reply's row there (its `itemId` is `relay-<seq>`), and the runner reads
+  `relay:replyPicture { key, threadId, seq, src }` → `{ url, mediaType }` or
+  null (owner only, pictures only). One in a reply under 5 minutes old is asked
+  about every 2 seconds for up to 20 while it goes up. One that isn't there is
+  `-32000` saying it didn't reach Convex; asking again later can find it. A
+  backend from before `replyPicture` has it fail the same way.
 - **Reads.** A thread is watched only while a client is subscribed to it,
   through `relay:remoteTail` (its newest 15 rows) and `relay:remoteThread`
   (its one row); a minute after the last subscriber goes, both stop. Older
@@ -353,7 +363,14 @@ only way the app opens another runner's thread.
   whose thread is another runner's by the time it's taken.
   The runner watches it with `relay:commandState` (a get by id) until it's
   taken (sends, interrupts) or done (the rest), at most 20 seconds, and
-  answers with the command's `note` as a `-32000` if it failed.
+  answers with the command's `note` as a `-32000` if it failed. If Convex
+  never confirms the queueing (no answer in time, a connection lost partway,
+  a reply that says nothing), the command may be queued all the same: for a
+  send or a new thread, that `-32000` has `data: { mayHaveArrived: true }`,
+  and nothing queues it again.
+  The app treats such a send as one its own runner never answered: fine if
+  it has shown up in the thread, else back in the box with a warning that it
+  may still arrive.
   `threads.update` and `threads.markSeen` answer `{ thread }` as any runner
   does: the thread's row, with each change made from here on it until the
   row shows it or for a minute at most (without them a markSeen answered

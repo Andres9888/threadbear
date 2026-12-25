@@ -8,7 +8,13 @@
 //! All of it is a function of the seconds since it started, so a frame the
 //! main thread misses is skipped rather than slowing it down. Mike picked the
 //! quilt from three designs on 22 Dec 2026, then the numbers on the count
-//! squares and the left-bar button that's only there for a new one.
+//! squares and the left-bar button that's only there for a new one, and on 24
+//! Dec the full party for every new square as the quilt's opened, and a
+//! second quilt that starts empty. Later that day, the swing tag on a square
+//! in place of a list beside the quilt, which nothing tied to its squares.
+//!
+//! A square is numbered across both quilts, 0 to 31. The drawing works on one
+//! quilt at a time, by its place on it (`on_quilt`), 0 to 15.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,10 +23,27 @@ use std::f32::consts::{FRAC_PI_2, PI};
 /// Squares along each side.
 pub const SIDE: usize = 4;
 pub const SQUARES: usize = SIDE * SIDE;
+pub const QUILTS: usize = 2;
+/// The squares of every quilt.
+pub const ALL: usize = SQUARES * QUILTS;
 pub const TITLE: &str = "Quilt";
 
-/// One square's picture and words. Its place in `DESIGNS` is its place on the
-/// quilt and on the sheet of pictures.
+/// Which quilt a square's on.
+pub fn quilt_of(square: usize) -> usize {
+    square / SQUARES
+}
+
+/// Its place on that quilt, and on its sheet of pictures.
+pub fn on_quilt(square: usize) -> usize {
+    square % SQUARES
+}
+
+/// The squares of one quilt.
+pub fn squares_of(quilt: usize) -> std::ops::Range<usize> {
+    quilt * SQUARES..(quilt + 1) * SQUARES
+}
+
+/// One square's picture and words. Its place in `DESIGNS` is its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Design {
     pub id: &'static str,
@@ -32,7 +55,7 @@ const fn design(id: &'static str, name: &'static str, how: &'static str) -> Desi
     Design { id, name, how }
 }
 
-pub const DESIGNS: [Design; SQUARES] = [
+pub const DESIGNS: [Design; ALL] = [
     design(
         "threadbear.threads-100",
         "Getting the hang of it",
@@ -89,14 +112,75 @@ pub const DESIGNS: [Design; SQUARES] = [
         "A thread finishes while you sleep",
     ),
     design("threadbear.inbox", "Swept the den", "Empty your inbox"),
+    // The second quilt.
+    design(
+        "threadbear.council",
+        "Ask the owls",
+        "Put a question to the council",
+    ),
+    design(
+        "threadbear.schedules-100",
+        "Like clockwork",
+        "Your schedules run 100 times",
+    ),
+    design(
+        "threadbear.two-computers",
+        "Two dens",
+        "Work on two computers in a day",
+    ),
+    design(
+        "threadbear.moved",
+        "Moving day",
+        "Move a thread to another computer",
+    ),
+    design("threadbear.shared", "Show and tell", "Share a live page"),
+    design(
+        "threadbear.tasks-100",
+        "Put by for winter",
+        "Finish 100 tasks",
+    ),
+    design(
+        "threadbear.long-turn",
+        "The long haul",
+        "One turn runs for three hours",
+    ),
+    design(
+        "threadbear.at-once-10",
+        "Ducks in a row",
+        "Ten threads running at once",
+    ),
+    design(
+        "threadbear.messages-100",
+        "The long scarf",
+        "Send 100 messages in one thread",
+    ),
+    design(
+        "threadbear.merged",
+        "Launch day",
+        "Merge a pull request from a thread",
+    ),
+    design("threadbear.dawn", "Early bird", "Start a thread at 5 am"),
+    design("threadbear.day-off", "Gone fishing", "Take a whole day off"),
+    design(
+        "threadbear.revived",
+        "Second wind",
+        "Bring a thread back from the archive",
+    ),
+    design("threadbear.year", "Another candle", "A year of Threadbear"),
+    design(
+        "threadbear.lab-review",
+        "A matching pair",
+        "Another lab reviews the work",
+    ),
+    design("threadbear.threads-25000", "Off the map", "25,000 threads"),
 ];
 
-/// The thread counts with a square, and where each is on the quilt.
-const COUNTS: [(u64, usize); 4] = [(100, 0), (1000, 1), (5000, 2), (10_000, 3)];
+/// The thread counts with a square, and which each is.
+const COUNTS: [(u64, usize); 5] = [(100, 0), (1000, 1), (5000, 2), (10_000, 3), (25_000, 31)];
 
 /// Whether a square is a thread count, whose stitches are gold.
 pub fn is_count(square: usize) -> bool {
-    square < COUNTS.len()
+    count_of(square).is_some()
 }
 
 /// The count a thread-count square stands for.
@@ -114,6 +198,16 @@ pub fn has_square_for(tier: usize) -> bool {
 pub struct Progress {
     pub have: u64,
     pub of: u64,
+}
+
+impl Progress {
+    /// How far along it is, 0 to 1.
+    pub fn part(&self) -> f32 {
+        if self.of == 0 {
+            return 0.;
+        }
+        (self.have as f32 / self.of as f32).clamp(0., 1.)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,9 +230,15 @@ pub struct Stats {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Quilt {
-    pub squares: [Square; SQUARES],
+    pub squares: [Square; ALL],
     pub stats: Stats,
+    /// The runner has a second one too.
+    pub has_second: bool,
 }
+
+/// Squares whose party's been played while the quilt's open, whatever the
+/// runner's last answer says of them.
+pub type Played = [bool; ALL];
 
 /// What's owed for a square nobody's been shown yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +265,7 @@ impl Quilt {
                 continue;
             };
             let number = |v: &Value| v.as_u64();
+            quilt.has_second |= quilt_of(i) > 0;
             quilt.squares[i] = Square {
                 earned_at: sent["at"].as_str().map(str::to_owned),
                 shown: sent["shownAt"].is_string(),
@@ -181,17 +282,61 @@ impl Quilt {
         self.squares[square].earned_at.is_some()
     }
 
-    pub fn earned(&self) -> [bool; SQUARES] {
-        std::array::from_fn(|i| self.is_earned(i))
+    /// How many of one quilt's squares are earned.
+    pub fn earned_on(&self, quilt: usize) -> usize {
+        squares_of(quilt).filter(|i| self.is_earned(*i)).count()
     }
 
-    pub fn earned_count(&self) -> usize {
-        self.earned().into_iter().filter(|e| *e).count()
+    pub fn quilts(&self) -> usize {
+        if self.has_second {
+            QUILTS
+        } else {
+            1
+        }
+    }
+
+    /// The one to open on: the first until it's nearly done, then the second.
+    pub fn working_on(&self) -> usize {
+        const NEARLY: usize = 12;
+        (0..self.quilts())
+            .find(|q| self.earned_on(*q) < NEARLY)
+            .unwrap_or(self.quilts() - 1)
+    }
+
+    /// Which places of a quilt have their square sewn on: earned, and not
+    /// waiting for its party.
+    pub fn sewn_on(&self, quilt: usize, played: &Played) -> [bool; SQUARES] {
+        std::array::from_fn(|place| {
+            let i = quilt * SQUARES + place;
+            self.is_earned(i) && (self.squares[i].seen || played[i])
+        })
+    }
+
+    /// The square to talk about first on a quilt: the one furthest along, else
+    /// the first still to earn, else the last that was.
+    pub fn closest_to_done(&self, quilt: usize) -> usize {
+        let part = |i: usize| self.squares[i].progress.map_or(0., |p| p.part());
+        let left = squares_of(quilt).filter(|i| !self.is_earned(*i));
+        left.reduce(|best, i| if part(i) > part(best) { i } else { best })
+            .or_else(|| {
+                let mut earned = self.in_order().into_iter().rev();
+                earned.find(|i| quilt_of(*i) == quilt)
+            })
+            .unwrap_or(quilt * SQUARES)
+    }
+
+    /// The squares whose party is still to come, in the order they go on: a
+    /// quilt at a time, oldest first.
+    pub fn waiting(&self, played: &Played) -> Vec<usize> {
+        let mut waiting = self.unseen();
+        waiting.retain(|i| !played[*i]);
+        waiting.sort_by_key(|i| quilt_of(*i));
+        waiting
     }
 
     /// The earned squares, oldest first.
     pub fn in_order(&self) -> Vec<usize> {
-        let mut all: Vec<usize> = (0..SQUARES).filter(|i| self.is_earned(*i)).collect();
+        let mut all: Vec<usize> = (0..ALL).filter(|i| self.is_earned(*i)).collect();
         // Ones earned at once (the first look back) go along the quilt.
         all.sort_by(|a, b| {
             self.squares[*a]
@@ -467,6 +612,7 @@ impl Needle {
 /// How a square is drawn just now, in quilt units (the quilt is 4 across).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Patch {
+    /// Its place on the quilt being drawn.
     pub square: usize,
     /// Its middle.
     pub at: Spot,
@@ -521,18 +667,24 @@ fn squares_apart(a: usize, b: usize) -> f32 {
     (ax - bx).hypot(ay - by)
 }
 
-/// The quilt as it hangs, with `lifted` (0 to 1 each) for the one pointed at.
+/// How far off the quilt the square with the tag on is.
+pub const LIFT: f32 = 0.18;
+
+/// The quilt as it hangs, with `lifted` (0 to 1 each) for the one with the
+/// tag on.
 pub fn hanging(earned: &[bool; SQUARES], lifted: &[f32; SQUARES]) -> Vec<Patch> {
     let mut all: Vec<Patch> = (0..SQUARES)
         .map(|i| {
             let up = lifted[i];
-            if earned[i] {
-                Patch {
-                    height: up * 0.18,
-                    ..Patch::sewn_on(i, 1. + up * 0.09)
-                }
+            let scale = 1. + up * 0.09;
+            let patch = if earned[i] {
+                Patch::sewn_on(i, scale)
             } else {
-                Patch::missing(i, 1. + up * 0.05)
+                Patch::missing(i, scale)
+            };
+            Patch {
+                height: up * LIFT,
+                ..patch
             }
         })
         .collect();
@@ -556,6 +708,42 @@ pub mod beat {
     pub const TIGHT: f32 = 3.75;
     /// Everything has stopped moving, confetti aside.
     pub const END: f32 = 5.6;
+    /// When the next square waiting drops in, and when with no motion.
+    pub const NEXT: f32 = TIGHT + 1.6;
+    pub const NEXT_STILL: f32 = 3.;
+    /// Where the next one starts from: the quilt's already up.
+    pub const OPEN: f32 = 0.42;
+}
+
+/// Whether a square's tag hangs to the left of the quilt: the nearer side.
+pub fn tag_on_left(place: usize) -> bool {
+    place % SIDE < SIDE / 2
+}
+
+/// How far the tag's thread hangs down in the middle, in squares, `t` seconds
+/// after it went on this square: it swings a little and settles.
+pub fn thread_sag(t: f32) -> f32 {
+    0.09 + ring(t, 0.13, 15., 5.)
+}
+/// When the thread has stopped swinging.
+pub const TAG_STILL: f32 = 1.2;
+
+/// A new tag coming in: how far, 0 to 1.
+pub fn tag_in(t: f32) -> f32 {
+    settle(along(t, 0.05, 0.35))
+}
+
+/// The quilt gliding to the middle of the page after a party, 0 to 1.
+pub fn glide(t: f32) -> f32 {
+    smooth(along(t, 0., 0.5))
+}
+
+/// Turning to the other quilt: how far in it is, 0 to 1, and how far off to
+/// the side, in points of the mockup's window.
+pub fn turning(t: f32) -> (f32, f32) {
+    const TAKES: f32 = 0.45;
+    let on = settle(along(t, 0., TAKES));
+    (on, (1. - on) * 70.)
 }
 
 /// Where the view is: drawn at `scale`, with this spot of the quilt (from its
@@ -840,13 +1028,15 @@ pub struct Share {
     pub done: f32,
     pub length: f32,
     pub threads: u64,
+    /// Which quilt it's of.
+    pub quilt: usize,
 }
 
 pub const SHARE_SIZE: (u32, u32) = (1200, 675);
 
 impl Share {
-    /// `order` is the earned squares in the order to sew them, the one to
-    /// finish on last.
+    /// `order` is one quilt's earned squares in the order to sew them, the one
+    /// to finish on last.
     pub fn new(order: &[usize], threads: u64) -> Self {
         let mut sewing = [None; SQUARES];
         let mut t = 0.7;
@@ -861,7 +1051,7 @@ impl Share {
                 t += 0.25;
             }
             let takes = if is_last { 1.25 } else { mix(0.62, 0.4, q) };
-            sewing[*square] = Some((t, takes));
+            sewing[on_quilt(*square)] = Some((t, takes));
             if is_last {
                 climb.push((t, (final_count - 1.).max(0.)));
             } else if let Some(count) = count_of(*square) {
@@ -879,18 +1069,20 @@ impl Share {
         }
         Share {
             sewing,
-            last: order.last().copied(),
+            last: order.last().map(|i| on_quilt(*i)),
             climb,
             done: t,
             length: t + 3.1,
             threads,
+            quilt: order.first().map_or(0, |i| quilt_of(*i)),
         }
     }
 
     /// The order for sharing: as earned, with `last` (the one being
     /// celebrated) moved to the end.
-    pub fn order(quilt: &Quilt, last: Option<usize>) -> Vec<usize> {
+    pub fn order(quilt: &Quilt, which: usize, last: Option<usize>) -> Vec<usize> {
         let mut order = quilt.in_order();
+        order.retain(|i| quilt_of(*i) == which);
         if let Some(last) = last.filter(|l| order.contains(l)) {
             order.retain(|i| *i != last);
             order.push(last);
@@ -1051,7 +1243,8 @@ mod tests {
     #[test]
     fn it_reads_what_the_runner_sends_and_skips_what_it_doesnt_know() {
         let quilt = mikes();
-        assert_eq!(quilt.earned_count(), 4);
+        assert_eq!(quilt.earned_on(0), 4);
+        assert_eq!((quilt.quilts(), quilt.working_on()), (1, 0));
         assert_eq!(quilt.in_order(), vec![0, 8, 1, 2]);
         assert_eq!(quilt.unseen(), vec![2]);
         assert_eq!(
@@ -1086,6 +1279,88 @@ mod tests {
     }
 
     #[test]
+    fn a_new_square_waits_grey_for_its_party_and_the_dot_with_it() {
+        let mut quilt = mikes();
+        let mut played = [false; ALL];
+        assert_eq!(quilt.waiting(&played), vec![2]);
+        assert!(!quilt.sewn_on(0, &played)[2] && quilt.sewn_on(0, &played)[1]);
+        played[2] = true;
+        assert!(quilt.waiting(&played).is_empty());
+        assert!(quilt.sewn_on(0, &played)[2]);
+        // An answer from before the runner heard doesn't play it again.
+        assert_eq!(quilt.unseen(), vec![2]);
+        // The rest of a quilt's go on before the other's, oldest first.
+        let earn = |quilt: &mut Quilt, i: usize, day: u8| {
+            quilt.squares[i].earned_at = Some(format!("2026-12-{day}T00:00:00Z"));
+        };
+        earn(&mut quilt, 20, 23);
+        earn(&mut quilt, 9, 25);
+        earn(&mut quilt, 17, 24);
+        assert_eq!(quilt.waiting(&played), vec![9, 20, 17]);
+        assert_eq!(quilt.sewn_on(1, &played), [false; SQUARES]);
+        played[20] = true;
+        assert!(quilt.sewn_on(1, &played)[4]);
+        assert_eq!(quilt.earned_on(1), 2);
+    }
+
+    #[test]
+    fn the_second_quilt_opens_once_the_first_is_nearly_done() {
+        let mut quilt = mikes();
+        for i in 0..12 {
+            quilt.squares[i].earned_at = Some("2026-12-01".into());
+        }
+        assert_eq!(quilt.working_on(), 0, "a runner with only one");
+        quilt.has_second = true;
+        assert_eq!((quilt.quilts(), quilt.working_on()), (2, 1));
+        quilt.squares[11].earned_at = None;
+        assert_eq!(quilt.working_on(), 0);
+        let sent = json!({ "on": true, "squares": [{ "id": "threadbear.council" }] });
+        assert!(Quilt::decode(&sent).unwrap().has_second);
+        assert_eq!(count_of(31), Some(25_000));
+        assert!(is_count(31) && !is_count(16));
+    }
+
+    #[test]
+    fn the_tag_starts_on_the_square_furthest_along() {
+        let mut quilt = mikes();
+        assert_eq!(quilt.closest_to_done(0), 3);
+        quilt.squares[5].progress = Some(Progress { have: 60, of: 100 });
+        assert_eq!(quilt.closest_to_done(0), 5);
+        // Nothing counted: the first to earn. All earned: the last that was.
+        assert_eq!(quilt.closest_to_done(1), 16);
+        for i in squares_of(0).filter(|i| *i != 6) {
+            quilt.squares[i].earned_at = Some("2026-12-01T00:00:00Z".into());
+        }
+        quilt.squares[6].earned_at = Some("2026-12-23T00:00:00Z".into());
+        assert_eq!(quilt.closest_to_done(0), 6);
+        assert_eq!(Progress { have: 3, of: 0 }.part(), 0.);
+        assert_eq!(Progress { have: 3, of: 2 }.part(), 1.);
+    }
+
+    #[test]
+    fn the_square_with_the_tag_on_comes_up_over_the_rest_grey_or_not() {
+        let mut earned = [false; SQUARES];
+        earned[1] = true;
+        for up in [0, 1] {
+            let mut lifted = [0.; SQUARES];
+            lifted[up] = 1.;
+            let top = *hanging(&earned, &lifted).last().unwrap();
+            assert_eq!((top.square, top.height), (up, LIFT));
+            assert_eq!(top.grey, up == 0);
+        }
+        assert!(tag_on_left(5) && !tag_on_left(6));
+        assert!((thread_sag(TAG_STILL) - thread_sag(9.)).abs() < 0.002);
+        assert_eq!((glide(0.), glide(0.5)), (0., 1.));
+    }
+
+    #[test]
+    fn turning_to_the_other_quilt_slides_and_stops() {
+        assert_eq!(turning(0.), (0., 70.));
+        assert_eq!(turning(0.45), (1., 0.));
+        assert!(turning(0.1).0 > 0.4);
+    }
+
+    #[test]
     fn numbers_and_lines_read_right() {
         assert_eq!(with_commas(100), "100");
         assert_eq!(with_commas(5000), "5,000");
@@ -1096,8 +1371,9 @@ mod tests {
 
     #[test]
     fn the_celebration_ends_as_the_quilt_hangs() {
-        let mut earned = mikes().earned();
-        earned[2] = true;
+        let mut played = [false; ALL];
+        played[2] = true;
+        let earned = mikes().sewn_on(0, &played);
         let still = hanging(&earned, &[0.; SQUARES]);
         let end = celebration(beat::END, 2, &earned);
         assert_eq!(end.len(), still.len());
@@ -1190,9 +1466,9 @@ mod tests {
     #[test]
     fn sharing_starts_grey_and_counts_up_to_the_number() {
         let quilt = mikes();
-        let order = Share::order(&quilt, Some(1));
+        let order = Share::order(&quilt, 0, Some(1));
         assert_eq!(order, vec![0, 8, 2, 1]);
-        let share = Share::new(&Share::order(&quilt, Some(2)), 5000);
+        let share = Share::new(&Share::order(&quilt, 0, Some(2)), 5000);
         assert!(share.patches(0.).iter().all(|p| p.grey));
         assert_eq!(share.count(0.), 0);
         assert_eq!(share.count(share.done), 5000);
@@ -1208,6 +1484,23 @@ mod tests {
         assert_eq!(end.len(), SQUARES);
         assert!(!share.paper(share.still_at()).is_empty());
         assert!(share.paper(share.length).is_empty());
+    }
+
+    #[test]
+    fn sharing_the_second_quilt_is_only_its_squares() {
+        let mut quilt = mikes();
+        quilt.squares[21].earned_at = Some("2026-12-24T00:00:00Z".into());
+        let order = Share::order(&quilt, 1, None);
+        assert_eq!(order, vec![21]);
+        let share = Share::new(&order, 5126);
+        assert_eq!(share.quilt, 1);
+        let sewn: Vec<usize> = share
+            .patches(share.length)
+            .iter()
+            .filter(|p| !p.grey)
+            .map(|p| p.square)
+            .collect();
+        assert_eq!(sewn, vec![5]);
     }
 
     #[test]

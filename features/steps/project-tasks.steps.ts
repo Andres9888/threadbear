@@ -94,6 +94,10 @@ When('I tick the task {string}', async function (this: ThreadbearWorld, title: s
       return;
     }
     if (Date.now() > deadline) throw new Error(`Never saw the circle of the task "${title}"`);
+    // At the fold the title can be drawn before the circle beside it.
+    const height = Number(String(await this.app.do({ cmd: 'window' })).split('x').at(-1));
+    const row = labels.find((l) => l.label === title);
+    if (row && row.y > height - 40) await this.app.do({ cmd: 'project', scrollBy: 100 });
     await new Promise((resolve) => setTimeout(resolve, 120));
   }
 });

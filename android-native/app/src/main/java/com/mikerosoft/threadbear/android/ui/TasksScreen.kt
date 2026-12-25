@@ -83,7 +83,7 @@ import com.mikerosoft.threadbear.kit.ProjectName
 import com.mikerosoft.threadbear.kit.TaskFilter
 import com.mikerosoft.threadbear.kit.TaskGroup
 import com.mikerosoft.threadbear.kit.TaskSort
-import com.mikerosoft.threadbear.kit.TaskThreadLive
+import com.mikerosoft.threadbear.kit.taskLive
 import com.mikerosoft.threadbear.kit.TasksInput
 import com.mikerosoft.threadbear.kit.TasksLayout
 import com.mikerosoft.threadbear.kit.TasksState
@@ -209,9 +209,9 @@ fun TasksScreen(back: () -> Unit, newTask: (runnerId: String) -> Unit) {
     dueId?.let { id -> state.tasks[id]?.let { DueSheet(it.task, state.today, store) { dueId = null } } }
 }
 
-/** What the page needs from the rest of the app. */
+/** What the page, or the Inbox (its threads in `inboxThreads`), needs from the rest of the app. */
 @Composable
-private fun tasksInput(runner: PhoneRunner?): TasksInput {
+fun tasksInput(runner: PhoneRunner?, inboxThreads: Set<String>? = null): TasksInput {
     val model = LocalModel.current
     val api by model.apiVersions.collectAsStateWithLifecycle()
     val views by model.taskViews.collectAsStateWithLifecycle()
@@ -221,14 +221,12 @@ private fun tasksInput(runner: PhoneRunner?): TasksInput {
     val asleep by model.putAway(PhoneSection.HIBERNATING).collectAsStateWithLifecycle()
     val archived by model.putAway(PhoneSection.ARCHIVED).collectAsStateWithLifecycle()
     val live = remember(inbox, asleep, archived) {
-        listOfNotNull(archived, asleep, inbox).flatten().mapNotNull { t ->
-            if (t.needsYou) t.threadId to TaskThreadLive.NEEDS_YOU else if (t.isBusy) t.threadId to TaskThreadLive.RUNNING else null
-        }.toMap()
+        listOfNotNull(archived, asleep, inbox).flatten().mapNotNull { t -> t.taskLive?.let { t.threadId to it } }.toMap()
     }
     val names = remember(projects, runner?.runnerId) { taskProjects(projects, runner?.runnerId) }
     return TasksInput(
         views, names, live, canEdit = api >= BackendApi.TASK_EDIT, canSettle = api >= BackendApi.AGENT_FINISHED,
-        agentFinished = runner?.agentFinished.orEmpty().associate { it.taskId to it.threadId },
+        agentFinished = runner?.agentFinished.orEmpty().associate { it.taskId to it.threadId }, inboxThreads = inboxThreads,
     )
 }
 

@@ -15,7 +15,8 @@
 use crate::project_tasks::{Owner, ProjectTask, Standing, Status, StatusGroup};
 use crate::task_badge::{due_day, Rule, Rules};
 use crate::task_calendar::TaskLayout;
-use crate::task_view::{added_ms, changed_ms, Show, TaskGroup, TaskSort};
+use crate::task_table::TaskSort;
+use crate::task_view::{added_ms, changed_ms, Show, TaskGroup};
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::SerializeMap as _;
@@ -86,6 +87,7 @@ pub struct TaskView {
     pub builtin: Option<String>,
     #[serde(default)]
     pub filter: ViewFilter,
+    /// The nearest sort every app knows: `sorted_by` is the one in use.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -98,8 +100,8 @@ pub struct TaskView {
         deserialize_with = "lenient"
     )]
     pub group: Option<TaskGroup>,
-    /// Fields a newer version wrote, kept as they are. `layout` and `badge`
-    /// live here too, so a value this version doesn't know survives a save.
+    /// Fields a newer version wrote, kept as they are. `layout`, `order`, `badge`
+    /// and `inbox` live here too, so a value this version doesn't know survives a save.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -1621,6 +1623,38 @@ impl TaskView {
         }
     }
 
+    /// Whether its open tasks show in the Inbox (inbox_tasks.rs).
+    pub fn in_inbox(&self) -> bool {
+        self.extra.get("inbox") == Some(&Value::Bool(true))
+    }
+
+    pub fn set_in_inbox(&mut self, on: bool) {
+        if on {
+            self.extra.insert("inbox".to_owned(), Value::Bool(true));
+        } else {
+            self.extra.remove("inbox");
+        }
+    }
+
+    /// The icon picked for it by hand (Change icon), as a Lucide name; None
+    /// takes the automatic one (`symbol`). It stays in `extra` as written,
+    /// so one this version has no drawing of is kept on save.
+    pub fn icon(&self) -> Option<&str> {
+        self.extra.get("icon").and_then(Value::as_str)
+    }
+
+    pub fn set_icon(&mut self, icon: Option<&str>) {
+        match icon {
+            Some(name) => {
+                self.extra
+                    .insert("icon".to_owned(), Value::String(name.to_owned()));
+            }
+            None => {
+                self.extra.remove("icon");
+            }
+        }
+    }
+
     /// Done and dropped tasks show in a view that asks for them by status,
     /// in a group too.
     pub fn shows_closed(&self) -> bool {
@@ -1659,6 +1693,28 @@ impl TaskView {
     pub fn set_layout(&mut self, layout: TaskLayout) {
         if let Ok(value) = serde_json::to_value(layout) {
             self.extra.insert("layout".to_owned(), value);
+        }
+    }
+
+    /// The order it's in. One the Sort menu doesn't offer is kept in `order`,
+    /// which apps from before the table keep as it is when they save, with
+    /// the nearest one they know in `sort`. An `order` that isn't `sort`'s
+    /// was left behind by one of them picking another sort, so `sort` holds.
+    pub fn sorted_by(&self) -> Option<TaskSort> {
+        self.extra
+            .get("order")
+            .and_then(|v| serde_json::from_value::<TaskSort>(v.clone()).ok())
+            .filter(|order| Some(order.menu()) == self.sort)
+            .or(self.sort)
+    }
+
+    pub fn set_sort(&mut self, sort: TaskSort) {
+        self.sort = Some(sort.menu());
+        self.extra.remove("order");
+        if sort != sort.menu() {
+            if let Ok(value) = serde_json::to_value(sort) {
+                self.extra.insert("order".to_owned(), value);
+            }
         }
     }
 
@@ -1754,15 +1810,19 @@ impl TaskView {
         filter.tidy();
         self.filter = filter;
         self.builtin = None;
-        self.sort = read.sort.or(self.sort);
+        // It's given `sort` and gives it back when nobody asked for another.
+        if let Some(sort) = read.sort.filter(|s| Some(*s) != self.sort) {
+            self.set_sort(sort);
+        }
         self.group = read.group.or(self.group);
         if let Some(name) = tidy_name(&read.name) {
             self.name = name;
         }
     }
 
-    /// Its icon in the left bar: the starters keep the ones they had as
-    /// fixed filters, the rest take their first clause's field's.
+    /// Its automatic icon in the left bar, for a view with none picked
+    /// (`icon`): the starters keep the ones they had as fixed filters, the
+    /// rest take their first clause's field's.
     pub fn symbol(&self) -> &'static str {
         if self.is_old_pressing() {
             return "flame";
@@ -2312,6 +2372,47 @@ mod tests {
 
     fn one(field: &str, op: &str, values: &[&str]) -> Value {
         json!([{ "field": field, "op": op, "values": values }])
+    }
+
+    #[test]
+    fn an_order_older_apps_dont_know_is_kept_beside_the_nearest_sort_they_do() {
+        let mut v: TaskView =
+            serde_json::from_value(json!({ "id": "v_test01", "name": "A" })).expect("a view");
+        assert_eq!(v.sorted_by(), None);
+        let saved = |v: &TaskView| {
+            let v = serde_json::to_value(v).unwrap();
+            (v["sort"].clone(), v["order"].clone())
+        };
+        for (sort, menu) in [
+            (TaskSort::DueReversed, "due"),
+            (TaskSort::Status, "added"),
+            (TaskSort::TitleReversed, "added"),
+        ] {
+            v.set_sort(sort);
+            assert_eq!(v.sorted_by(), Some(sort));
+            assert_eq!(
+                saved(&v),
+                (json!(menu), serde_json::to_value(sort).unwrap())
+            );
+        }
+        // An older app picks another sort and knows nothing of `order`.
+        v.sort = Some(TaskSort::Priority);
+        assert_eq!(v.sorted_by(), Some(TaskSort::Priority));
+        // One the menu offers needs no `order`.
+        v.set_sort(TaskSort::Oldest);
+        assert_eq!(saved(&v), (json!("oldest"), json!(null)));
+        // Words that leave the sort alone leave the order alone.
+        v.set_sort(TaskSort::Tags);
+        v.take_change(ParsedDraft {
+            sort: v.sort,
+            ..ParsedDraft::default()
+        });
+        assert_eq!(v.sorted_by(), Some(TaskSort::Tags));
+        v.take_change(ParsedDraft {
+            sort: Some(TaskSort::Due),
+            ..ParsedDraft::default()
+        });
+        assert_eq!(v.sorted_by(), Some(TaskSort::Due));
     }
 
     #[test]
@@ -3344,6 +3445,29 @@ mod tests {
         let mut renamed = views[3].clone();
         renamed.name = "Later".into();
         assert_eq!(renamed.symbol(), "tray");
+    }
+
+    #[test]
+    fn a_picked_icon_is_kept_beside_the_automatic_one() {
+        let mut view = view(one("tag", "is", &["weekend"]));
+        assert_eq!(view.icon(), None);
+        view.set_icon(Some("coffee"));
+        let saved = serde_json::to_value(&view).unwrap();
+        assert_eq!(saved["icon"], "coffee");
+        let mut read: TaskView = serde_json::from_value(saved).unwrap();
+        assert_eq!(read.icon(), Some("coffee"));
+        // Changing what it shows leaves it, and so does a copy.
+        read.filter = ViewFilter::default();
+        assert_eq!(read.clone().icon(), Some("coffee"));
+        read.set_icon(None);
+        assert!(!serde_json::to_value(&read)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("icon"));
+        // Something that isn't a name is kept, and reads as none.
+        read.extra.insert("icon".into(), json!({ "emoji": "x" }));
+        assert_eq!(read.icon(), None);
     }
 
     #[test]

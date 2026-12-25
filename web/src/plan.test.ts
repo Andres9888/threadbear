@@ -1,7 +1,7 @@
 // A Plan first plan's card on the website, read as the iPhone's PlanCard reads it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBody, planDecisionLabel, planTitle } from './plan.ts';
+import { planBody, planStatus, planTitle } from './plan.ts';
 
 const plan = '# Bots and webhook triggers\n\n1. Add a bots table\n2. Call the webhook on each new message';
 
@@ -28,8 +28,15 @@ test('a long title is kept whole, as nothing else on the website shows it', () =
   assert.equal(planTitle(`# ${long}`), long);
 });
 
-test('a decided plan says so, as the Mac card does', () => {
-  assert.equal(planDecisionLabel('go'), 'Approved');
-  assert.equal(planDecisionLabel('revise'), 'Sent back');
-  assert.equal(planDecisionLabel(undefined), undefined);
+// The card says where its plan is, as the Mac's does (parity run, 24 Dec: a waiting one said nothing).
+test('a plan says it waits, or what became of it', () => {
+  const a = { seq: 3, plan: true };
+  const b = { seq: 9, plan: true };
+  const said = { seq: 12 };
+  assert.equal(planStatus(a, [a, said]), 'waiting', 'a message after it decides nothing');
+  assert.equal(planStatus(a, [a, b]), 'Sent back', 'a newer plan sends it back');
+  assert.equal(planStatus(b, [a, b]), 'waiting');
+  assert.equal(planStatus({ ...a, planDecision: 'go' }, [a, b]), 'Approved');
+  assert.equal(planStatus({ ...a, planDecision: 'revise' }, [a]), 'Sent back');
+  assert.equal(planStatus({ ...a, planDecision: 'later' }, [a]), undefined, "a decision this page doesn't know");
 });

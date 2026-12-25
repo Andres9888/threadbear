@@ -61,6 +61,11 @@ export class FakeBackend {
   sizes: (number | undefined)[] = [];
   private n = 0;
   rev = 0;
+  // Text of its that could be found, taken out to be sent again (178): each is counted, and what counts it may say so elsewhere.
+  taken = 0;
+  noted: (threadId: string) => number | Promise<number> = () => ++this.taken;
+  // One made private (archiveFiles.ts neverName): its number, a new one each time.
+  neverName: (threadId: string) => number | Promise<number> = () => ++this.taken;
   async uploadUrl(resend?: { threadId: string; toSeq: number }, bytes?: number): Promise<string> {
     this.calls.push(resend ? 'uploadUrl resend' : 'uploadUrl');
     this.sizes.push(bytes);
@@ -95,6 +100,11 @@ export class FakeBackend {
     const overlaps = this.rows.some((r) => r.threadId === a.threadId && r.toSeq >= a.fromSeq);
     if ((m && a.fromSeq < expected) || (a.fromSeq > expected && !a.gap) || overlaps) return (discard(), { stale: true, throughSeq: m?.throughSeq ?? -1, ...(m ? { rev: m.rev ?? 0, holes: m.holes ?? [] } : {}) });
     if (this.full && a.files.length && !(this.v152 && isResend(m, a.toSeq))) return (discard(), { over: true });
+    // Each file's own seqs (178) are those of its first and last block.
+    for (const f of a.files) {
+      const seqs = blocksOf([this.files.get(f.storageId)!]).map((b) => b.seq);
+      assert.deepEqual([f.first, f.last], [seqs[0], seqs.at(-1)]);
+    }
     for (const [part, f] of a.files.entries()) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, storageId: f.storageId, sha256: f.sha256 });
     const holes = a.fromSeq > expected ? [...(m?.holes ?? []), { from: expected, to: a.fromSeq - 1 }] : m?.holes;
     if (this.grow) this.total += a.files.reduce((n, f) => n + (this.files.get(f.storageId)?.length ?? 0), 0);
@@ -103,7 +113,7 @@ export class FakeBackend {
     // The deployment's revision, one more a stretch (stage 3).
     const rev = ++this.rev;
     this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, rev, ...(holes ? { holes } : {}), ...h });
-    return { ok: true, throughSeq: a.toSeq, rev, holes: holes ?? [], ...h, usage: this.usage() };
+    return { ok: true, throughSeq: a.toSeq, rev, holes: holes ?? [], ...h, usage: { ...this.usage(), taken: this.taken } };
   }
   usage() {
     return { bytes: 0, files: this.rows.length, total: this.total + this.index, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
@@ -130,29 +140,32 @@ export class FakeBackend {
       last = r.fromSeq;
     }
     this.rows = this.rows.filter((r) => !gone.has(r));
+    const quiet = keep ? undefined : { taken: await this.neverName(threadId) };
     const m = this.stored.get(threadId);
-    if (!m) return { throughSeq: -1, more };
-    const through = Math.max(-1, Math.min(m.throughSeq, low - 1, more ? Infinity : fromSeq - 1));
+    if (!m) return { throughSeq: -1, more, ...quiet };
+    // Down to where the drop starts from its first page (178).
+    const through = Math.max(-1, Math.min(m.throughSeq, low - 1, fromSeq - 1));
     const top2 = Math.max(m.high ?? -1, top);
+    const taken = keep && through < m.throughSeq ? { taken: (this.taken = await this.noted(threadId)) } : quiet;
     if (through < 0 && !(keep && this.v152 && top2 >= 0)) {
       this.stored.delete(threadId);
-      return { throughSeq: -1, more };
+      return { throughSeq: -1, more, ...taken };
     }
     const high = this.v152 && top2 >= 0 ? { high: top2 } : {};
     this.stored.set(threadId, { ...m, throughSeq: through, ...high });
     // The mark's own, as markOut gives them (stage 3).
-    return { throughSeq: through, more, ...high, ...(m.rev !== undefined ? { rev: m.rev, holes: m.holes ?? [] } : {}) };
+    return { throughSeq: through, more, ...taken, ...high, ...(m.rev !== undefined ? { rev: m.rev, holes: m.holes ?? [] } : {}) };
   }
   // Threads dropped with `keep`.
   kept: string[] = [];
   marksCalls = 0;
-  async marksPage(): Promise<{ marks: TextMark[]; usage: { bytes: number; files: number; cap: number; allowance: number } }> {
+  async marksPage(): Promise<{ marks: TextMark[]; taken: number; usage: { bytes: number; files: number; cap: number; allowance: number } }> {
     this.marksCalls++;
-    return { marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), ...(this.v152 && m.high !== undefined ? { high: m.high } : {}), ...(m.rev !== undefined ? { rev: m.rev } : {}) })), usage: this.usageAlone() };
+    return { taken: this.taken, marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), ...(this.v152 && m.high !== undefined ? { high: m.high } : {}), ...(m.rev !== undefined ? { rev: m.rev } : {}) })), usage: this.usageAlone() };
   }
   usageCalls = 0;
   usageAlone() {
-    return { ...this.usage(), files: 0, allowance: this.allowed ? this.limit : 0 };
+    return { ...this.usage(), files: 0, allowance: this.allowed ? this.limit : 0, taken: this.taken };
   }
   // Every thread closed (being cleared): asked about, and never uploaded.
   closedAll = false;

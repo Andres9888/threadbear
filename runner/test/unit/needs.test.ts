@@ -46,23 +46,19 @@ test('end_turn input: next steps go with needs nothing only', () => {
   // A row is the whole message ticking it sends, so real ones (up to 310 characters
   // in Dec 2026) are never cut; only a runaway one is.
   const whole = `Change Threadbear so that ${'an email wakes the thread and '.repeat(20)}ask another lab to check it.`;
-  assert.deepEqual(needsFromTool({ needs: 'nothing', next: [{ text: whole, why: whole.slice(0, 300) + 'x' }] }), { needs: 'nothing', next: [whole], nextNotes: [whole.slice(0, 300) + 'x'] });
+  assert.deepEqual(needsFromTool({ needs: 'nothing', next: [whole] }), { needs: 'nothing', next: [whole] });
   assert.equal(needsFromTool({ needs: 'nothing', next: ['x'.repeat(3000)] })!.next![0].length, 1000);
   assert.deepEqual(needsFromTool({ needs: 'nothing', next: 'not a list' }), { needs: 'nothing' });
   // A card of asks has its own buttons.
   assert.deepEqual(needsFromTool({ needs: 'you', asks: [{ action: 'Pick one' }], next: ['Later'], nextPick: 'one', nextSuggested: 0 }), { needs: 'you', asks: [{ action: 'Pick one' }] });
-  // Rows as { text, why }: the why rides beside next as nextNotes, "" for a
-  // bare string row from a session on the older schema; none when no row has one.
-  assert.deepEqual(needsFromTool({ needs: 'nothing', next: [{ text: 'Ship it to the phone', why: 'Only the Mac has the fix' }, 'Look at the website'] }), {
+  // A session that loaded end_turn between 21 and 23 Dec 2026 sends rows as
+  // { text, why }: its rows are its texts, and nothing keeps the why.
+  assert.deepEqual(needsFromTool({ needs: 'nothing', next: [{ text: 'Ship it to the phone', why: 'Only the Mac has the fix' }, 'Look at the website', { text: 'Tidy up' }] }), {
     needs: 'nothing',
-    next: ['Ship it to the phone', 'Look at the website'],
-    nextNotes: ['Only the Mac has the fix', ''],
+    next: ['Ship it to the phone', 'Look at the website', 'Tidy up'],
   });
-  assert.deepEqual(needsFromTool({ needs: 'nothing', next: [{ text: 'A', why: '  ' }, { text: 'B' }] }), { needs: 'nothing', next: ['A', 'B'] });
+  assert.deepEqual(needsFromTool({ needs: 'nothing', next: ['A', { text: 'A', why: 'Late why' }] }), { needs: 'nothing', next: ['A'] });
   assert.deepEqual(needsFromTool({ needs: 'nothing', next: [{ why: 'no text' }, { text: '' , why: 'x' }] }), { needs: 'nothing' });
-  // A duplicate row lends its why to the kept one if that had none; the why is clipped.
-  assert.deepEqual(needsFromTool({ needs: 'nothing', next: ['A', { text: 'A', why: 'Late why' }] }), { needs: 'nothing', next: ['A'], nextNotes: ['Late why'] });
-  assert.ok(needsFromTool({ needs: 'nothing', next: [{ text: 'A', why: 'word '.repeat(200) }] })!.nextNotes![0].length <= 500);
   // A card of asks drops them with next.
   assert.deepEqual(needsFromTool({ needs: 'you', asks: [{ action: 'Pick one' }], next: [{ text: 'Later', why: 'x' }] }), { needs: 'you', asks: [{ action: 'Pick one' }] });
   // Pick-one mode and recommendation: only with 2+ items, remapped through dedup.
@@ -595,10 +591,8 @@ test('every form of end_turn says how to write a follow-up row', () => {
       const d = endTurnDescription(provider, bullets, oneReply);
       assert.match(d, /with this thread forgotten/);
       assert.match(d, /No names from the code or your working/);
-      // The reason went from the row to its own why (21 Dec 2026).
-      assert.match(d, /Its why \(about 90 characters, a muted line under it\)/);
-      assert.match(d, /Never the row reworded/);
-      assert.doesNotMatch(d, /with the reason in the same line/);
+      // The reason goes in the row: its own grey line went on 23 Dec 2026.
+      assert.match(d, /with the reason in the same line/);
       assert.doesNotMatch(d, /about 8 words/);
     }
   }
@@ -629,7 +623,7 @@ test('a card with answers to pick from gets the plain-card note, unless it opens
   assert.ok(nextNote.startsWith(PLAIN_CARD_NUDGE));
   assert.match(nextNote, /follow-up rows/);
   assert.match(nextNote, /reply doesn't explain/);
-  assert.match(nextNote, /drop a row whose why only rewords it/);
+  assert.match(nextNote, /drop filler rows/);
   assert.match(nextNote, /call end_turn again as it was/);
   assert.match(nextNote, /once a turn/);
   for (const provider of ['claude', 'codex'] as const)

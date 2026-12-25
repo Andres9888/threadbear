@@ -48,6 +48,9 @@ pub struct Saved {
     /// order. None is the default (Starred, then Inbox,
     /// Running, Hibernating and Archived).
     pub section_order: Option<Vec<String>>,
+    /// `sectionsShown`: which of the Threads list's sections are in it
+    /// (`section_menu.rs`). None is all of them.
+    pub sections_shown: Option<threadbear_core::section_choices::SectionChoices>,
     /// `collapsedScheduleSections`: the Scheduled list's headings folded
     /// away, by `ScheduleSection`'s raw value. None means nothing saved yet
     /// (Done starts folded, as `storedCollapsedScheduleSections` makes it).
@@ -74,7 +77,7 @@ pub struct Saved {
     pub task_views_base: Option<Vec<threadbear_core::task_views::TaskView>>,
     pub task_project_filter: Option<crate::task_workspace::ProjectFilter>,
     /// The Tasks page's sort. None is newest added first.
-    pub task_sort: Option<threadbear_core::task_view::TaskSort>,
+    pub task_sort: Option<threadbear_core::task_table::TaskSort>,
     /// The Tasks page's grouping. None groups nothing.
     pub task_group: Option<threadbear_core::task_view::TaskGroup>,
     /// The Tasks page's layout: the list, status columns or a month. None
@@ -85,6 +88,8 @@ pub struct Saved {
     pub task_show_closed: Option<bool>,
     pub task_subtask_rows: Option<bool>,
     pub task_hide_agent_added: Option<bool>,
+    /// The Tasks table's Changed column, off unless it's sorted by it.
+    pub task_changed_column: Option<bool>,
     /// `taskBadge`: what the old Tasks badge counted, rule to tone
     /// (`task_badge::Rules`). Read only to move the retired built-in
     /// Pressing view on (task_views.rs `move_old_pressing_on`); kept as it
@@ -431,6 +436,9 @@ mod tests {
         s.set_section_order(&["starred", "running", "inbox", "hibernating", "archived"]);
         s.saved.task_views = Some(vec![]);
         s.saved.collapsed_sections = Some(vec!["inbox".into()]);
+        let mut choices = threadbear_core::section_choices::SectionChoices::default();
+        choices.set_shown("running", false);
+        s.saved.sections_shown = Some(choices.clone());
         s.saved.window_frame = Some(WindowFrame {
             x: 10.,
             y: 20.,
@@ -458,6 +466,7 @@ mod tests {
             read.saved.collapsed_sections,
             Some(vec!["inbox".to_string()])
         );
+        assert_eq!(read.saved.sections_shown, Some(choices));
         assert_eq!(
             read.saved.window_frame,
             Some(WindowFrame {

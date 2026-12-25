@@ -157,6 +157,17 @@ test('stopped with SIGTERM, it ends the files still running and the reporters st
 // the driver's own, and the Codex adapter tests' socket paths grew past
 // Linux's limit: both files hung (24 Nov 2026). node --test loads it only
 // in the files' processes, and so does this.
+test('a file whose process freezes as it exits is killed and fails by name, and the rest still run', NO_SIGNALS_ON_WINDOWS, (t) => {
+  const f = files(t, { a: "process.on('SIGTERM', () => {}); process.on('exit', () => { for (;;); });", b: '' });
+  const r = f.run('--test-force-exit', '--test-timeout=60000', '--file-limit=4000', 'test/*.test.mjs');
+  assert.equal(r.status, 1, r.out);
+  assert.deepEqual(r.log, ['a', 'b']);
+  assert.match(r.out, /test\/a\.test\.mjs was still running after 4 s, so its process was killed/);
+  // The line deploy-steps.mjs's failedTestFiles reads to run it again alone.
+  assert.match(r.out, /^test at test\/a\.test\.mjs:1:1$/m);
+  assert.doesNotMatch(r.out, /^test at test\/b\.test\.mjs/m);
+});
+
 test('--import is loaded in each file\'s process, and not in the one that runs them', (t) => {
   const f = files(t, { a: '', b: '' });
   const seen = path.join(f.dir, 'imported');
@@ -193,6 +204,15 @@ test('--fail-fast stops at the first failing file and writes which failed, which
   assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')), {
     failed: ['test/b.test.mjs'], tests: ['b'], unfinished: ['test/c.test.mjs', 'test/d.test.mjs'],
   });
+  // A file that fails with no test of its own failing is named itself, with
+  // how its process ended.
+  // Windows has no signals: a killed process there just exits 1.
+  for (const [name, body, how] of [['exits', 'process.exit(3)', 'exit 3'], ['dies', "process.kill(process.pid, 'SIGKILL')", process.platform === 'win32' ? 'exit 1' : 'killed by SIGKILL']] as const) {
+    fs.writeFileSync(path.join(f.dir, 'test', `${name}.test.mjs`), `import { test } from 'node:test';\ntest('fine', () => {});\nprocess.on('beforeExit', () => ${body});\n`);
+    const gone = f.run(`--fail-fast=${report}`, `test/${name}.test.mjs`);
+    assert.equal(gone.status, 1, gone.out);
+    assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')).tests, [`test/${name}.test.mjs (the file, naming no test: ${how})`]);
+  }
   // Nothing failed: no report, and every file ran. A todo that fails isn't
   // a failure, as node --test has it.
   fs.rmSync(report);

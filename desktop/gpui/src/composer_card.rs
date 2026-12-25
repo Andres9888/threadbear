@@ -17,6 +17,7 @@ use crate::tips::Tip as _;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
+use threadbear_core::card_keys;
 use threadbear_core::composer::{self, OWN_ANSWER};
 use threadbear_core::reducer::{Ask, AskNote, AskRule, AsksCard, RowContent};
 
@@ -71,6 +72,11 @@ pub(crate) struct CardState {
     /// box: the press itself takes the cursor before the click turns the
     /// page (`turn_page`).
     arrow_from_box: bool,
+    /// The page just answered, until the card moves on from it: a number
+    /// pressed meanwhile could be meant for either ask, so it does nothing.
+    leaving: Option<usize>,
+    /// The ask whose rows were last drawn with their number keys.
+    keys_on: Option<usize>,
     /// The slide between two pages while it's going (CardDeck).
     slide: Option<PageSlide>,
     slide_serial: u64,
@@ -575,11 +581,13 @@ impl Composer {
         }
         if !picked && option != OWN_ANSWER && is_paged(&card) {
             let page = self.card.page;
+            self.card.leaving = Some(page);
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(300))
                     .await;
                 this.update_in(cx, |this, _window, cx| {
+                    this.card.leaving = None;
                     if this.card.page != page {
                         return;
                     }
@@ -599,6 +607,70 @@ impl Composer {
         } else if !picked {
             self.focus(window, cx);
             crate::web_panels::keyboard_to_app(window);
+        }
+    }
+
+    /// The ask the number keys answer (card_keys.rs), while they do: the
+    /// message box and nothing else is where he's typing, it's empty, and
+    /// the card's on screen, so a number never picks an answer he can't see.
+    fn number_keys_ask(&self, card: &AsksCard, window: &Window, cx: &App) -> Option<usize> {
+        if card.is_done()
+            || self.card.offscreen
+            || self.editing.is_some()
+            || !self.input.read(cx).value().is_empty()
+            || self
+                .card
+                .inputs
+                .values()
+                .any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+        {
+            return None;
+        }
+        let answerable: Vec<bool> = (0..card.asks.len()).map(|i| card.can_answer(i)).collect();
+        card_keys::front(
+            &answerable,
+            &self.card.picks,
+            is_paged(card).then_some(self.card.page),
+        )
+    }
+
+    /// A number pressed in the message box, before the box types it. True
+    /// when it was the card's.
+    pub(crate) fn number_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let digit = Some(&event.keystroke)
+            .filter(|k| !k.modifiers.modified())
+            .and_then(|k| card_keys::digit(&k.key));
+        let Some((digit, card)) = digit.zip(self.open_card(cx)) else {
+            return false;
+        };
+        self.sync_card(&card, cx);
+        let Some(ask) = self.number_keys_ask(&card, window, cx) else {
+            return false;
+        };
+        // Held down, a key repeats, and a second pick takes the first back.
+        if event.is_held {
+            return true;
+        }
+        let choices = composer::choices(&card.asks[ask]).len();
+        match card_keys::answer(digit, choices) {
+            Some(answer) if self.card.leaving != Some(ask) => {
+                self.pick_answer(ask, answer, window, cx);
+            }
+            _ => crate::composer_answers::beep(),
+        }
+        true
+    }
+
+    /// The message box changed: the numbers beside the answers show only
+    /// while they'd pick one.
+    pub(crate) fn number_keys_follow_box(&self, cx: &mut App) {
+        if self.card.keys_on.is_some() != self.input.read(cx).value().is_empty() {
+            self.notify_transcript_card(cx);
         }
     }
 
@@ -949,6 +1021,8 @@ impl Composer {
             window,
             move |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => this.answer_box_changed(input, cx),
+                // The number keys go while he's in here, and come back after.
+                InputEvent::Focus | InputEvent::Blur => this.notify_transcript_card(cx),
                 InputEvent::PressEnter {
                     secondary,
                     shift: false,
@@ -1900,7 +1974,6 @@ impl Composer {
         &self,
         index: usize,
         text: &str,
-        why: Option<&str>,
         ticked: bool,
         explained: bool,
         started: Option<String>,
@@ -1951,7 +2024,7 @@ impl Composer {
             None if self.can_carry_on(cx) => self.card.source_seq.map(Ok),
             None => None,
         };
-        let (text, why) = (text.to_owned(), why.map(str::to_owned));
+        let text = text.to_owned();
         let this = this.clone();
         let build = std::rc::Rc::new(
             move |menu: gpui_kit::component::menu::PopupMenu,
@@ -2006,19 +2079,13 @@ impl Composer {
                     None => {}
                 }
                 if let Some((app, thread_id)) = save.clone() {
-                    let (text, why) = (text.clone(), why.clone());
+                    let text = text.clone();
                     menu = menu.item(
                         PopupMenuItem::new("Save as a task")
                             .icon(crate::icons::symbol("checklist"))
                             .on_click(run(std::rc::Rc::new(move |_, window, cx| {
                                 app.update(cx, |app, cx| {
-                                    app.capture_follow_up(
-                                        &thread_id,
-                                        &text,
-                                        why.as_deref(),
-                                        window,
-                                        cx,
-                                    )
+                                    app.capture_follow_up(&thread_id, &text, window, cx)
                                 })
                                 .ok();
                             }))),
@@ -2219,7 +2286,6 @@ impl Composer {
                 self.card.explain.contains(&(index as i64)),
             );
             let suggested = pick_one && card.next_suggested == Some(index);
-            let why = card.next_note(index);
             // Just ticked: its circle pops as the tick draws in.
             let popping = self
                 .card
@@ -2308,18 +2374,6 @@ impl Composer {
                                         ),
                                 )
                             })
-                            // Why the agent suggests it, muted under its
-                            // words as a question's option description is
-                            // (rows/cards.rs question_option: 13 on a 17 line).
-                            .when_some(why, |s, why| {
-                                s.child(
-                                    div()
-                                        .text_size(px(style::size::LABEL))
-                                        .line_height(px(17.))
-                                        .text_color(style::secondary_label(cx))
-                                        .child(threadbear_core::chips::link_words(why)),
-                                )
-                            })
                             // Started in a new thread from its ⋯: a link to
                             // that thread, and he stays on this one.
                             .when_some(started.clone(), |s, id| {
@@ -2335,7 +2389,7 @@ impl Composer {
                             .child(crate::composer_keys::key_cap(key, false, cx))
                     }))
                     .child(self.follow_up_more_button(
-                        index, follow_up, why, ticked, explained, started, group, this, cx,
+                        index, follow_up, ticked, explained, started, group, this, cx,
                     )),
             );
         }
@@ -2589,6 +2643,10 @@ pub(crate) trait AskHost: Sized + 'static {
     /// doesn't animate its picks.
     fn ask_picked_at(&self, _ask: usize, _option: i64) -> Option<Instant> {
         None
+    }
+    /// Whether the number keys answer this ask now.
+    fn ask_has_keys(&self, _ask: usize) -> bool {
+        false
     }
     fn ask_open_link(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>);
     /// The card a link button shows while the pointer rests on it (a page's
@@ -2941,6 +2999,7 @@ pub(crate) trait AskHost: Sized + 'static {
         // note just under its label, the code pad under the last, and a line
         // of 8 under the box.
         let last = choices.len();
+        let keys = self.ask_has_keys(index);
         let mut rows = v_flex()
             .mt(px(4.))
             .mb(px(8.))
@@ -3734,13 +3793,6 @@ impl Composer {
                     },
                     Self::chips_said(next, &tasks, cx)
                 ));
-                // Its reason, the muted line under it.
-                if let Some(why) = card.next_note(i) {
-                    lines.push(format!(
-                        "    why: {}",
-                        threadbear_core::chips::link_words(why)
-                    ));
-                }
                 // Started in a new thread from its ⋯ menu, in the row's own
                 // words, which the parity run looks for.
                 if let Some(id) = self.follow_up_started(&card, i) {
@@ -3926,6 +3978,25 @@ fn rule_change_height(rule: &AskRule) -> f32 {
         + lines * metrics::RULE_LINE
         + count * 2. * metrics::RULE_PAD_Y
         + (count - 1.).max(0.) * metrics::RULE_GAP
+}
+
+/// The number key that picks an answer, at the end of its row: a quiet
+/// outline, so the card still reads as answers.
+fn key_cap(key: String, cx: &App) -> Div {
+    let colour = style::secondary_label(cx);
+    div()
+        .flex_none()
+        .mt(px(1.))
+        .min_w(px(17.))
+        .px(px(4.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(colour.opacity(0.4))
+        .text_color(colour)
+        .text_size(px(10.5))
+        .line_height(px(14.))
+        .text_center()
+        .child(key)
 }
 
 /// Over this, a card of several asks shows one at a time (ComposerCardHost.
@@ -4460,7 +4531,7 @@ fn tick_circle(ticked: bool, popping: Option<Duration>, cx: &App) -> impl IntoEl
     }
 }
 
-fn radio_circle(picked: bool, cx: &App) -> impl IntoElement {
+pub(crate) fn radio_circle(picked: bool, cx: &App) -> impl IntoElement {
     let side = px(16.);
     if picked {
         div()

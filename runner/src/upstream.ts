@@ -1648,7 +1648,7 @@ export class Upstream {
       if (this.deps.requestReleaseBuilds)
         await this.deps.requestReleaseBuilds(repo, tag);
       else {
-        for (const workflow of ["mac-release.yml"]) {
+        for (const workflow of ["mac-release.yml", "desktop-release.yml"]) {
           await new Promise<void>((resolve, reject) => {
             execFile(
               "gh",

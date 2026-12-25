@@ -552,8 +552,13 @@ through the deploy script (Releases and deploys, above).
   resumes it there, so the agent keeps the whole conversation. A new
   account, a rebuilt `thread.json`, or a copy or resume that fails starts a
   fresh native session instead, whose first message carries a short handoff
-  note with recent messages. Either way the transcript shows only what was
-  typed, plus a system note.
+  note with recent messages. What it quotes of commands, their output, errors
+  and the agent's replies has secrets taken out (`src/scrub.ts`); the user's own
+  messages go as typed (not the opening one of a thread an email or another
+  thread started). A tool whose output full sync would withhold
+  (`src/withhold.ts`) is only named, with why. If the folders' secrets can't be read in time, the
+  commands and output are left out and the note says so. Either way the
+  transcript shows only what was typed, plus a system note.
 - **Delete.** Stops the thread's CLI, moves its folder to `trash/` and
   sends `thread.deleted`; whatever the old CLI still reports is dropped.
 - **Deltas** are coalesced to at most about 30 a second per thread (the

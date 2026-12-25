@@ -369,8 +369,9 @@ export type MovesHost = {
   // state restored across a restart), so Moves can reconcile unlisted moves.
   movingThreads?(): { threadId: string; moving: ThreadMoving }[];
   // Releases the thread's CLI and gathers what goes (its files, the
-  // transcript, git work, schedules); `leftBehind` is what won't.
-  pack(threadId: string, row: MoveRow): Promise<{ entries: PackEntry[]; leftBehind: string[] }>;
+  // transcript, git work, schedules); `leftBehind` is what won't. `ended`:
+  // the move is over (cancelled, say), so nothing more is worth waiting for.
+  pack(threadId: string, row: MoveRow, ended: AbortSignal): Promise<{ entries: PackEntry[]; leftBehind: string[] }>;
   putAway(threadId: string, row: MoveRow): Promise<void>;
   has(threadId: string): boolean;
   // Whether the thread's folder still exists on disk even after `letGo`
@@ -384,6 +385,8 @@ export type MovesHost = {
   // Whether place() finished for this move here already (before a restart),
   // so only the claim is left. Optional: a host without it places again.
   placed?(row: MoveRow): boolean;
+  // Whether the thread as placed is in a folder that isn't shared here.
+  isPrivate?(row: MoveRow): boolean;
   // After the switch: makes it one of this runner's threads. Idempotent.
   adopt(row: MoveRow): Promise<void>;
   // The move failed or was cancelled: what place() made goes.
@@ -446,6 +449,8 @@ export class Moves {
   private closed = false;
   // Calls waiting out a "being updated", by move: woken when it ends.
   private wakers = new Map<string, () => void>();
+  // Threads being packed, by move: told when it ends.
+  private packing = new Map<string, AbortController>();
 
   constructor(deps: MovesDeps) {
     this.d = deps;
@@ -473,6 +478,7 @@ export class Moves {
     for (const r of this.retries.values()) r.timer?.cancel();
     this.retries.clear();
     for (const wake of this.wakers.values()) wake();
+    for (const p of this.packing.values()) p.abort();
   }
 
   // Threads leaving this runner whose rows it must no longer write: past
@@ -508,7 +514,11 @@ export class Moves {
     // `ended`), so a cancel waiting on a step in flight isn't replaced.
     rows = rows.filter((r) => ENDED.includes(r.state) || !this.ended.has(r.moveId));
     for (const r of rows) this.rows.set(r.moveId, r);
-    for (const r of rows) if (ENDED.includes(r.state)) this.wakers.get(r.moveId)?.();
+    for (const r of rows) {
+      if (!ENDED.includes(r.state)) continue;
+      this.wakers.get(r.moveId)?.();
+      this.packing.get(r.moveId)?.abort();
+    }
     for (const r of rows) this.d.seen?.(r);
     for (const r of rows) void this.step(r);
     this.reconcileMissingMoving();
@@ -757,7 +767,9 @@ export class Moves {
       case 'packing': {
         host.setMoving(id, this.moving(row));
         if (!row.key) throw new Error('The move has no key to seal to.');
-        const { entries, leftBehind } = await host.pack(id, row);
+        const over = new AbortController();
+        this.packing.set(row.moveId, over);
+        const { entries, leftBehind } = await host.pack(id, row, over.signal).finally(() => this.packing.delete(row.moveId));
         entries.push({ path: 'move.json', data: Buffer.from(JSON.stringify({ format: 'threadbear-move-1', moveId: row.moveId, threadId: id, from: row.from, fromName: host.runnerName(row.from), leftBehind })) });
         const sealed = sealBytes(row.key, archive(entries), sealInfo(row.moveId));
         if (sealed.length > MAX_SEALED_BYTES) throw new Error(`The thread is too big to move (${Math.round(sealed.length / 1024 / 1024)} MB, over 100): most of it is ${biggest(entries)}.`);
@@ -833,7 +845,7 @@ export class Moves {
         const resumed = !this.placed.has(row.moveId) && !!host.placed?.(row) && (!this.d.vouches || (!!row.expect && this.d.vouches(row.expect, row.moveId)));
         if (this.placed.has(row.moveId) || resumed) {
           this.placed.add(row.moveId);
-          await backend.call('moveClaim', { moveId: row.moveId });
+          await this.claim(backend, row);
           return;
         }
         // Again before anything comes: placing plans afresh from the same
@@ -869,7 +881,7 @@ export class Moves {
         if (this.ended.has(row.moveId)) throw new Error('The move ended while its thread was on its way.');
         if (!placed) await host.place(row, entries);
         this.placed.add(row.moveId);
-        await backend.call('moveClaim', { moveId: row.moveId });
+        await this.claim(backend, row);
         return;
       }
       case 'claimed':
@@ -883,6 +895,10 @@ export class Moves {
       default:
         return;
     }
+  }
+
+  private async claim(backend: MovesBackend, row: MoveRow): Promise<void> {
+    await backend.call('moveClaim', { moveId: row.moveId, ...(this.d.host.isPrivate?.(row) ? { private: true } : {}) });
   }
 
   // The move does what its preview showed or nothing (moveBinding): the

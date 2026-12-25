@@ -16,6 +16,8 @@ import { day } from './format';
 import { isOnline, runnersShown, runnerState } from './view-logic';
 import { describeBadgePills, listBadgePills, type BadgePill } from './task-views';
 import { TasksButton } from './tasks-button';
+import { findTasksRunner } from './inbox-tasks';
+import { useInboxTaskCount } from './inbox-tasks-view';
 import * as Icon from './icons';
 
 // Where Threads goes back to: the thread last open, so a trip to Scheduled and
@@ -29,7 +31,7 @@ export function Rail({ token, route }: { token: string; route: Route }) {
   const runners = useLiveQuery(api.phone.runners, { token });
   const now = Date.now();
   if (route.page === 'thread') lastThread = route.threadId;
-  const waiting = build(inbox ?? [], now, wakesOf(wakes ?? []), 'needsYou').inbox.length;
+  const waiting = build(inbox ?? [], now, wakesOf(wakes ?? []), 'needsYou').inbox.length + useInboxTaskCount();
   const active = wakes?.length ?? 0;
   const threads = route.page === 'list' || route.page === 'thread' || route.page === 'new';
   const narrow = () => matchMedia('(max-width: 760px)').matches;
@@ -40,8 +42,7 @@ export function Rail({ token, route }: { token: string; route: Route }) {
   // urgent, red when any is overdue.
   // The runner Tasks opens on (task-workspace.tsx): the main Mac, else the
   // first, so the number matches the list a click shows.
-  const tasked = runners?.filter((r) => r.taskWorkspace) ?? [];
-  const shown = tasked.find((r) => r.main) ?? tasked[0];
+  const shown = findTasksRunner(runners);
   const pills: BadgePill[] | undefined = shown?.taskBadges ? listBadgePills(shown.taskBadges) : undefined;
   const pressing = shown?.taskBadge?.count ?? 0;
   const late = shown?.taskBadge?.tone === 'red';
@@ -97,7 +98,7 @@ export function Rail({ token, route }: { token: string; route: Route }) {
         <span className="word">Threads</span>
         {waiting ? <b>{waiting}</b> : null}
       </a>
-      {tasked.length ? (
+      {shown ? (
         <TasksButton pills={pills} source={views} link={(stack) => view('tasks', 'Tasks', <Icon.CircleCheck />, pressing, late ? 'red' : 'amber', stack)} />
       ) : null}
       {view('scheduled', 'Scheduled', <Icon.Clock />, active)}

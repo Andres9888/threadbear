@@ -751,9 +751,19 @@ fn step(
         "shortcuts" => crate::settings_window::keyboard_automation(app, cmd, cx),
         // The sidebar's commands (sidebar.rs). Guarded ones only take the forms
         // that name a section, a row or a tip; the others fall through below.
-        "hover" | "sort" | "archive-more" | "should-have-shown" | "star" | "unstar"
-        | "unarchive" | "realMenu" | "menu-popover" | "group" | "inbox-group"
-        | "sidebar-scroll" => crate::sidebar::automation(app, cmd, window, cx),
+        "hover"
+        | "sort"
+        | "archive-more"
+        | "should-have-shown"
+        | "star"
+        | "unstar"
+        | "unarchive"
+        | "realMenu"
+        | "menu-popover"
+        | "group"
+        | "inbox-group"
+        | "sidebar-scroll"
+        | "sidebar-background-point" => crate::sidebar::automation(app, cmd, window, cx),
         "new" | "options" => crate::new_thread::automation(app, cmd, window, cx),
         // A threadbear:// link handed over as macOS hands one (deep_links.rs).
         "open-url" => crate::deep_links::automation(app, cmd, window.window_handle(), cx),
@@ -817,7 +827,7 @@ fn step(
         "move" => crate::move_sheet::automation(app, cmd, window, cx),
         "anything" => crate::open_anything::automation(app, cmd, window, cx),
         "live-pages" => crate::live_pages_list::automation(app, cmd, window, cx),
-        "plugins" => crate::plugins_page::automation(app, cmd, cx),
+        "plugins" => crate::plugins_page::automation(app, cmd, window, cx),
         "terminal" => crate::terminal::automation(app, cmd, window, cx),
         // As the Swift app's: the window in front and key, for pictures on a
         // desktop of what only draws there (its Terminal's text).
@@ -1750,6 +1760,11 @@ fn step(
             app.update(cx, |t, cx| t.token_card_press(&press, cx))?;
             Ok(json!("ok"))
         }
+        // The card of a thread waiting for Cloud (cloud_card.rs).
+        "cloud-card" => {
+            app.update(cx, |t, cx| t.cloud_card_command(cmd, window, cx))?;
+            Ok(json!("ok"))
+        }
         "menu" => {
             let (row, click) = (
                 text(cmd, "row").to_string(),
@@ -1817,6 +1832,17 @@ fn step(
                     })
                 });
                 return Ok(json!(format!("ok {}", picture.unwrap_or(0))));
+            }
+            // `"type": "file"`: the path of the file copied there, or "".
+            if cmd["type"] == "file" {
+                let file = cx.read_from_clipboard().and_then(|item| {
+                    item.entries().iter().find_map(|entry| match entry {
+                        ClipboardEntry::ExternalPaths(p) => p.paths().first().cloned(),
+                        _ => None,
+                    })
+                });
+                let file = file.unwrap_or_default();
+                return Ok(json!(format!("ok {}", file.to_string_lossy())));
             }
             let words = if cmd["type"] == "html" {
                 crate::draft_boxes::clipboard_html().unwrap_or_default()

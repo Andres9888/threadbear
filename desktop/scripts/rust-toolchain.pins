@@ -1,6 +1,7 @@
 # The Rust that builds the app a Mac runs (desktop/scripts/pinned-cargo.sh,
-# for stage-update.sh and install-app.sh): each of the three parts of
-# rust-toolchain.toml's version, for each kind of Mac, by the SHA-256 of
+# for stage-update.sh and install-app.sh) and the one Windows and Linux
+# download (pinned-cargo.mjs, for desktop-release.yml): each of the three parts
+# of rust-toolchain.toml's version, for each kind of computer, by the SHA-256 of
 # its .tar.xz and where Rust publishes it. pinned-cargo.sh downloads them
 # itself and unpacks one only after its hash matches, so a compromised Rust
 # distribution can't hand this Mac another compiler under that version
@@ -19,3 +20,9 @@
 1.99.1 x86_64-apple-darwin rustc 203feef2c2165d7dda1f30ccf75590f72a6abc52ce259ed1c418de84a6887698 https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-apple-darwin.tar.xz
 1.99.1 x86_64-apple-darwin cargo 6636dabcec164909d1c6eb9e2c596148787c84f7d3a02ff68a141569077f80b5 https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-x86_64-apple-darwin.tar.xz
 1.99.1 x86_64-apple-darwin rust-std 484d5b88b424ddd29df196e1eb9420c8335bb5fac90a3c37140253345a8c65c4 https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-apple-darwin.tar.xz
+1.99.1 x86_64-unknown-linux-gnu rustc 2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-unknown-linux-gnu.tar.xz
+1.99.1 x86_64-unknown-linux-gnu cargo 53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-x86_64-unknown-linux-gnu.tar.xz
+1.99.1 x86_64-unknown-linux-gnu rust-std 109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958 https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-unknown-linux-gnu.tar.xz
+1.99.1 x86_64-pc-windows-msvc rustc 7da83c2af1f209606b0160f25174d2867c7c7b73667c32c9e5fbcef4f5f45348 https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-pc-windows-msvc.tar.xz
+1.99.1 x86_64-pc-windows-msvc cargo 4adb46c3707dee790682f7769d86983841148111695f561c843c33daa2af0c9b https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-x86_64-pc-windows-msvc.tar.xz
+1.99.1 x86_64-pc-windows-msvc rust-std 4fe09430ded40b8b3092b49f0a651178eb1f8154ef4d1f1a73f2a3595b2d956f https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-pc-windows-msvc.tar.xz

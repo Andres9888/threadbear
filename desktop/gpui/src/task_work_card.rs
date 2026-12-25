@@ -285,10 +285,14 @@ impl Threadbear {
         let fields = Map::from_iter([("removeThread".into(), json!(unlink))]);
         self.patch_project_task(
             task,
-            |t| t.thread_ids.retain(|id| id != &unlink),
+            |t| {
+                t.thread_ids.retain(|id| id != &unlink);
+                t.unlinked_thread_ids.push(unlink.clone());
+            },
             fields,
             cx,
         );
+        self.notify_task_panes(cx);
     }
 
     pub(crate) fn pick_task_folder(
@@ -804,7 +808,7 @@ fn dot(color: Hsla) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(color)
 }
 
-fn progress(cx: &App) -> Spinner {
+pub(crate) fn progress(cx: &App) -> Spinner {
     Spinner::new()
         .color(style::status_progress(cx))
         .with_size(px(12.))
@@ -836,7 +840,7 @@ fn words(said: &str, cx: &App) -> Option<Div> {
     })
 }
 
-fn text_button(
+pub(crate) fn text_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     cx: &App,

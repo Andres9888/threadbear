@@ -431,6 +431,11 @@ test('tb status says plainly what protects this runner', async () => {
   assert.match(none, /relies on the rules and the withhold list/);
   assert.match(formatSecrets(base, { state: 'starting', since: '', checkedText: 7, checkedImages: 0, flaggedText: 1, flaggedImages: 0, errors: 0, rulesAndModel: 0, rulesOnly: 0 }, 0).join('\n'), /waiting for its first run.*1 of 7/);
   assert.match(formatSecrets(base, undefined, 0, { bodies: 1, bytes: 1, withheld: 0, unsent: 0, pending: 0 })[0]!, /Tool output goes up too/);
+  assert.match(none, /Tool output stays here/);
+  // Sharing threads for search sends it, whatever full sync does.
+  const shared = formatSecrets(base, undefined, 0, undefined, true)[0]!;
+  assert.match(shared, /Tool output goes up only for search from your other computers, .*never from a private folder/);
+  assert.doesNotMatch(shared, /stays here/);
   assert.match(formatSecrets({ ...base, backendChecks: false }, undefined, 0)[0]!, /too old to check again/);
   assert.match(formatSecrets({ ...base, backendChecks: true }, undefined, 0)[0]!, /the backend checks again/);
   assert.match(formatSecrets(base, { state: 'unsupported', reason: 'x', ...counts }, 0)[1]!, /none on this machine/);

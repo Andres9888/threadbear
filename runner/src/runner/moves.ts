@@ -14,8 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Runner, ThreadState, TurnHold } from '../runner.ts';
 import { CARRY_ON_TOKEN } from './carry-on.ts';
-import type { ImageRef } from '../protocol.ts';
-import { normaliseRecord, type ThreadRecord } from '../store.ts';
+import type { ImageRef, ThreadSummary } from '../protocol.ts';
+import { normaliseRecord, type CloudStart, type ThreadRecord } from '../store.ts';
 import type { RunnerPart } from './part.ts';
 import { providerName } from '../providers.ts';
 import { paths } from '../config.ts';
@@ -186,8 +186,9 @@ function dropMovedPowers(rec: Record<string, any>): boolean {
   // agentNotice: a move's notice still waiting for the agent names the old
   // runner's folders, which aren't this one's (Codex's review, 1 Dec 2026).
   // council, councilOf: a council's seats and their copies of the folder
-  // are on the machine it left (runner/council.ts).
-  for (const key of ['interruptedMessages', 'interruptedCeilings', 'messageRecoveries', 'agentNotice', 'council', 'councilOf']) {
+  // are on the machine it left (runner/council.ts). councilNext: words that
+  // would go to this machine's logins with nobody here having asked.
+  for (const key of ['interruptedMessages', 'interruptedCeilings', 'messageRecoveries', 'agentNotice', 'council', 'councilOf', 'councilNext']) {
     if (rec[key] !== undefined) {
       delete rec[key];
       changed = true;
@@ -503,8 +504,9 @@ function sanitizeMoved(rec: Record<string, any>, from: string, notes: string[], 
   // Lists and objects the runner walks at every start in the shape it
   // expects, press notes well formed and bounded (store.ts normaliseRecord).
   let changed = normaliseRecord(rec);
-  if ('moving' in rec) {
-    delete rec.moving;
+  for (const k of ['moving', 'cloudStart']) {
+    if (!(k in rec)) continue;
+    delete rec[k];
     changed = true;
   }
   changed = dropMovedPowers(rec) || changed;
@@ -600,7 +602,7 @@ export async function trustTouchedByMove(w: WorktreeRecord, home: string, tips?:
   };
   // What the patches already there reach (a patch file itself changing
   // was caught above).
-  const patches = await untrustedGit(w.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.threadbear/patches/*']);
+  const patches = await untrustedGit(w.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.threadbear/patches/*', ':(glob)**/.threadbear/worktree.json']);
   if (!patches.ok) return true;
   for (const rel of patches.stdout.split('\0').filter(Boolean)) {
     const file = path.join(root, ...rel.split('/'));
@@ -927,11 +929,14 @@ export const movesPart = {
   checkKeptHere(this: Runner, rec: ThreadRecord): void {
     const kept = this.keptPool(rec);
     if (kept) throw new Error(`${keptRefusal(kept)} So it can't move to another machine.`);
+    // Cloud may have been asked for it (cloud-starts.ts): its words would run in both places.
+    if (rec.cloudStart) throw new Error('This thread is waiting to start on Cloud. Run it here first.');
   },
 
   // Releases the CLI and gathers what goes: the thread's folder, its
-  // Claude transcript, and its worktree's git work.
-  async packForMove(this: Runner, threadId: string, row: MoveRow): Promise<{ entries: PackEntry[]; leftBehind: string[] }> {
+  // Claude transcript, and its worktree's git work. `lastSeq`: the last event
+  // of the log that goes (a note may still be added to the one here).
+  async packForMove(this: Runner, threadId: string, row: MoveRow): Promise<{ entries: PackEntry[]; leftBehind: string[]; lastSeq: number }> {
     const st = this.threads.get(threadId);
     if (!st) throw new Error("The thread isn't here any more.");
     const { rec, rt } = st;
@@ -947,6 +952,7 @@ export const movesPart = {
     }
     if (rt.closing) await rt.closing;
     this.store.save(rec);
+    const { lastSeq } = this.store.log(rec.id);
     const entries = readTree(paths.thread(this.cfg.home, rec.id), 'thread', ['panels']).map((e) => {
       if (e.path !== 'thread/thread.json') return e;
       const { moving: _m, ...cleanRec } = rec;
@@ -977,7 +983,7 @@ export const movesPart = {
     }
     // And once more after the waits above: nothing has left yet.
     this.checkKeptHere(rec);
-    return { entries, leftBehind };
+    return { entries, leftBehind, lastSeq };
   },
 
   // After the move: the thread is the other runner's. Its folder goes to
@@ -1302,6 +1308,17 @@ export const movesPart = {
     }
   },
 
+  // Whether what placeMove placed is private here (its folder, or one it
+  // came from): said with the claim, so its archive text goes in the switch
+  // (convex/moves.ts). One that can't be read counts as private.
+  movePrivate(this: Runner, row: MoveRow): boolean {
+    try {
+      return this.threadPrivate?.(JSON.parse(fs.readFileSync(path.join(stageOf(this.cfg.home, row.moveId), 'thread', 'thread.json'), 'utf8')) as ThreadRecord) === true;
+    } catch {
+      return true;
+    }
+  },
+
   // T, after the switch: the staging folder joins the live threads. Safe to
   // call again (after a restart, say): once it's here there's nothing left.
   async adoptMoved(this: Runner, row: MoveRow): Promise<{ adopted: boolean; schedules?: MovedSchedule[] }> {
@@ -1470,6 +1487,25 @@ export const movesPart = {
     (st.rt.holds ??= new Set()).add(reason);
     // A queued message no longer starts by itself (Runner.queueStarts).
     if (st.rec.queue.length) this.markDirty(st);
+  },
+
+  // Where a thread waiting to start on Cloud has got to (cloud-starts.ts):
+  // on disk before this returns, as what's sent there goes by it.
+  setCloudStart(this: Runner, threadId: string, start: CloudStart): void {
+    const st = this.threads.get(threadId);
+    if (!st?.rec.cloudStart) return;
+    st.rec.cloudStart = start;
+    this.store.save(st.rec);
+    this.markSummaryDirty(st);
+  },
+
+  // It runs here after all.
+  endCloudStart(this: Runner, threadId: string): ThreadSummary {
+    const st = this.mustGet(threadId);
+    delete st.rec.cloudStart;
+    this.markDirty(st);
+    this.releaseTurns(threadId, 'cloud');
+    return this.summary(st);
   },
 
   // The hold lifted; what waited in the queue goes on.

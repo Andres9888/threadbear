@@ -65,4 +65,6 @@ attempt() {
   return 1
 }
 attempt "Installing" xcrun devicectl device install app --device "$DEVICE" "$APP"
-attempt "Launching" xcrun devicectl device process launch --device "$DEVICE" --terminate-existing com.mikecann.threadbear
+# The bundle id it was built with: another copy of Threadbear signs under its own.
+BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+attempt "Launching" xcrun devicectl device process launch --device "$DEVICE" --terminate-existing "$BUNDLE_ID"

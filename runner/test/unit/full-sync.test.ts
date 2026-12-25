@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { BodyCollector, BODY_DIFFS_BYTES, BODY_INPUT_BYTES, BODY_TEXT_BYTES, cutUtf8, prepareBody, type BodyDoc } from '../../src/full-sync.ts';
-import { BACKEND_API_VERSION, BODIES_API_VERSION, ConvexSync, indexPartTimeoutMs } from '../../src/sync.ts';
+import { BACKEND_API_VERSION, BODIES_API_VERSION, ConvexSync, convexPoster, indexPartTimeoutMs } from '../../src/sync.ts';
 import { Scrubber } from '../../src/scrub.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { PersistedEvent } from '../../src/protocol.ts';
@@ -618,6 +618,70 @@ test("the archive's text (archive-upload.ts): a 151 backend is sent none of 152'
   }
 });
 
+test('tb archive search asks Convex only from API 178 and on the owner key, as this runner', async () => {
+  for (const [api, key] of [[178, undefined], [177, undefined], [178, `tbr_${'a'.repeat(64)}`]] as const) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    if (key) (sync as unknown as { deps: { key: string } }).deps.key = key;
+    if (key) assert.throws(() => sync.archiveFind(), /only the main Mac/);
+    else if (api < 178) assert.throws(() => sync.archiveFind(), /API 177\) has no search/);
+    else {
+      const find = sync.archiveFind();
+      await find.search({ query: 'words', mode: 'ranked' });
+      const [call] = calls.filter((c) => c.fn === 'archive:search');
+      assert.equal(call!.kind, 'action');
+      assert.deepEqual({ ...call!.args, key: undefined }, { key: undefined, runnerId: find.runnerId, query: 'words', mode: 'ranked' });
+    }
+    await sync.stop();
+  }
+});
+
+test('the other computers are asked of only from API 181, or 182 on a runner key, once it has said so since the start, and never on a box key, its refusals as they come', async () => {
+  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [182, `tbr_${'a'.repeat(64)}`, undefined], [181, `tbr_${'a'.repeat(64)}`, 'tooOld'], [182, `tbb_${'a'.repeat(64)}`, 'off']] as const) {
+    const { sync, calls } = setup({ apiVersion: api });
+    let heard = 0;
+    (sync as unknown as { deps: { backendHeard?: () => void } }).deps.backendHeard = () => void (heard += typeof sync.archiveElsewhere() === 'string' ? 100 : 1);
+    // A version kept from before the start: words sent to an older one would be in its log.
+    (sync as unknown as { backendApiVersion?: number }).backendApiVersion = 181;
+    assert.equal(sync.archiveElsewhere(), 'away');
+    sync.start();
+    await sync.flushNow();
+    const deps = (sync as unknown as { deps: { key?: string } }).deps;
+    // Told as it's first heard from, and by then it can be asked.
+    assert.equal(heard, api >= 181 ? 1 : 100);
+    if (key) deps.key = key;
+    const b = sync.archiveElsewhere();
+    if (cant) assert.equal(b, cant);
+    else {
+      assert.ok(typeof b !== 'string');
+      await b.search({ query: 'words', mode: 'exact', asker: { threadId: T }, elsewhere: true, withinMs: 8000 });
+      await b.read({ threadId: T, fromSeq: 5, asker: { threadId: T } });
+      await b.others();
+      const { runnerId } = sync as unknown as { runnerId: string };
+      assert.deepEqual(calls.filter((c) => c.fn.startsWith('archive:')).map((c) => [c.kind, c.fn, { ...c.args, key: 'k' }]), [
+        ['action', 'archive:search', { key: 'k', runnerId, query: 'words', mode: 'exact', asker: { threadId: T }, elsewhere: true, withinMs: 8000 }],
+        ['action', 'archive:readText', { key: 'k', runnerId, threadId: T, fromSeq: 5, asker: { threadId: T } }],
+        ['query', 'archive:others', { key: 'k', runnerId }],
+      ]);
+      (sync as unknown as { post: () => Promise<never> }).post = () => Promise.reject(Object.assign(new Error('x'), { data: { kind: 'forbidden', message: 'x' } }));
+      await assert.rejects(b.others(), (e: { data?: { kind?: string } }) => e.data?.kind === 'forbidden');
+      deps.key = undefined;
+      assert.equal(sync.archiveElsewhere(), 'off');
+    }
+    await sync.stop();
+  }
+});
+
+test("a call an agent waits on is let go of after 12 s, a search by hand after 40", async (t) => {
+  const limits: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => (limits.push(ms), timeout(ms)));
+  const post = convexPoster('https://x.convex.cloud', (async () => Response.json({ status: 'success', value: null })) as unknown as typeof fetch);
+  for (const [fn, args] of [['archive:search', { withinMs: 8000 }], ['archive:search', {}], ['archive:readText', {}], ['archive:others', {}], ['sync:heartbeat', {}]] as const) await post('action' as 'query', fn, args);
+  assert.deepEqual(limits, [12_000, 40_000, 12_000, 12_000, 15_000]);
+});
+
 test("the archive's index segments (archive-put.ts) only from API 169 and the owner key: none of their calls before", async () => {
   for (const api of [168, 169]) {
     const { sync, calls } = setup({ apiVersion: api });
@@ -644,11 +708,89 @@ test("the archive's index segments (archive-put.ts) only from API 169 and the ow
           ['archive:putSegment', 'k', 'r1'],
         ],
       );
-      // A runner on a key of its own: none (Convex takes segments from the owner key only).
+      // A runner on a key of its own: none before 179 (Convex took segments from the owner key only).
       (sync as unknown as { deps: { key: string } }).deps.key = 'tbr_mini';
       const mine = sync.archiveText();
       assert.ok(mine && mine !== 'tooOld' && mine.segments === undefined && mine.segmentsOwnerOnly === true);
     }
+    await sync.stop();
+  }
+});
+
+test('a runner on a key of its own puts its index segments from API 179 on', async () => {
+  for (const api of [178, 179]) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    (sync as unknown as { deps: { key: string } }).deps.key = 'tbr_mini';
+    const t = sync.archiveText();
+    assert.ok(t && t !== 'tooOld');
+    assert.deepEqual([t.segments !== undefined, t.segmentsOwnerOnly], api >= 179 ? [true, undefined] : [false, true], `api ${api}`);
+    await t.segments?.liveSegments();
+    assert.deepEqual(calls.filter((c) => c.fn === 'archive:liveSegments').map((c) => [c.args.key, c.args.runnerId]), api >= 179 ? [['tbr_mini', 'r1']] : []);
+    await sync.stop();
+  }
+});
+
+test('what a runner says of its index goes only to a backend of 178 or later, whichever key it has; and that a segment lacks something', async () => {
+  for (const [api, key, says] of [
+    [177, 'k', false],
+    [178, 'tbr_mini', true],
+    [178, 'k', true],
+  ] as const) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    (sync as unknown as { deps: { key: string } }).deps.key = key;
+    const t = sync.archiveText();
+    assert.ok(t && t !== 'tooOld');
+    assert.equal(t.report !== undefined, says, `${api} ${key}`);
+    await t.report?.(null);
+    await t.report?.({ cant: 'unsure' }, 4, 9);
+    assert.equal(t.movedIn !== undefined, says);
+    await t.movedIn?.([{ threadId: 'a', at: 1 }]);
+    assert.deepEqual(calls.filter((c) => c.fn === 'archive:movedIn').map((c) => c.args), says ? [{ key, runnerId: 'r1', threads: [{ threadId: 'a', at: 1 }] }] : []);
+    assert.deepEqual(
+      calls.filter((c) => c.fn === 'archive:indexReport').map((c) => c.args),
+      says ? [{ key, runnerId: 'r1', report: null }, { key, runnerId: 'r1', report: { cant: 'unsure' }, taken: 4, after: 9 }] : [],
+    );
+    await t.segments?.putSegment({ put: 'p', span: { t0: 0, t1: null }, replaces: [], lacks: true });
+    assert.deepEqual(calls.filter((c) => c.fn === 'archive:putSegment').map((c) => c.args.lacks), key === 'k' ? [says ? true : undefined] : []);
+    await sync.stop();
+  }
+});
+
+test("a file's own seqs go only to a backend of 178 or later; an older one would refuse the stretch", async () => {
+  for (const api of [177, 178]) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    const t = sync.archiveText();
+    assert.ok(t && t !== 'tooOld');
+    await t.addText({ threadId: 'T', fromSeq: 0, toSeq: 3, rules: 1, format: 1, events: 2, files: [{ storageId: 'f', sha256: 'a', first: 1, last: 2 }] });
+    const sent = calls.find((c) => c.fn === 'archive:addText')!.args;
+    assert.deepEqual([sent.files, sent.toSeq], [[{ storageId: 'f', sha256: 'a', ...(api >= 178 ? { first: 1, last: 2 } : {}) }], 3]);
+    await sync.stop();
+  }
+});
+
+test('a claim says the thread comes into a private folder only to a backend of 178 or later; an older one would refuse it', async () => {
+  for (const api of [177, 178]) {
+    const { sync, calls } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    (sync as unknown as { subscriber: unknown }).subscriber ??= {};
+    const moves = sync.movesBackend()!;
+    await moves.call('moveClaim', { moveId: 'm1', private: true });
+    await moves.call('moveClaim', { moveId: 'm2' });
+    assert.deepEqual(
+      calls.filter((c) => c.fn === 'moves:moveClaim').map((c) => [c.args.moveId, c.args.private]),
+      [
+        ['m1', api >= 178 ? true : undefined],
+        ['m2', undefined],
+      ],
+      `api ${api}`,
+    );
     await sync.stop();
   }
 });

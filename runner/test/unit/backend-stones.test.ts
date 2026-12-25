@@ -69,7 +69,7 @@ test("the stepping stone is this repo's own stepping.ts with the names in, and t
 
 test('only a confirmed pending backfill or a deployment without migrations:done needs a stepping stone', () => {
   const cwd = tmpDir();
-  const cli = path.join(cwd, 'node_modules', '.bin', 'convex');
+  const cli = path.join(cwd, 'node_modules', 'convex', 'bin', 'main.js');
   fs.mkdirSync(path.dirname(cli), { recursive: true });
   const check = (body: string, timeoutMs?: number) => {
     fs.writeFileSync(cli, body);

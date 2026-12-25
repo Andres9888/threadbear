@@ -39,8 +39,8 @@ export function neutraliseCopied(rec: ThreadRecord, work: string): ThreadRecord 
   for (const k of [
     'nativeSessionId', 'sessionUsed', 'sessionCostTotal', 'contextUsage', 'turnId',
     'stoppedMidTurn', 'restartCarryOn', 'stoppedWork', 'stoppedWorkWakes',
-    'waitingForRoom', 'limitHitTurn', 'limitHitKind', 'autoCarryOn', 'waitingForNetwork', 'netCarryOn',
-    'wakeWhen', 'keepWait', 'putBack', 'mailAgain', 'lateChecks', 'wakeNews', 'waitingOn', 'pendingReview', 'reviewHeldForMike', 'hibernatedForApp', 'waitingOnRuns', 'ciRuns', 'labReviewOwed', 'council', 'councilOf', 'handoff', 'moved', 'moving', 'resumeAt',
+    'waitingForRoom', 'limitHitTurn', 'limitHitKind', 'autoCarryOn', 'waitingForNetwork', 'netCarryOn', 'cloudStart',
+    'wakeWhen', 'keepWait', 'putBack', 'mailAgain', 'lateChecks', 'wakeNews', 'waitingOn', 'pendingReview', 'reviewHeldForMike', 'hibernatedForApp', 'waitingOnRuns', 'ciRuns', 'labReviewOwed', 'council', 'councilOf', 'councilNext', 'handoff', 'moved', 'moving', 'resumeAt',
     'worktree', 'worktreePending', 'schedule', 'share', 'panelRequest', 'snoozedUntilRestart', 'untilRelease',
   ]) delete r[k];
   rec.queue = [];
@@ -71,9 +71,12 @@ export function cloneRealHome(from: string, to: string, work: string, now = new 
   atomicWriteFileSync(path.join(to, REAL_COPY_FILE), JSON.stringify({ from, at: now.toISOString(), work } satisfies RealCopy, null, 1) + '\n');
   // dereference: a link to the real data dir's threads would otherwise be
   // written through by the neutralising below, and by the runner after.
+  // Not a running council's scripts (threads/<id>/council): no copy runs one.
+  const threadsDir = path.join(from, 'threads');
+  const filter = (src: string) => !(path.basename(src) === 'council' && path.dirname(path.dirname(src)) === threadsDir);
   for (const name of COPIED) {
     const src = path.join(from, name);
-    if (fs.existsSync(src)) fs.cpSync(src, path.join(to, name), { recursive: true, dereference: true });
+    if (fs.existsSync(src)) fs.cpSync(src, path.join(to, name), { recursive: true, dereference: true, filter });
   }
   fs.mkdirSync(work, { recursive: true });
   let threads = 0;

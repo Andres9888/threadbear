@@ -631,6 +631,7 @@ export function duplicateView(list: unknown[], id: string, copyId: string): unkn
   const name = nameOf(view) ?? '';
   const copy: Raw = { ...view, id: copyId, name: tidyName(`${name} copy`) ?? name };
   delete copy.badge;
+  delete copy.inbox;
   return [...list.slice(0, at + 1), copy, ...list.slice(at + 1)];
 }
 

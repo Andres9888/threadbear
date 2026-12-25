@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { realpath, repoTop } from './module-scan.ts';
 import { worktreeOf } from './patch-trust.ts';
+import { isLocalPath } from './platform.ts';
 import { parseCheckouts, type Checkout } from './worktrees.ts';
 
 // Where `folder` is as if it were in the main checkout. A worktree counts only
@@ -25,7 +26,8 @@ function inMain(folder: string): { top: string; at: string } {
  */
 export function repoCheckouts(cwd: string, listed: string): Checkout[] {
   const main = inMain(cwd).top;
-  return parseCheckouts(listed).filter((c) => fs.existsSync(c.path) && (realpath(c.path) === main || worktreeOf(c.path)?.main === main));
+  // On Windows only looking at a network path sends that computer your login.
+  return parseCheckouts(listed).filter((c) => isLocalPath(c.path) && fs.existsSync(c.path) && (realpath(c.path) === main || worktreeOf(c.path)?.main === main));
 }
 
 /** `folder` as it's kept: its real path, in the main checkout if it's in a worktree. */

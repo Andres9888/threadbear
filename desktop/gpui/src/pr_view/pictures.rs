@@ -18,6 +18,8 @@ impl SidePane {
         let ui = self.reply(url);
         let why = if ui.editing.is_some() {
             Note::Words("Pictures can go in a new comment, not in an edit.".into())
+        } else if ui.is_on_line() {
+            Note::Words("Pictures can go in a comment on the PR, not on a line of code.".into())
         } else {
             match attach {
                 Some(true) => return true,

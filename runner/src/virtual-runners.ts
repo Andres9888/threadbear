@@ -79,25 +79,27 @@ export function boxOrigin(url: string): string | undefined {
   return cloneableUrl(https) ? https : undefined;
 }
 
+const lower = (who: string) => (who === 'A box' ? 'a box' : who);
+
 /**
  * Which repo a folder on this Mac is, for a box to clone: its origin without
  * credentials (one with none is refused), the folder's path from the repo's
  * top, and the branch to start from: the current branch's upstream on
  * origin, else origin's default branch, else main.
  */
-export async function repoOf(cwd: string): Promise<Repo> {
+export async function repoOf(cwd: string, who = 'A box'): Promise<Repo> {
   const r = await untrustedGit(cwd, ['rev-parse', '--show-toplevel'], { timeoutMs: 10_000 });
   const top = r.ok ? r.stdout.trim() : '';
   if (!top) {
     const reason = r.stderr.split('\n').map((l) => l.replace(/^(fatal|error): /, '').trim()).find(Boolean) ?? 'git failed';
-    if (r.ok || /not a git repository/i.test(reason)) throw bad(`${cwd} isn't in a git repo, so a box can't clone it. Pick a repo's folder.`);
-    throw bad(`A box can't start from ${cwd}: ${reason}`);
+    if (r.ok || /not a git repository/i.test(reason)) throw bad(`${cwd} isn't in a git repo, so ${lower(who)} can't clone it. Pick a repo's folder.`);
+    throw bad(`${who} can't start from ${cwd}: ${reason}`);
   }
   const raw = await originUrl(top);
   const origin = raw ? withoutCredentials(raw) : '';
-  if (!origin) throw bad(`${path.basename(top)} has no origin a box can clone from. Push it somewhere first.`);
+  if (!origin) throw bad(`${path.basename(top)} has no origin ${lower(who)} can clone from. Push it somewhere first.`);
   const reachable = boxOrigin(origin);
-  if (!reachable) throw bad(`A box can't reach ${origin}: it clones over https. Use a repo whose origin is an https address, or on GitHub.`);
+  if (!reachable) throw bad(`${who} can't reach ${origin}: it clones over https. Use a repo whose origin is an https address, or on GitHub.`);
   const rel = path.relative(realpath(top), realpath(cwd)).split(path.sep).join('/');
   const upstream = await git(top, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
   const fromOrigin = (ref: string | undefined) => (ref?.startsWith('origin/') ? ref.slice('origin/'.length) : undefined);

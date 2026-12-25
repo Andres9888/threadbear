@@ -84,13 +84,16 @@ public enum Plans {
         return out.joined(separator: "\n")
     }
 
-    /// What became of a plan (`planDecision`, backend API 76), as its card
-    /// marks it on the Mac: nil while it waits.
-    public static func decisionLabel(_ decision: String?) -> String? {
-        switch decision {
-        case "go": "Approved"
-        case "revise": "Sent back"
-        default: nil
+    /// Where a plan is, as its card says it on the Mac: what its row says
+    /// became of it (`planDecision`, backend API 76), or sent back by a newer
+    /// plan, else still waiting. Never guessed from other rows after it
+    /// (relay.ts `planOutcome`). Nil for a decision this app doesn't know.
+    public static func status(of plan: PhoneMessage, in messages: [PhoneMessage]) -> String? {
+        switch plan.planDecision {
+        case "go": return "Approved"
+        case "revise": return "Sent back"
+        case nil: return (latest(in: messages)?.seq ?? plan.seq) > plan.seq ? "Sent back" : "Waiting for you"
+        default: return nil
         }
     }
 

@@ -193,8 +193,9 @@ pub struct PrCheck {
     pub seconds: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct PrActivity {
+    /// `comment`, `review`, or `line` for one on a line of code.
     pub kind: String,
     pub author: String,
     #[serde(default)]
@@ -224,6 +225,52 @@ pub struct PrActivity {
     pub mine: bool,
     #[serde(default)]
     pub reactions: Vec<PrReaction>,
+    /// Where on the code it is, on a `line` entry that isn't a reply.
+    #[serde(default)]
+    pub code: Option<PrCode>,
+    /// What's been said under a `line` entry, the oldest first.
+    #[serde(default)]
+    pub replies: Vec<PrActivity>,
+}
+
+/// Where a thread on a line of code is, and how it stands (`pr_code.rs`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrCode {
+    /// GitHub's id for it, to reply to it or resolve it by.
+    pub thread: String,
+    pub path: String,
+    /// Its last line, and its first when there's more than one.
+    #[serde(default)]
+    pub line: Option<u64>,
+    #[serde(default)]
+    pub start_line: Option<u64>,
+    /// The code's changed since.
+    #[serde(default)]
+    pub outdated: bool,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default)]
+    pub can_reply: bool,
+    #[serde(default)]
+    pub can_resolve: bool,
+    #[serde(default)]
+    pub hunk: Option<PrHunk>,
+    /// Replies only GitHub shows, past the first 100.
+    #[serde(default)]
+    pub more: Option<u64>,
+}
+
+impl PrCode {
+    /// Its lines, for the diff view, which draws no file name for one file.
+    pub fn edit_diff(&self) -> Option<EditDiff> {
+        let hunk = self.hunk.as_ref()?;
+        Some(EditDiff {
+            item_id: self.thread.clone(),
+            path: self.path.clone(),
+            hunks: vec![hunk.diff_hunk()],
+        })
+    }
 }
 
 /// One kind of reaction on a comment, by GitHub's name for it
@@ -248,6 +295,18 @@ pub struct PrHunk {
     pub lines: Vec<String>,
 }
 
+impl PrHunk {
+    fn diff_hunk(&self) -> DiffHunk {
+        DiffHunk {
+            old_start: self.old_start,
+            old_lines: self.old_lines,
+            new_start: self.new_start,
+            new_lines: self.new_lines,
+            lines: self.lines.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct PrFile {
     pub path: String,
@@ -269,17 +328,7 @@ impl PrFile {
         EditDiff {
             item_id: key.to_owned(),
             path: self.path.clone(),
-            hunks: self
-                .hunks
-                .iter()
-                .map(|h| DiffHunk {
-                    old_start: h.old_start,
-                    old_lines: h.old_lines,
-                    new_start: h.new_start,
-                    new_lines: h.new_lines,
-                    lines: h.lines.clone(),
-                })
-                .collect(),
+            hunks: self.hunks.iter().map(PrHunk::diff_hunk).collect(),
         }
     }
 }
@@ -340,6 +389,12 @@ pub struct PrView {
     /// newer). None from a runner that can't be asked to.
     #[serde(default)]
     pub attach: Option<bool>,
+    /// Why no comment on a line of code is in `activity` when some may be,
+    /// and how many older threads were left out.
+    #[serde(default)]
+    pub lines_error: Option<String>,
+    #[serde(default)]
+    pub lines_cut: Option<u64>,
 }
 
 /// A PR's files alone (`github.prFiles`), read apart from the rest as a big
@@ -372,6 +427,22 @@ impl PrView {
             self.files = before.files.clone();
             self.files_error = before.files_error.clone();
             self.files_cut = before.files_cut;
+        }
+        self
+    }
+
+    /// Read without its comments on code, or some of them, as GitHub didn't
+    /// give them, it keeps those an earlier read had: a refresh that half
+    /// worked shouldn't take them off the screen.
+    pub fn keeping_lines_of(mut self, before: &PrView) -> Self {
+        if self.lines_error.is_some() {
+            let thread = |a: &PrActivity| a.code.as_ref().map(|c| c.thread.clone());
+            let read: Vec<String> = self.activity.iter().filter_map(thread).collect();
+            let missed = |a: &&PrActivity| thread(a).is_some_and(|t| !read.contains(&t));
+            let missed: Vec<PrActivity> = before.activity.iter().filter(missed).cloned().collect();
+            self.activity.extend(missed);
+            self.activity.sort_by_key(|a| crate::inbox::parse_ms(&a.at));
+            self.lines_cut = before.lines_cut;
         }
         self
     }
@@ -956,6 +1027,42 @@ mod tests {
         }
     }
 
+    /// The cases the iPhone and the website run too.
+    #[test]
+    fn pr_names_match_the_shared_cases() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../shared/cases/pr-names.json"
+        )))
+        .unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert!(cases.len() > 20);
+        for c in cases.iter().filter(|c| c["differs"]["desktop"].is_null()) {
+            let input = &c["input"];
+            let name = PrRef::parse(input["url"].as_str().unwrap())
+                .and_then(|pr| PrName::of(input["words"].as_str().unwrap(), &pr));
+            // As the app's pill puts them together (pr_pills.rs).
+            let got = name.map(|n| {
+                let words = n.words.or_else(|| {
+                    input["title"]
+                        .as_str()
+                        .map(crate::task_mentions::short_title)
+                });
+                let mut out = serde_json::json!({ "label": n.label });
+                if let Some(words) = words {
+                    out["words"] = words.into();
+                }
+                out
+            });
+            assert_eq!(
+                got.unwrap_or_default(),
+                c["expect"],
+                "{}",
+                c["name"].as_str().unwrap_or("?")
+            );
+        }
+    }
+
     #[test]
     fn a_dropped_pr_keeps_its_number_and_title_in_its_chip() {
         let url = "https://github.com/acme/app/pull/72";
@@ -1064,6 +1171,42 @@ mod tests {
             later.with_files(failed).files_error.as_deref(),
             Some("HTTP 502")
         );
+    }
+
+    #[test]
+    fn comments_on_code_stay_when_a_refresh_cannot_read_them() {
+        let said =
+            |kind: &str, at: &str| json!({ "kind": kind, "author": "a", "body": "b", "at": at });
+        let mut line = said("line", "2026-12-02T00:00:00Z");
+        line["code"] =
+            json!({ "thread": "T", "path": "a.ts", "canReply": true, "canResolve": true });
+        let line_again = line.clone();
+        let before = view(json!({ "activity": [said("comment", "2026-12-01T00:00:00Z"), line] }));
+        let after = json!([
+            said("comment", "2026-12-01T00:00:00Z"),
+            said("comment", "2026-12-03T00:00:00Z")
+        ]);
+        let kinds = |pr: &PrView| {
+            pr.activity
+                .iter()
+                .map(|a| a.kind.clone())
+                .collect::<Vec<_>>()
+        };
+        let failed = view(json!({ "activity": after, "linesError": "HTTP 502" }));
+        let failed = failed.keeping_lines_of(&before);
+        assert_eq!(kinds(&failed), ["comment", "line", "comment"]);
+        assert_eq!(crate::pr_reply::seen_up_to(&failed), None);
+        // Some were read: those aren't in it twice.
+        let mut half = json!(after);
+        half.as_array_mut().unwrap().push(line_again);
+        let half = view(json!({ "activity": half, "linesError": "HTTP 502" }));
+        assert_eq!(
+            kinds(&half.keeping_lines_of(&before)),
+            ["comment", "line", "comment"]
+        );
+        // Read, and there are none: they've gone.
+        let read = view(json!({ "activity": after })).keeping_lines_of(&before);
+        assert_eq!(kinds(&read), ["comment", "comment"]);
     }
 
     #[test]

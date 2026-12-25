@@ -212,6 +212,11 @@ export class CallerGate {
     // where the user's rules and notes are copied: only the user's switch
     // in Settings > Runners, Full access or not.
     if (method === 'runners.setMemoryAccess') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers get this Mac's memory is the user's to do: Get this Mac's memory in the app's Settings > Runners.");
+    // A computer's threads sent to Convex for search, its agents let search
+    // everyone else's, or what it sent taken out (archive-access.ts): only the user's own terminal, Full access or not.
+    if (method === 'runners.setArchiveAccess') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers share their threads for search is the user's to do: tb runner archive in a terminal of their own.");
+    if (method === 'runners.setArchiveSearch') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers' agents may search the others' threads is the user's to do: tb runner archive in a terminal of their own.");
+    if (method === 'runners.clearArchive') throw new RpcError(ErrorCode.notAllowed, "Clearing what a computer sent for search is the user's to do: tb runner archive in a terminal of their own.");
     // Approving or dismissing Tier-1 Memory Vault rule proposals is strictly
     // the user's click in the Memory panel, Full access or not.
     if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {
@@ -233,6 +238,7 @@ export class CallerGate {
     if (method.startsWith('cloudTokens.')) throw new RpcError(ErrorCode.notAllowed, "A login's cloud token is the user's to set, from the card in the app.");
     // Nor is a cloud runner, which someone pays for.
     if (method.startsWith('cloudRunner.')) throw new RpcError(ErrorCode.notAllowed, "Setting up or deleting the cloud runner is the user's to do, from Runs on in the app.");
+    if (method === 'threads.cloudStart' || (method === 'threads.create' && p.cloud !== undefined)) throw new RpcError(ErrorCode.notAllowed, 'Starting a thread on Cloud is the user\'s to do, from Runs on in the app.');
     if (method === 'threads.create' && p.serviceId !== undefined) throw new RpcError(ErrorCode.notAllowed, 'Starting a thread on a virtual runner is the user\'s to do, from Runs on in the app.');
     // A schedule's ceiling, and Run now's presser (schedules.ts, "Ceilings"),
     // are the caller's, never what it says: Full's is none.

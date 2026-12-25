@@ -13,12 +13,13 @@
 //       first own seq (firstOwnSeq: past a move-in note) up to Convex's
 //       mark and no further than this index sent, below a `redo` (rows
 //       there may have changed since they went up; those below haven't),
-//       in no hole. Left out whole: a thread not read whole (its move-in
+//       in no hole; one part read, no further than it was when last read
+//       to its end. Left out whole: a thread never read to its end (its move-in
 //       note may be further on), one with `again` (its file rewritten),
 //       one excluded (its rows are gone) and a held one (4). Each left out
 //       for a while has its days touched as that ends (`again` by
 //       clearRedo; part read or held by left_out, as its read ends or it's
-//       unheld), so a period cleared without it is built again with it.
+//       leftOutOver), so a period cleared without it is built again with it.
 //   (2) Rows are never less masked than Convex's copy (chunk writes its
 //       masking back, S1, and it survives a rebuild, S1b).
 //   (3) The build masks with the values known at the snapshot, and the
@@ -92,7 +93,7 @@ type BuildTotal = { built: number; empty: number; retried: number; aborted: numb
 // BuildResult's.
 // `put`: built, but not put (its dirt kept): `room` none in Convex now,
 // `refused` how Convex refused it.
-export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true; tooBig?: true; put?: true; room?: true; refused?: string };
+export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true; tooBig?: true; put?: true; room?: true; lost?: true; refused?: string };
 // `builtRev`: of a period's build (the worker's; its segment's header).
 // `uploaded`: a build that put what it built (`tb archive build --upload`).
 export type BuildResult = { buildSeq: number; builtRev?: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal; uploaded?: true } | { aborted: string } | { failed: string } | { tooBig: string };

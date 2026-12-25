@@ -1,0 +1,254 @@
+# The desktop app for Windows and Linux, ready made: for each
+# release/YYYY-MM-DD tag Mike's runner pushes (or a manual run targeting one),
+# threadbear-windows-x64.zip and threadbear-linux-x64.tar.gz go on that tag's
+# GitHub release, so nobody there needs Rust and a C++ compiler. Setup fetches
+# and checks them (scripts/app-download.mjs, docs/setup-and-updates.md).
+#
+# They aren't signed with a certificate (Mike, 24 Dec 2026: not worth paying
+# for), so what says they're his is the attestation: GitHub's own signature
+# over each file, naming this workflow on main.
+#
+# The same split as mac-release.yml: the build holds a read-only token, attest
+# runs no candidate code, and publish runs no actions, checks nothing out and
+# attaches only bytes whose digest the build reported. Each system goes its
+# own way, so one failing doesn't hold the other back.
+name: Windows and Linux release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Signed release/YYYY-MM-DD tag to package"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  target:
+    if: github.repository == 'mikecann/threadbear' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.verified.outputs.tag }}
+      commit: ${{ steps.verified.outputs.commit }}
+      tagOid: ${{ steps.verified.outputs.tagOid }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24"
+      - name: Verify the exact release tag against current main
+        id: verified
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: node runner/src/release-workflow.ts
+
+  app:
+    needs: target
+    if: github.ref == 'refs/heads/main' && needs.target.outputs.commit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, os: windows-2025, archive: threadbear-windows-x64.zip }
+          # The oldest Ubuntu GitHub has: a program needs a glibc at least as
+          # new as the one it was built with.
+          - { system: linux, os: ubuntu-22.04, archive: threadbear-linux-x64.tar.gz }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      windows: ${{ steps.built.outputs.windows }}
+      linux: ${{ steps.built.outputs.linux }}
+    steps:
+      - name: Skip a release that has this one already
+        id: todo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.target.outputs.tag }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | tr -d '\r' || true)"
+          if grep -Fqx "$ARCHIVE" <<<"$assets" && grep -Fqx "$ARCHIVE.provenance.json" <<<"$assets" && grep -Fqx "$ARCHIVE.sigstore.jsonl" <<<"$assets"; then
+            echo "$TAG already has $ARCHIVE."
+          else
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: steps.todo.outputs.yes
+        with:
+          ref: ${{ needs.target.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: steps.todo.outputs.yes
+        with:
+          ref: ${{ github.sha }}
+          path: release-tools
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: steps.todo.outputs.yes
+        with:
+          node-version: "24"
+      - name: Linux libraries
+        if: steps.todo.outputs.yes && runner.os == 'Linux'
+        timeout-minutes: 25
+        run: >-
+          release-tools/scripts/ci-apt-install.sh build-essential pkg-config libasound2-dev
+          libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev
+          libvulkan-dev
+      # Only for a re-run of this very release: one build's leftovers never go in another's.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.todo.outputs.yes
+        with:
+          path: desktop/target
+          key: desktop-release-${{ matrix.os }}-${{ hashFiles('release-tools/rust-toolchain.toml', 'release-tools/desktop/scripts/rust-toolchain.pins') }}-${{ hashFiles('desktop/Cargo.lock') }}-${{ needs.target.outputs.commit }}
+      - name: Build and pack the app
+        id: built
+        if: steps.todo.outputs.yes
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          SYSTEM: ${{ matrix.system }}
+          # Microsoft's C++ runtime goes inside the program: a new PC has none.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+        run: release-tools/desktop/scripts/pack-release.sh "$SYSTEM" "$ARCHIVE" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.todo.outputs.yes
+        with:
+          name: desktop-release-${{ matrix.system }}
+          path: ${{ runner.temp }}/out/${{ matrix.archive }}
+          retention-days: 1
+          if-no-files-found: error
+
+  attest:
+    needs: [target, app]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.target.outputs.commit && (needs.app.outputs.windows || needs.app.outputs.linux) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, archive: threadbear-windows-x64.zip }
+          - { system: linux, archive: threadbear-linux-x64.tar.gz }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    env:
+      WANT: ${{ needs.app.outputs[matrix.system] }}
+      ARCHIVE: ${{ matrix.archive }}
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - name: Fetch and verify the archive before attesting it
+        if: env.WANT
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.target.outputs.tag }}
+          SOURCE_COMMIT: ${{ needs.target.outputs.commit }}
+          TAG_OID: ${{ needs.target.outputs.tagOid }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name "desktop-release-$SYSTEM" --dir "$RUNNER_TEMP/out"
+          got="$(sha256sum "$RUNNER_TEMP/out/$ARCHIVE" | cut -d' ' -f1)"
+          [ "$got" = "$WANT" ] || exit 1
+          # Source claims come from the trusted verifier, never the build.
+          jq -cn --arg file "$ARCHIVE" --arg tag "$TAG" --arg tagOid "$TAG_OID" --arg commit "$SOURCE_COMMIT" --arg sha256 "$got" \
+            '{file:$file,tag:$tag,tagOid:$tagOid,commit:$commit,sha256:$sha256}' > "$RUNNER_TEMP/out/$ARCHIVE.provenance.json"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        if: env.WANT
+        id: provenance
+        with:
+          subject-path: |
+            ${{ runner.temp }}/out/${{ matrix.archive }}
+            ${{ runner.temp }}/out/${{ matrix.archive }}.provenance.json
+      - name: Keep the attestation beside it
+        if: env.WANT
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$RUNNER_TEMP/out/$ARCHIVE.sigstore.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: env.WANT
+        with:
+          name: desktop-release-${{ matrix.system }}-attestation
+          path: |
+            ${{ runner.temp }}/out/${{ matrix.archive }}.sigstore.jsonl
+            ${{ runner.temp }}/out/${{ matrix.archive }}.provenance.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [target, app, attest]
+    if: ${{ !cancelled() && github.repository == 'mikecann/threadbear' && github.ref == 'refs/heads/main' && needs.target.outputs.commit && (needs.app.outputs.windows || needs.app.outputs.linux) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, archive: threadbear-windows-x64.zip }
+          - { system: linux, archive: threadbear-linux-x64.tar.gz }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ needs.target.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+      WANT: ${{ needs.app.outputs[matrix.system] }}
+      ARCHIVE: ${{ matrix.archive }}
+      SYSTEM: ${{ matrix.system }}
+      EXPECTED_COMMIT: ${{ needs.target.outputs.commit }}
+      EXPECTED_TAG_OID: ${{ needs.target.outputs.tagOid }}
+    steps:
+      # No actions and nothing checked out: only GitHub's CLI and standard tools
+      # run with the write token, verifying the exact archive built above.
+      - name: Fetch and verify the archive
+        if: env.WANT
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          gh run download "$GITHUB_RUN_ID" --name "desktop-release-$SYSTEM" --dir "$out"
+          got="$(sha256sum "$out/$ARCHIVE" | cut -d' ' -f1)"
+          [ "$got" = "$WANT" ] || { echo "The archive's digest is $got, not the build's $WANT." >&2; exit 1; }
+          gh run download "$GITHUB_RUN_ID" --name "desktop-release-$SYSTEM-attestation" --dir "$out"
+          for subject in "$ARCHIVE" "$ARCHIVE.provenance.json"; do
+            gh attestation verify "$out/$subject" --bundle "$out/$ARCHIVE.sigstore.jsonl" \
+              --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/desktop-release.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+          jq -e --arg file "$ARCHIVE" --arg tag "$TAG" --arg tagOid "$EXPECTED_TAG_OID" --arg commit "$EXPECTED_COMMIT" --arg sha256 "$WANT" \
+            '.file == $file and .tag == $tag and .tagOid == $tagOid and .commit == $commit and .sha256 == $sha256' \
+            "$out/$ARCHIVE.provenance.json" >/dev/null
+      - name: Attach it to the tag's release
+        if: env.WANT
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^release/[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "Not a release/YYYY-MM-DD tag: $TAG" >&2; exit 1; }
+          current_tag=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          [ "$current_tag" = "$EXPECTED_TAG_OID" ] || { echo "The release tag moved after verification." >&2; exit 1; }
+          notes="Prebuilt apps for this release. How to check one came from here before opening it: https://github.com/mikecann/threadbear/blob/main/docs/setup-and-updates.md#the-windows-and-linux-app"
+          # Never "Latest": the Mac's and Android's workflows say so once theirs
+          # are up, as the links to releases/latest are to their files.
+          # They, or the other system here, may make the release first.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest=false \
+              || gh release view "$TAG" >/dev/null
+          fi
+          out="$RUNNER_TEMP/out"
+          gh release upload "$TAG" --clobber "$out/$ARCHIVE" "$out/$ARCHIVE.provenance.json" "$out/$ARCHIVE.sigstore.jsonl"

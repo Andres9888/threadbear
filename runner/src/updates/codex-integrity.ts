@@ -4,9 +4,10 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads';
+import { MessageChannel, receiveMessageOnPort, type MessagePort, type Worker } from 'node:worker_threads';
 import { atomicWriteFileSync } from '../fsutil.ts';
 import { spawnGateInstalled } from '../spawn-gate.ts';
+import { endWorker, startWorker } from '../worker-end.ts';
 
 // Where an install keeps the official archives it was extracted from, one
 // per pin target (`launcher`, `darwin-arm64`, ...).
@@ -264,7 +265,7 @@ export function archiveAlgorithm(pin: string): 'sha256' | 'sha512' {
 
 // An archive file's own digest and its files', read a megabyte at a time
 // through one descriptor, with that descriptor's identity.
-export async function digestArchive(file: string, algorithm: 'sha256' | 'sha512' = 'sha256'): Promise<ArchiveDigests> {
+export async function digestArchive(file: string, algorithm: 'sha256' | 'sha512' = 'sha256', stopped: () => boolean = () => false): Promise<ArchiveDigests> {
   const started = readStart();
   const fh = await fs.promises.open(file, OPEN_FLAGS);
   try {
@@ -274,7 +275,7 @@ export async function digestArchive(file: string, algorithm: 'sha256' | 'sha512'
     const tar = new TarDigests();
     await pipeline(
       fh.createReadStream({ highWaterMark: CHUNK, autoClose: false, start: 0 }),
-      new Transform({ transform(chunk: Buffer, _enc, cb) { hash.update(chunk); cb(null, chunk); } }),
+      new Transform({ transform(chunk: Buffer, _enc, cb) { if (stopped()) return cb(new Error('stopped')); hash.update(chunk); cb(null, chunk); } }),
       zlib.createGunzip({ chunkSize: 256 * 1024 }),
       new Writable({ write(chunk: Buffer, _enc, cb) { try { tar.push(chunk); cb(); } catch (e) { cb(e as Error); } } }),
     );
@@ -300,10 +301,11 @@ export async function lookAtCopy(folder: string, pins: Record<string, string>, s
   }
   let pinned = true;
   for (const [target, pin] of Object.entries(pins)) {
+    if (stopped()) return look;
     const file = path.join(folder, ARCHIVES, `${target}.tgz`);
     let a: ArchiveDigests;
     try {
-      a = await digestArchive(file, archiveAlgorithm(pin));
+      a = await digestArchive(file, archiveAlgorithm(pin), stopped);
     } catch {
       pinned = false;
       continue;
@@ -355,7 +357,7 @@ export function startJob(folder: string, pins: Record<string, string>): Job {
   const { port1, port2 } = new MessageChannel();
   let worker: Worker;
   try {
-    worker = new Worker(new URL('./codex-archive-worker.ts', import.meta.url), { workerData: { folder, pins, flag, port: port2 }, transferList: [port2], execArgv: [] });
+    worker = startWorker(new URL('./codex-archive-worker.ts', import.meta.url), { workerData: { folder, pins, flag, port: port2 }, transferList: [port2], execArgv: [] });
   } catch (e) {
     port1.close();
     port2.close();
@@ -369,7 +371,8 @@ export function startJob(folder: string, pins: Record<string, string>): Job {
       if (job.result === undefined) job.result = m instanceof Error ? m : m ? fromReply(m) : new Error('the Codex check stopped');
       if (settled) return;
       settled = true;
-      void worker.terminate();
+      // It ends by itself between two reads; one in a hung read is stopped.
+      void endWorker(worker);
       port1.close();
       if (job.result instanceof Error) reject(job.result);
       else resolve(job.result);

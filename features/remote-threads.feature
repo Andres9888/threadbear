@@ -136,11 +136,47 @@ Feature: Other runners' threads
     And the pictures of my message say "Couldn't get it from mac-mini"
     Then pressing the picture chip in my message says it couldn't show picture 1 of 1 "backblaze.png"
 
+  # One its agent shows in a reply came as its words alone, a link that
+  # opened nothing.
+  @transcript.images @remote-threads
+  Scenario: A picture in another Mac's reply shows, and opens in the viewer
+    When I open the thread "Tidy the media drive"
+    And I click the picture "backblaze.png" in the reply
+    Then the viewer shows picture 1 of 1 "backblaze.png"
+
+  @transcript.images @remote-threads
+  Scenario: A picture in another Mac's reply that couldn't be got is asked for again by a click
+    Given mac-mini's pasted pictures were never put up
+    When I open the thread "Tidy the media drive"
+    And mac-mini's pictures are put up
+    And I click the reply's picture that couldn't be got
+    And I click the picture "backblaze.png" in the reply
+    Then the viewer shows picture 1 of 1 "backblaze.png"
+
   @sidebar.row.remote @remote-threads
   Scenario: It takes a message like any other thread
     When I open the thread "Tidy the media drive"
     And I send "Keep the copies in Inbox for now"
     Then the transcript shows my message "Keep the copies in Inbox for now"
+
+  # 22 Dec 2026: the other Mac had the message, but it came back into the box
+  # under "Couldn't reach", ready to be sent twice.
+  @banner.error @remote-threads
+  Scenario: A message that arrived stays sent when Convex loses the confirmation
+    Given Convex loses the confirmation of a message that arrives
+    When I open the thread "Tidy the media drive"
+    And I send "Keep the copies in Inbox for now"
+    Then the transcript shows my message "Keep the copies in Inbox for now"
+    And once Convex gives up, the box is empty and there's no error
+    And the transcript shows my message "Keep the copies in Inbox for now" just once
+
+  @banner.error @remote-threads
+  Scenario: A message that hasn't shown up comes back with a warning that it may still arrive
+    Given Convex loses the confirmation of a message that doesn't show up
+    When I open the thread "Tidy the media drive"
+    And I send "Keep the copies in Inbox for now"
+    Then the error bar says "Convex didn't answer in time. Your message to “Tidy the media drive” hasn't shown up there, so it's back in its box. It may still arrive: look before sending it again."
+    And the composer says "Keep the copies in Inbox for now"
 
   @composer.runner @remote-threads
   Scenario: The new-thread page offers each machine, with the default starred

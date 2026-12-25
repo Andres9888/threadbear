@@ -1,18 +1,24 @@
 // The Plugins page (the rules and every word on it: core's plugins_page.rs;
 // the runner's side: docs/protocol/plugins.md). One of the activity bar's
-// views: the plugins your repos suggest and the ones you've added where the
-// threads' list is, and the one picked in the main panel.
+// views: the plugins you've added and the ones your repos suggest where the
+// threads' list is, and the one picked in the main panel. How a plugin looks
+// is look.rs, the sheet that asks what it may do is sheet.rs, and other
+// people's are listed.rs.
 //
 // All of it is there only while the runner says `ui` (its `plugins`
 // experiment). Settings > Plugins stays as it was, on its own copy of the
 // list (settings_window/plugins.rs).
 //
-// A plugin's own words are drawn as plain text, whole and wrapped: never as
-// markdown or a link, and never cut, as a cut command could hide its end.
-// Only a row's name and line in the list can end in an ellipsis, as the page
-// beside it has them in full.
+// A plugin's own words are drawn as plain text and wrapped, never as markdown
+// or a link. What it can do is never cut, as a cut command could hide its
+// end. Only a row's name and line in the list, and the picture's words, can
+// end in an ellipsis.
+mod get;
+mod listed;
+mod look;
+mod sheet;
+
 use crate::app::Threadbear;
-use crate::icons;
 use crate::mac_switch::MacSwitch;
 use crate::push_button::PushButton;
 use crate::shell::SidebarMode;
@@ -30,36 +36,64 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use threadbear_core::panel_requests::{RequestedPanel, RequestedPlace};
 use threadbear_core::plugins_page::{
-    self as rules, Act, Detail, Group, Installed, Line, MainButton, Pick, Place, Projects, Section,
-    Snapshot, VersionLine,
+    self as rules, Access, Act, Detail, Group, Installed, MainButton, Pick, Place, Projects,
+    Snapshot, Tile, VersionLine,
 };
+#[cfg(feature = "automation")]
+use threadbear_core::plugins_page::{Line, Section};
 
+const FULL: &str = "Full access";
+const SUGGESTED: &str = "Suggested";
 const ADD_TIP: &str = "Add a plugin from a folder on this computer";
+const STAY_TIP: &str = "Leave it as it is. You won't be asked again about this version";
+const ALL_TIP: &str = "See what each of these can do, and turn them all on with one yes";
+const THREAD_TIP: &str = "Go to the thread you used last that has it";
+const FOLDER_TIP: &str = "See its files, on this computer";
+const REMOVE_TIP: &str = "Take it out of Threadbear";
+const SWITCH_OFF: &str = "On. Turn it off and what it adds goes from your threads";
+const SWITCH_ON: &str = "Off. Turn it on where it was";
 /// How many projects the Add a project menu lists.
 const PROJECTS_OFFERED: usize = 8;
 
-/// The menu under Add a project, by the plugin's id.
+/// The menus that pick a project: Add a project's, for the plugin it's on, and
+/// the one for a plugin that's made.
 #[derive(Clone, Debug)]
 pub(crate) enum PluginAction {
-    AddProject { id: String, folder: String },
-    ChooseProject { id: String },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tab {
-    Suggested,
-    Installed,
+    AddProject {
+        pick: Pick,
+        folder: String,
+    },
+    ChooseProject {
+        pick: Pick,
+    },
+    /// Who a plugin that's made is for: a folder, or none for every project.
+    MakeFor {
+        folder: Option<String>,
+    },
+    ChooseMakeFor,
 }
 
 /// A request on its way for one plugin: what it is (its control spins, and
 /// the plugin's others take no clicks), and what it will have changed, shown
 /// at once over what the runner last said. It goes when the answer lands, so
 /// a refusal puts things back by itself.
+#[derive(Default)]
 struct Pending {
     what: String,
     enabled: Option<bool>,
     place: Option<Place>,
+    later: bool,
+}
+
+impl Pending {
+    fn of(what: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            ..Self::default()
+        }
+    }
 }
 
 /// The runner said no.
@@ -79,19 +113,31 @@ pub(crate) struct PluginsState {
     loaded: bool,
     /// As the runner last said it; `shown` has what's under way on top.
     list: Snapshot,
-    /// None until a tab is chosen, by a click or as the page first opens.
-    tab: Option<Tab>,
     picked: Option<Pick>,
     pending: HashMap<Pick, Pending>,
     adding: bool,
+    /// Turn on all is under way.
+    turning_all: bool,
+    /// The ones it was refused for, by folder, and why. Each is said only
+    /// while it's still suggested: an answer that was lost may have been a yes.
+    not_on: Vec<(String, String)>,
     refusal: Option<Refusal>,
-    /// Where each plugin not yet turned on would be, by its id.
-    places: HashMap<String, Place>,
+    /// The sheet that's asking, while it's up (sheet.rs).
+    sheet: Option<sheet::Up>,
+    /// Where each plugin not yet turned on would be.
+    places: HashMap<Pick, Place>,
     /// Counts `plugins.list` asks, so an older answer never replaces a newer
     /// one.
     asked: u64,
+    // Let the specs tell a refreshed list from the old one with identical labels.
+    #[cfg(feature = "automation")]
+    applied: u64,
     list_scroll: ScrollHandle,
     home_scroll: ScrollHandle,
+    /// What it starts with, while no plugin's picked (get.rs).
+    get: get::Get,
+    /// Other people's (listed.rs).
+    others: listed::Others,
 }
 
 impl PluginsState {
@@ -102,6 +148,7 @@ impl PluginsState {
             let Some(pending) = self.pending.get(&Pick::Installed(p.id.clone())) else {
                 continue;
             };
+            p.later |= pending.later;
             if let Some(on) = pending.enabled {
                 p.enabled = on;
             }
@@ -113,10 +160,6 @@ impl PluginsState {
         list
     }
 
-    fn tab(&self) -> Tab {
-        self.tab.unwrap_or(Tab::Installed)
-    }
-
     /// Whether the plugin's under way with anything, and with `what`.
     fn busy(&self, pick: &Pick, what: &str) -> (bool, bool) {
         self.pending
@@ -124,12 +167,60 @@ impl PluginsState {
             .map_or((false, false), |p| (true, p.what == what))
     }
 
+    /// The sheet comes down, and the page's own tooltips show again.
+    fn take_sheet(&mut self) -> Option<sheet::Up> {
+        crate::tips::cover(None);
+        self.sheet.take()
+    }
+
+    /// Whether what's on the sheet is still what the page would ask. Here, not
+    /// on `Up`, so the sheet needn't know the state that holds it.
+    fn still_asks(&self, up: &sheet::Up) -> bool {
+        let now = match &up.pick {
+            Some(pick) => (self.detail().filter(|(of, _)| of == pick)).and_then(|(_, d)| d.sheet),
+            None => self.together(),
+        };
+        now.as_ref() == Some(&up.sheet)
+    }
+
     /// Where a plugin being turned on would be.
-    fn place(&self, p: &Installed) -> Place {
+    fn place(&self, pick: &Pick, p: &Installed) -> Place {
         self.places
-            .get(&p.id)
+            .get(pick)
             .cloned()
             .unwrap_or_else(|| Place::of(p))
+    }
+
+    /// The plugin whose projects can be picked: one you've added, or somebody
+    /// else's you're turning on.
+    fn placed(&self, pick: &Pick) -> Option<&Installed> {
+        match pick {
+            Pick::Installed(id) => self.list.plugin(id),
+            Pick::Listed(id) => self.others.directory.plugin(id),
+            Pick::Suggested(_) => None,
+        }
+    }
+
+    /// What Turn on all would ask, while there's more than one it can turn on.
+    fn together(&self) -> Option<rules::Sheet> {
+        rules::together_sheet(&self.candidates(), &crate::files::home_dir())
+    }
+
+    /// The suggested ones it would turn on: not one being turned on already.
+    fn candidates(&self) -> Vec<&rules::Suggested> {
+        let mut of = rules::suggested_together(&self.list);
+        of.retain(|s| !self.pending.contains_key(&Pick::Suggested(s.dir.clone())));
+        of
+    }
+
+    /// What's wrong that's about no one plugin's page.
+    fn list_problem(&self) -> Option<String> {
+        let refusal = self.refusal.as_ref().filter(|r| r.pick.is_none());
+        let not_on = (self.not_on.iter()).filter(|(dir, _)| self.list.suggestion(dir).is_some());
+        let said: Vec<&str> = (refusal.map(|r| r.message.as_str()).into_iter())
+            .chain(not_on.map(|(_, why)| why.as_str()))
+            .collect();
+        (!said.is_empty()).then(|| said.join("\n"))
     }
 
     fn refused(&self, pick: &Pick) -> Option<&Refusal> {
@@ -143,26 +234,39 @@ impl PluginsState {
         let list = self.shown();
         let pick = self.picked.clone()?;
         let detail = match &pick {
-            Pick::Suggested(dir) => rules::suggested_detail(list.suggestion(dir)?),
+            Pick::Suggested(dir) => {
+                rules::suggested_detail(list.suggestion(dir)?, &crate::files::home_dir())
+            }
             Pick::Installed(id) => {
                 let p = list.plugin(id)?;
                 rules::installed_detail(
                     p,
-                    &self.place(p),
+                    &self.place(&pick, p),
                     self.refused(&pick).is_some_and(|r| r.about_place),
                     &crate::files::home_dir(),
                     &threadbear_core::sidebar::local_now(),
                 )
             }
+            Pick::Listed(id) => {
+                let place = self.place(&pick, self.placed(&pick)?);
+                let now = threadbear_core::sidebar::local_now();
+                let home = crate::files::home_dir();
+                self.others.directory.detail(id, &place, &home, &now)?
+            }
         };
         Some((pick, detail))
     }
 
-    /// The folder of what's picked, raw.
+    /// The folder of what's picked, raw. Somebody else's is Threadbear's own
+    /// copy, so its page links to where it's from.
     fn folder(&self, pick: &Pick) -> Option<String> {
         match pick {
             Pick::Suggested(dir) => Some(dir.clone()),
-            Pick::Installed(id) => self.list.plugin(id).map(|p| p.dir.clone()),
+            Pick::Installed(id) => {
+                let p = self.list.plugin(id).filter(|p| p.shared.is_none());
+                p.map(|p| p.dir.clone())
+            }
+            Pick::Listed(_) => None,
         }
         .filter(|dir| !dir.is_empty())
     }
@@ -200,6 +304,10 @@ impl Threadbear {
         let state = &mut self.plugins_page;
         state.on = list.ui;
         state.loaded = true;
+        #[cfg(feature = "automation")]
+        {
+            state.applied = state.asked;
+        }
         state.list = if list.ui { list } else { Snapshot::default() };
         // Gone since (removed elsewhere, or a suggestion that's been added).
         // One with an answer still to come is that answer's to move on from.
@@ -207,6 +315,7 @@ impl Threadbear {
             Some(pick) if state.pending.contains_key(pick) => true,
             Some(Pick::Suggested(dir)) => state.list.suggestion(dir).is_some(),
             Some(Pick::Installed(id)) => state.list.plugin(id).is_some(),
+            Some(Pick::Listed(id)) => state.on && state.others.directory.get(id).is_some(),
             None => true,
         };
         if !there {
@@ -221,33 +330,35 @@ impl Threadbear {
 
     /// How many added plugins want your OK to reach more: the dot's reason.
     pub(crate) fn plugins_needing_you(&self) -> usize {
-        self.plugins_page.list.needs_you()
+        self.plugins_page.shown().needs_you()
     }
 
-    /// The page. It opens on what needs you, if anything does. Nothing while
-    /// the runner hasn't got it.
+    /// The page. It opens on what needs you if anything does, else on what was
+    /// picked last, else on its box. Nothing while the runner hasn't got it.
     pub(crate) fn show_plugins_page(&mut self, cx: &mut Context<Self>) {
         if !self.plugins_page.on {
             return;
         }
         let state = &mut self.plugins_page;
-        let waiting = state.list.installed.iter().find(|p| p.needs_you());
-        if let Some(p) = waiting {
-            state.tab = Some(Tab::Installed);
-            state.picked = Some(Pick::Installed(p.id.clone()));
-        } else if state.tab.is_none() {
-            let suggest = state.list.installed.is_empty() && !state.list.suggested.is_empty();
-            state.tab = Some(if suggest {
-                Tab::Suggested
-            } else {
-                Tab::Installed
-            });
+        let rows = || list_rows(&state.list).into_iter().flat_map(|(_, of)| of);
+        let waiting = rows().find(|r| r.dot);
+        // An older runner has nothing to say with none picked.
+        let first = || rows().next().filter(|_| !state.list.find);
+        if let Some(row) = waiting.or_else(|| state.picked.is_none().then(first).flatten()) {
+            state.picked = Some(row.pick);
         }
         self.set_mode(SidebarMode::Plugins, cx);
         // set_mode leaves things be when the view's already up with its page.
         self.shows_home = true;
         self.load_plugins_page(cx);
+        self.load_directory(cx);
         cx.notify();
+    }
+
+    /// One plugin's page, from another window.
+    pub(crate) fn show_plugin(&mut self, id: String, cx: &mut Context<Self>) {
+        self.show_plugins_page(cx);
+        self.pick_plugin(Some(Pick::Installed(id)), cx);
     }
 
     fn pick_plugin(&mut self, pick: Option<Pick>, cx: &mut Context<Self>) {
@@ -256,6 +367,9 @@ impl Threadbear {
             state.home_scroll.set_offset(Point::default());
         }
         state.picked = pick;
+        if let Some(Pick::Listed(id)) = state.picked.clone() {
+            self.look_at_listed(&id, cx);
+        }
         cx.notify();
     }
 
@@ -284,6 +398,7 @@ impl Threadbear {
         let state = &mut self.plugins_page;
         state.pending.insert(pick.clone(), pending);
         state.refusal = None;
+        state.not_on.clear();
         // An answer still on its way was read before this.
         state.asked += 1;
         cx.notify();
@@ -305,6 +420,10 @@ impl Threadbear {
                         then(this, on_show, cx);
                     }
                     Err(e) => {
+                        // What was read of it may be what's out of date.
+                        if let Pick::Listed(id) = &pick {
+                            this.look_at_listed(id, cx);
+                        }
                         this.plugins_page.refusal = Some(Refusal {
                             pick: Some(pick),
                             message: e.message,
@@ -333,30 +452,27 @@ impl Threadbear {
             .is_some_and(|p| p.has_ui && p.projects.is_empty())
     }
 
-    /// Turn on, Trust and Allow and update: the page's blue button.
+    /// What the page's blue button does, once the sheet's been said yes to.
     fn press_plugin_main(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        let pending = |what: &str| Pending {
-            what: what.to_owned(),
-            enabled: None,
-            place: None,
-        };
         match pick.clone() {
             Pick::Suggested(dir) => {
                 let Some(s) = self.plugins_page.list.suggestion(&dir).cloned() else {
                     return;
                 };
-                let Some(digest) = s.digest else { return };
+                if s.digest.is_none() {
+                    return;
+                }
                 let had: Vec<String> = (self.plugins_page.list.installed.iter())
                     .map(|p| p.id.clone())
                     .collect();
                 self.plugin_request(
                     pick,
                     "plugins.addSuggested",
-                    json!({ "dir": s.dir, "digest": digest, "repo": s.repo }),
-                    pending("main"),
+                    s.yes(),
+                    Pending::of("main"),
                     move |this, on_show, cx| {
                         if on_show {
-                            this.show_added_plugin(&dir, s.repo, &had, cx);
+                            this.show_added_plugin(&dir, s.folders(), &had, cx);
                         }
                     },
                     cx,
@@ -366,7 +482,7 @@ impl Threadbear {
                 let Some(p) = self.plugins_page.list.plugin(&id).cloned() else {
                     return;
                 };
-                let mut place = self.plugins_page.place(&p);
+                let mut place = self.plugins_page.place(&pick, &p);
                 // Blocked says why on the button, which takes no clicks then.
                 let params = if self
                     .plugins_page
@@ -378,6 +494,7 @@ impl Threadbear {
                     rules::trust_request(&p, &place).map(|mut params| {
                         if let Some(first) = place.projects.first() {
                             params["folder"] = json!(first);
+                            params["projects"] = json!(place.projects);
                         }
                         params
                     })
@@ -385,16 +502,25 @@ impl Threadbear {
                     rules::trust_request(&p, &place)
                 };
                 let Ok(params) = params else { return };
-                // Trusting it names one project; the rest go after.
-                let more = !params["folder"].is_null() && place.projects.len() > 1;
+                let picked = !params["folder"].is_null();
+                let before = p.projects.clone();
                 self.plugin_request(
-                    pick,
+                    pick.clone(),
                     "plugins.trust",
                     params,
-                    pending("main"),
+                    Pending::of("main"),
                     move |this, _, cx| {
-                        this.plugins_page.places.remove(&id);
-                        if more {
+                        this.plugins_page.places.remove(&pick);
+                        // A runner from before `projects` took only the first,
+                        // beside the ones it had.
+                        let kept = this.plugins_page.list.plugin(&id);
+                        let short = kept.is_some_and(|p| {
+                            p.projects.len() < place.projects.len()
+                                || before
+                                    .iter()
+                                    .any(|f| p.projects.contains(f) && !place.projects.contains(f))
+                        });
+                        if picked && short {
                             place.everywhere = false;
                             this.set_plugin_place(&id, place, cx);
                         }
@@ -402,7 +528,104 @@ impl Threadbear {
                     cx,
                 );
             }
+            Pick::Listed(id) => self.press_listed(pick, id, cx),
         }
+    }
+
+    /// Turn on, for somebody else's: added, allowed and on where it was asked
+    /// about. Or Try again, for one that couldn't be fetched.
+    fn press_listed(&mut self, pick: Pick, id: String, cx: &mut Context<Self>) {
+        let state = &self.plugins_page;
+        let act = (state.detail()).and_then(|(_, d)| d.main.map(|m| m.act));
+        if act == Some(Act::LookAgain) {
+            return self.look_at_listed(&id, cx);
+        }
+        let Some(place) = state.placed(&pick).map(|p| state.place(&pick, p)) else {
+            return;
+        };
+        let Ok(params) = state.others.directory.request(&id, &place) else {
+            return;
+        };
+        self.plugin_request(
+            pick.clone(),
+            "plugins.addListed",
+            params,
+            Pending::of("main"),
+            move |this, on_show, cx| {
+                this.plugins_page.places.remove(&pick);
+                let added = this.plugins_page.list.shared(&id);
+                let added = added.map(|p| Pick::Installed(p.id.clone()));
+                if on_show {
+                    this.pick_plugin(added, cx);
+                }
+                // It's yours now, so it isn't among the new ones.
+                this.load_directory(cx);
+            },
+            cx,
+        );
+    }
+
+    /// Every suggestion the sheet listed, once it's been said yes to: one after
+    /// another, each as its own page's button would. One that's refused stays
+    /// suggested, and the list says why.
+    fn turn_on_all(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.plugins_page;
+        if state.turning_all {
+            return;
+        }
+        let asks: Vec<(String, Vec<String>, String, Value)> = (state.candidates().into_iter())
+            .map(|s| (s.dir.clone(), s.folders(), s.name.clone(), s.yes()))
+            .collect();
+        for (dir, ..) in &asks {
+            let pick = Pick::Suggested(dir.clone());
+            state.pending.insert(pick, Pending::of("main"));
+        }
+        state.turning_all = true;
+        state.refusal = None;
+        state.not_on.clear();
+        // An answer still on its way was read before this.
+        state.asked += 1;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            for (dir, folders, name, params) in asks {
+                let answer = call_action(client.clone(), "plugins.addSuggested", params).await;
+                let there = this.update(cx, |this, cx| {
+                    let pick = Pick::Suggested(dir.clone());
+                    let state = &mut this.plugins_page;
+                    state.pending.remove(&pick);
+                    match answer {
+                        Ok(v) => {
+                            let had: Vec<String> =
+                                state.list.installed.iter().map(|p| p.id.clone()).collect();
+                            let on_show = state.picked.as_ref() == Some(&pick);
+                            state.asked += 1;
+                            this.set_plugins(Snapshot::decode(&v), cx);
+                            if on_show {
+                                this.show_added_plugin(&dir, folders, &had, cx);
+                            }
+                        }
+                        Err(e) => {
+                            let why = format!("{name} isn't on: {}", e.message);
+                            state.not_on.push((dir.clone(), why));
+                        }
+                    }
+                    cx.notify();
+                });
+                if there.is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.plugins_page.turning_all = false;
+                // A folder may have changed since it was shown, and an answer
+                // that was lost may have been a yes.
+                this.load_plugins_page(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// A suggestion turned on is an installed plugin: its page there. One with
@@ -411,7 +634,7 @@ impl Threadbear {
     fn show_added_plugin(
         &mut self,
         dir: &str,
-        repo: String,
+        folders: Vec<String>,
         had: &[String],
         cx: &mut Context<Self>,
     ) {
@@ -421,22 +644,20 @@ impl Threadbear {
             .or_else(|| list.iter().find(|p| !had.contains(&p.id)));
         if let Some(p) = added.filter(|p| p.first_time()) {
             let place = Place {
-                everywhere: false,
-                projects: vec![repo],
+                everywhere: folders.is_empty(),
+                projects: folders,
             };
-            state.places.insert(p.id.clone(), place);
+            state.places.insert(Pick::Installed(p.id.clone()), place);
         }
         let added = added.map(|p| Pick::Installed(p.id.clone()));
-        state.tab = Some(Tab::Installed);
         self.pick_plugin(added, cx);
     }
 
     fn set_plugin_enabled(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
         let params = json!({ "id": id, "enabled": on });
         let pending = Pending {
-            what: "enabled".to_owned(),
             enabled: Some(on),
-            place: None,
+            ..Pending::of("enabled")
         };
         let pick = Pick::Installed(id);
         self.plugin_request(
@@ -456,9 +677,8 @@ impl Threadbear {
         };
         let params = place.request(p);
         let pending = Pending {
-            what: "place".to_owned(),
-            enabled: None,
             place: Some(place),
+            ..Pending::of("place")
         };
         let pick = Pick::Installed(id.to_owned());
         self.plugin_request(
@@ -475,27 +695,26 @@ impl Threadbear {
     /// you're still turning on, asked of the runner for one that's allowed.
     fn change_plugin_place(
         &mut self,
-        id: &str,
+        pick: &Pick,
         change: impl FnOnce(&mut Place),
         cx: &mut Context<Self>,
     ) {
         let state = &mut self.plugins_page;
-        let Some(p) = state.list.plugin(id).cloned() else {
+        let Some(p) = state.placed(pick).cloned() else {
             return;
         };
-        let pick = Pick::Installed(id.to_owned());
-        if state.pending.contains_key(&pick) {
+        if state.pending.contains_key(pick) {
             return;
         }
         let choosing = state
             .detail()
-            .is_some_and(|(of, d)| of == pick && d.choose.is_some());
+            .is_some_and(|(of, d)| of == *pick && d.choose.is_some());
         if choosing {
-            let mut place = state.place(&p);
+            let mut place = state.place(pick, &p);
             change(&mut place);
-            state.places.insert(p.id, place);
+            state.places.insert(pick.clone(), place);
             cx.notify();
-        } else {
+        } else if let Pick::Installed(id) = pick {
             let mut place = Place {
                 everywhere: p.everywhere,
                 projects: p.projects,
@@ -505,13 +724,24 @@ impl Threadbear {
         }
     }
 
-    fn go_back_plugin(&mut self, id: String, digest: String, cx: &mut Context<Self>) {
+    /// "Stay on 1.3.0": the version waiting stops asking.
+    fn put_off_plugin(&mut self, id: String, cx: &mut Context<Self>) {
+        let waiting = self.plugins_page.list.plugin(&id);
+        let Some(digest) = waiting.and_then(|p| Some(p.waiting.as_ref()?.digest.clone())) else {
+            return;
+        };
         let params = json!({ "id": id, "digest": digest });
         let pending = Pending {
-            what: format!("back:{digest}"),
-            enabled: None,
-            place: None,
+            later: true,
+            ..Pending::of("later")
         };
+        let pick = Pick::Installed(id);
+        self.plugin_request(pick, "plugins.later", params, pending, |_, _, _| {}, cx);
+    }
+
+    fn go_back_plugin(&mut self, id: String, digest: String, cx: &mut Context<Self>) {
+        let params = json!({ "id": id, "digest": digest });
+        let pending = Pending::of(format!("back:{digest}"));
         let pick = Pick::Installed(id);
         self.plugin_request(pick, "plugins.goBack", params, pending, |_, _, _| {}, cx);
     }
@@ -522,12 +752,16 @@ impl Threadbear {
             return;
         };
         let title = format!("Remove \u{201C}{}\u{201D}?", p.name);
+        let after = match &p.shared {
+            Some(_) => "You can get it again.",
+            None => "Its folder stays where it is, so you can add it again.",
+        };
         let entity = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (entity, id) = (entity.clone(), id.clone());
             alert
                 .title(title.clone())
-                .description("What it adds goes from your threads, and Threadbear forgets what you allowed and its earlier versions. Its folder stays where it is, so you can add it again.")
+                .description(format!("What it adds goes from your threads, and Threadbear forgets what you allowed and its earlier versions. {after}"))
                 .button_props(DialogButtonProps::default().ok_text("Remove").show_cancel(true))
                 .on_ok(move |_, _, cx| {
                     let id = id.clone();
@@ -541,13 +775,10 @@ impl Threadbear {
 
     fn confirmed_remove_plugin(&mut self, id: String, cx: &mut Context<Self>) {
         let params = json!({ "id": id });
-        let pending = Pending {
-            what: "remove".to_owned(),
-            enabled: None,
-            place: None,
-        };
+        let pending = Pending::of("remove");
         let pick = Pick::Installed(id);
-        self.plugin_request(pick, "plugins.remove", params, pending, |_, _, _| {}, cx);
+        let then = |this: &mut Self, _: bool, cx: &mut Context<Self>| this.load_directory(cx);
+        self.plugin_request(pick, "plugins.remove", params, pending, then, cx);
     }
 
     /// Add a folder: the folder picker, then `plugins.add`, as Settings >
@@ -598,7 +829,6 @@ impl Threadbear {
                             this.load_plugins_page(cx);
                         }
                         let id = v["plugin"]["id"].as_str().map(str::to_owned);
-                        this.plugins_page.tab = Some(Tab::Installed);
                         this.pick_plugin(id.map(Pick::Installed), cx);
                     }
                     Err(e) => {
@@ -643,7 +873,7 @@ impl Threadbear {
         )
     }
 
-    fn plugin_project_menu(&self, id: &str, taken: &[String]) -> Vec<MenuRow> {
+    fn plugin_project_menu(&self, pick: &Pick, taken: &[String]) -> Vec<MenuRow> {
         let home = crate::files::home_dir();
         let mut rows: Vec<MenuRow> = self
             .plugin_project_choices(taken)
@@ -653,7 +883,7 @@ impl Threadbear {
                     rules::shown_path(&folder, &home),
                     "folder",
                     MenuAction::Plugin(PluginAction::AddProject {
-                        id: id.to_owned(),
+                        pick: pick.clone(),
                         folder,
                     }),
                 )
@@ -665,7 +895,7 @@ impl Threadbear {
         rows.push(MenuRow::item(
             "Choose a Folder…",
             "folder.badge.plus",
-            MenuAction::Plugin(PluginAction::ChooseProject { id: id.to_owned() }),
+            MenuAction::Plugin(PluginAction::ChooseProject { pick: pick.clone() }),
         ));
         rows
     }
@@ -679,90 +909,75 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         match action {
-            PluginAction::AddProject { id, folder } => {
-                self.change_plugin_place(&id, |place| place.add(&folder), cx)
+            PluginAction::AddProject { pick, folder } => {
+                self.change_plugin_place(&pick, |place| place.add(&folder), cx)
             }
-            PluginAction::ChooseProject { id } => {
-                let paths = cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Choose".into()),
-                });
-                cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(mut paths))) = paths.await {
-                        if let Some(path) = paths.pop() {
-                            let folder = path.to_string_lossy().into_owned();
-                            this.update(cx, |this, cx| {
-                                this.change_plugin_place(&id, |place| place.add(&folder), cx)
-                            })
-                            .ok();
-                        }
-                    }
+            PluginAction::ChooseProject { pick } => {
+                Self::pick_a_folder(window, cx, move |this, folder, cx| {
+                    this.change_plugin_place(&pick, |place| place.add(&folder), cx)
                 })
-                .detach();
             }
+            PluginAction::MakeFor { folder } => self.set_make_for(folder, cx),
+            PluginAction::ChooseMakeFor => Self::pick_a_folder(window, cx, |this, folder, cx| {
+                this.set_make_for(Some(folder), cx)
+            }),
         }
         cx.notify();
     }
 
+    fn pick_a_folder(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await {
+                if let Some(path) = paths.pop() {
+                    let folder = path.to_string_lossy().into_owned();
+                    this.update(cx, |this, cx| then(this, folder, cx)).ok();
+                }
+            }
+        })
+        .detach();
+    }
+
     // ----------------------------------------------------- the page's list
 
-    /// The list where the threads' is: the page's name and Add a folder, the
-    /// two tabs, then the tab's rows in their groups.
+    /// The list where the threads' is: the page's name and Add a folder, then
+    /// the ones you've added in their groups and the ones your repos suggest.
     pub(crate) fn render_plugins_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let list = self.plugins_page.shown();
-        let tab = self.plugins_page.tab();
-        let mut rows = v_flex()
-            .px(px(OUTER_INSET + 4.))
-            .pt(px(4.))
-            .pb(px(32.))
-            .gap(px(6.));
-        if let Some(refusal) = (self.plugins_page.refusal.as_ref()).filter(|r| r.pick.is_none()) {
-            rows = rows.child(problem_line(&refusal.message, cx));
+        let mut rows = v_flex().px(px(OUTER_INSET)).pb(px(32.));
+        if list.find {
+            rows = rows.child(self.render_get_row(&p, cx));
         }
-        let note = self.plugins_note(&list, tab);
-        match tab {
-            Tab::Suggested => {
-                for (repo, of) in list.by_repo() {
-                    rows = rows.child(group_heading(format!("{repo} suggests"), &p));
-                    for s in of {
-                        rows = rows.child(self.render_plugin_card(
-                            Pick::Suggested(s.dir.clone()),
-                            [s.name.clone(), s.row_meta(), s.row_line()],
-                            false,
-                            &p,
-                            cx,
-                        ));
-                    }
-                }
-            }
-            Tab::Installed => {
-                let now = threadbear_core::sidebar::local_now();
-                for (group, of) in list.groups() {
-                    rows = rows.child(group_heading(group.label().to_owned(), &p));
-                    for plugin in of {
-                        rows = rows.child(self.render_plugin_card(
-                            Pick::Installed(plugin.id.clone()),
-                            [
-                                plugin.name.clone(),
-                                plugin.row_meta(),
-                                plugin.row_line(&now),
-                            ],
-                            group == Group::NeedsYou,
-                            &p,
-                            cx,
-                        ));
-                    }
-                }
-            }
-        }
-        if let Some(note) = note {
+        if let Some(problem) = self.plugins_page.list_problem() {
             rows = rows.child(
                 div()
-                    .px(px(LEADING - 4.))
-                    .pt(px(6.))
+                    .px(px(LEADING))
+                    .pt(px(8.))
+                    .child(look::problem_line(&problem, cx)),
+            );
+        }
+        for (name, of) in list_rows(&list) {
+            let all = (name == SUGGESTED).then(|| self.render_turn_on_all(cx));
+            rows = rows.child(group_heading(name, of.len(), all.flatten(), &p));
+            for row in of {
+                rows = rows.child(self.render_plugin_row(row, &p, cx));
+            }
+        }
+        if let Some(note) = self.plugins_note(&list) {
+            rows = rows.child(
+                div()
+                    .px(px(LEADING))
+                    .pt(px(10.))
                     .text_size(px(style::size::SIDEBAR_PREVIEW))
                     .line_height(px(18.))
                     .text_color(p.secondary)
@@ -773,7 +988,6 @@ impl Threadbear {
             .size_full()
             .bg(p.side)
             .child(self.render_plugins_header(&p, cx))
-            .child(self.render_plugins_tabs(tab, list.suggested.len(), &p, cx))
             .child(
                 div().flex_1().min_h_0().child(
                     div()
@@ -787,13 +1001,31 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// What a tab with no rows says.
-    fn plugins_note(&self, list: &Snapshot, tab: Tab) -> Option<&'static str> {
-        match tab {
-            _ if !self.plugins_page.loaded => Some("Loading…"),
-            Tab::Suggested if list.suggested.is_empty() => Some(rules::NO_SUGGESTIONS),
-            Tab::Installed if list.installed.is_empty() => Some(rules::NONE_INSTALLED),
-            _ => None,
+    /// Beside Suggested, while there's more than one it can turn on.
+    fn render_turn_on_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let busy = self.plugins_page.turning_all;
+        if !busy && self.plugins_page.together().is_none() {
+            return None;
+        }
+        let me = cx.entity().downgrade();
+        let button = PushButton::new("plugins-turn-on-all", "Turn on all", ALL_TIP)
+            .small()
+            .busy(busy)
+            .render(cx, move |_, window, cx| {
+                me.update(cx, |this, cx| this.press_turn_on_all(window, cx))
+                    .ok();
+            });
+        Some(button.into_any_element())
+    }
+
+    /// What the list says with nothing on it.
+    fn plugins_note(&self, list: &Snapshot) -> Option<&'static str> {
+        if !self.plugins_page.loaded {
+            Some("Loading…")
+        } else if list.installed.is_empty() && list.suggested.is_empty() {
+            Some(rules::NONE_YET)
+        } else {
+            None
         }
     }
 
@@ -827,138 +1059,75 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// Suggested, with how many, and Installed, the one on show underlined.
-    fn render_plugins_tabs(
-        &self,
-        now: Tab,
-        suggested: usize,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tabs = [
-            (
-                Tab::Suggested,
-                "Suggested",
-                "Plugins your repos suggest",
-                suggested,
-            ),
-            (Tab::Installed, "Installed", "Plugins you've added", 0),
-        ];
-        let (fg, secondary, faint, accent) =
-            (p.fg, p.secondary, p.faint, style::control_accent(cx));
-        h_flex()
-            .flex_none()
-            .mx(px(OUTER_INSET + LEADING))
-            .mb(px(4.))
-            .gap(px(18.))
-            .border_b_1()
-            .border_color(p.hairline)
-            .children(tabs.map(|(tab, name, tip, count)| {
-                let on = tab == now;
-                tipped!(
-                    h_flex()
-                        .gap(px(5.))
-                        .pt(px(4.))
-                        .pb(px(6.))
-                        .border_b_2()
-                        .border_color(if on { accent } else { transparent_black() })
-                        .text_size(px(13.))
-                        .line_height(px(17.))
-                        .text_color(if on { fg } else { secondary })
-                        .when(on, |s| s.font_medium())
-                        .hover(move |s| s.text_color(fg)),
-                    SharedString::from(format!("plugins-tab-{name}")),
-                    tip,
-                    gpui_kit::Role::Tab
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.plugins_page.tab = Some(tab);
-                    cx.notify();
-                }))
-                .child(name)
-                .when(count > 0, |s| {
-                    s.child(div().text_color(faint).child(count.to_string()))
-                })
-            }))
-            .into_any_element()
-    }
-
-    /// One plugin: its name and version, a quiet line under them, and the
-    /// dot on one that needs you. `words` are the three, in that order.
-    fn render_plugin_card(
-        &self,
-        pick: Pick,
-        words: [String; 3],
-        dot: bool,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let [name, meta, line] = words;
-        let lit = self.plugins_page_showing() && self.plugins_page.picked.as_ref() == Some(&pick);
-        let accent = style::control_accent(cx);
-        let hover = p.hover;
-        let key = match &pick {
+    /// One plugin: its tile, its name with a line under it, and the dot on
+    /// one that needs you.
+    fn render_plugin_row(&self, row: Row, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lit =
+            self.plugins_page_showing() && self.plugins_page.picked.as_ref() == Some(&row.pick);
+        let (hover, selected) = (p.hover, style::sidebar_selected(cx));
+        let key = match &row.pick {
             Pick::Suggested(dir) => format!("plugin-suggested-{dir}"),
             Pick::Installed(id) => format!("plugin-{id}"),
+            Pick::Listed(id) => format!("plugin-listed-{id}"),
         };
+        let pick = row.pick;
         tipped!(
             h_flex()
                 .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(9.))
+                .gap(px(12.))
+                .px(px(LEADING))
+                .py(px(8.))
                 .rounded(px(8.))
-                .bg(style::card_background(cx))
-                .border_1()
-                .border_color(if lit { accent } else { style::card_border(cx) })
+                .when(lit, |s| s.bg(selected))
                 .when(!lit, move |s| s.hover(move |s| s.bg(hover))),
             SharedString::from(key),
-            format!("Show {name}"),
+            format!("Show {}", row.name),
             gpui_kit::Role::ListItem
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.shows_home = true;
             this.pick_plugin(Some(pick.clone()), cx);
         }))
+        .child(look::tile(&row.tile, 32.))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.))
+                .gap(px(1.))
                 .child(
                     h_flex()
                         .gap(px(6.))
                         .items_baseline()
-                        .text_size(px(style::size::SIDEBAR_TITLE))
-                        .line_height(px(18.))
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .font_semibold()
+                                .text_size(px(style::size::SIDEBAR_TITLE))
+                                .line_height(px(18.))
                                 .text_color(p.fg)
-                                .child(name),
+                                .child(row.name),
                         )
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w(relative(0.7))
-                                .truncate()
-                                .text_size(px(style::size::DETAIL))
-                                .text_color(p.secondary)
-                                .child(meta),
-                        ),
+                        .when(row.full, |s| {
+                            s.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(style::size::SMALL))
+                                    .line_height(px(16.))
+                                    .text_color(p.secondary)
+                                    .child(FULL),
+                            )
+                        }),
                 )
                 .child(
                     div()
                         .truncate()
                         .text_size(px(style::size::DETAIL))
-                        .line_height(px(16.))
+                        .line_height(px(17.))
                         .text_color(p.secondary)
-                        .child(line),
+                        .child(row.line),
                 ),
         )
-        .when(dot, |s| {
+        .when(row.dot, |s| {
             s.child(
                 div()
                     .flex_none()
@@ -976,23 +1145,29 @@ impl Threadbear {
         self.home_page() == Some(SidebarMode::Plugins) && self.projects.open.is_none()
     }
 
-    /// The plugin picked, or a few words on what plugins are.
-    pub(crate) fn render_plugins_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The plugin picked, or the box that finds you one.
+    pub(crate) fn render_plugins_home(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let background = cx.theme().background;
         let body = match self.plugins_page.detail() {
             Some((pick, detail)) => self.render_plugin_detail(&pick, &detail, cx),
+            None if self.plugins_page.others.all => self.render_all_listed(cx),
+            None if self.plugins_page.list.find => self.render_get_page(window, cx),
             None => v_flex()
+                .pt(px(60.))
                 .gap(px(8.))
+                .items_center()
                 .child(page_title(rules::TITLE.to_owned()))
-                .child(
-                    quiet(cx)
-                        .max_w(px(520.))
-                        .child(if self.plugins_page.loaded {
-                            rules::ABOUT
-                        } else {
-                            "Loading…"
-                        }),
-                )
+                .child(look::quiet(cx).max_w(px(420.)).text_center().child(
+                    if self.plugins_page.loaded {
+                        rules::ABOUT
+                    } else {
+                        "Loading…"
+                    },
+                ))
                 .into_any_element(),
         };
         div()
@@ -1002,18 +1177,21 @@ impl Threadbear {
             .overflow_y_scroll()
             .track_scroll(&self.plugins_page.home_scroll)
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(860.))
-                    .px(px(26.))
-                    .pt(px(20.))
-                    .pb(px(48.))
-                    .child(body),
+                h_flex().w_full().items_start().justify_center().child(
+                    div()
+                        .w_full()
+                        .max_w(px(780.))
+                        .px(px(36.))
+                        .pt(px(30.))
+                        .pb(px(48.))
+                        .child(body),
+                ),
             )
             .into_any_element()
     }
 
-    /// `Detail`, top to bottom as core has it.
+    /// `Detail`, top to bottom: what it is and its button, anything it wants
+    /// of you, what it looks like, what it's for, then the rest of it.
     fn render_plugin_detail(
         &mut self,
         pick: &Pick,
@@ -1026,94 +1204,160 @@ impl Threadbear {
             Some((message, _)) => (None, Some(message)),
             None => (None, None),
         };
-        // Open the folder and Remove go with the blue button, or at the foot
-        // of a plugin that has more under it.
-        let foot = d.on.is_some() || d.main.is_none();
-        let mut buttons = h_flex().flex_wrap().gap(px(6.)).pt(px(4.));
-        if let Some(main) = &d.main {
-            buttons = buttons.child(self.render_plugin_main(pick, main, cx));
-        }
-        if let Some(stay) = &d.stay {
-            buttons = buttons.child(
-                PushButton::new(
-                    "plugin-stay",
-                    stay.clone(),
-                    "Leave it as it is. It keeps waiting under Needs you",
-                )
-                .render(
-                    cx,
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.pick_plugin(None, cx)),
-                ),
-            );
-        }
-        if !foot {
-            buttons = buttons.children(self.render_plugin_folder_buttons(pick, d, cx));
-        }
-        let mut page = v_flex()
-            .gap(px(12.))
-            .child(self.render_plugin_title(pick, d, cx))
-            .children(d.says.clone().map(|s| quiet(cx).child(s)))
-            .children(d.problems.iter().map(|s| problem_line(s, cx)))
-            .children(d.notes.iter().map(|s| quiet(cx).child(s.clone())))
-            .children(d.full.as_ref().map(|why| full_access_box(why, cx)))
-            .children(d.sections.iter().map(|s| section(s, cx)))
-            .children(
-                (d.choose.as_ref()).map(|c| self.render_plugin_projects(pick, c, by_place, cx)),
+        let picture = d.sketch.as_ref().map(|s| {
+            crate::highlights::tipped_as(
+                div().id("plugin-sketch").w_full(),
+                "A picture of it in a thread. What's in it is made up",
+                gpui_kit::Role::GenericContainer,
             )
-            .when(d.keeps_up, |s| s.child(keeps_up_box(cx)))
-            .when(d.main.is_some(), |s| s.child(buttons))
-            .children(by_buttons.map(|m| problem_line(&m, cx)))
+            .child(look::sketch(s, &d.tile, cx))
+        });
+        // The list on the left hasn't got it, so there's a way back here.
+        let back = matches!(pick, Pick::Listed(_))
+            .then(|| self.render_back(threadbear_core::plugins_find::ROW, cx));
+        let mut page = v_flex()
+            .w_full()
+            .gap(px(20.))
+            .children(back)
+            .child(self.render_plugin_top(pick, d, cx))
+            .children(by_buttons.map(|m| centred(look::problem_line(&m, cx))))
+            .children((d.problems.iter()).map(|s| centred(look::problem_line(s, cx))))
+            .children(
+                (d.notes.iter()).map(|s| centred(look::quiet(cx).text_center().child(s.clone()))),
+            )
+            .children((d.waits.as_ref()).map(|w| self.render_plugin_waits(pick, d, w, cx)))
+            .children(
+                (d.choose.as_ref()).map(|c| {
+                    look::card(cx).child(self.render_plugin_projects(pick, c, by_place, cx))
+                }),
+            )
+            .children(picture)
+            .children(
+                d.about
+                    .clone()
+                    .map(|words| div().text_size(px(14.)).line_height(px(21.)).child(words)),
+            )
+            .when(!d.uses.is_empty(), |s| s.child(look::uses(&d.uses, cx)))
+            .children(d.sections.iter().map(|s| look::section(s, cx)))
             .children(
                 (d.projects.as_ref()).map(|p| self.render_plugin_projects(pick, p, None, cx)),
             );
         if !d.versions.is_empty() {
             page = page.child(self.render_plugin_versions(pick, &d.versions, cx));
         }
-        page.when(foot, |s| {
-            s.child(
-                h_flex()
-                    .gap(px(6.))
-                    .pt(px(4.))
-                    .children(self.render_plugin_folder_buttons(pick, d, cx)),
-            )
-        })
-        .into_any_element()
+        page.child(self.render_plugin_foot(pick, d, cx))
+            .into_any_element()
     }
 
-    /// The name and where it's from, with its switch on the right.
-    fn render_plugin_title(&self, pick: &Pick, d: &Detail, cx: &mut Context<Self>) -> AnyElement {
-        let switch = match (d.on, pick) {
-            (Some(on), Pick::Installed(id)) => {
-                let (busy, _) = self.plugins_page.busy(pick, "enabled");
-                let tip = if on {
-                    "On. Turn it off and what it adds goes from your threads"
-                } else {
-                    "Off. Turn it on where it was"
-                };
-                let id = id.clone();
-                Some(switch(
-                    "plugin-switch",
-                    on,
-                    busy,
-                    tip,
-                    cx,
-                    move |this, on, cx| this.set_plugin_enabled(id.clone(), on, cx),
-                ))
-            }
-            _ => None,
-        };
-        h_flex()
-            .items_start()
-            .gap(px(16.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.))
-                    .child(page_title(d.title.clone()))
-                    .child(quiet(cx).child(d.subtitle.clone())),
+    /// Its tile, name and line in the middle, then what you do with it: turn
+    /// it on, or once it's on, go to a thread that has it.
+    fn render_plugin_top(&self, pick: &Pick, d: &Detail, cx: &mut Context<Self>) -> AnyElement {
+        let mut buttons = h_flex()
+            .pt(px(14.))
+            .gap(px(12.))
+            .items_center()
+            .justify_center();
+        // One that's waiting has its button in the box that says for what.
+        let main = d.main.as_ref().filter(|_| d.waits.is_none());
+        if let Some(main) = main {
+            buttons = buttons.child(self.render_plugin_main(pick, main, cx));
+        }
+        let thread = self.plugin_thread(pick, d);
+        let has_thread = thread.is_some();
+        if let Some(thread) = thread {
+            buttons = buttons.child(self.render_plugin_thread_button(pick, thread, cx));
+        }
+        if let (Some(on), Pick::Installed(id)) = (d.on, pick) {
+            let (busy, _) = self.plugins_page.busy(pick, "enabled");
+            let tip = if on { SWITCH_OFF } else { SWITCH_ON };
+            let id = id.clone();
+            buttons = buttons.child(switch(
+                "plugin-switch",
+                on,
+                busy,
+                tip,
+                cx,
+                move |this, on, cx| this.set_plugin_enabled(id.clone(), on, cx),
+            ));
+        }
+        let full = d.full.then(|| {
+            crate::highlights::tipped_as(
+                div()
+                    .id("plugin-full")
+                    .flex_none()
+                    .px(px(7.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(style::needs_you_text(cx).opacity(0.5))
+                    .text_size(px(style::size::SMALL))
+                    .line_height(px(17.))
+                    .text_color(style::needs_you_text(cx)),
+                rules::FULL_ACCESS,
+                gpui_kit::Role::GenericContainer,
             )
-            .children(switch)
+            .child(FULL)
+        });
+        v_flex()
+            .w_full()
+            .items_center()
+            .child(look::tile(&d.tile, 68.))
+            .child(
+                h_flex()
+                    .max_w_full()
+                    .pt(px(12.))
+                    .gap(px(9.))
+                    .items_center()
+                    .justify_center()
+                    .child(page_title(d.title.clone()).min_w_0())
+                    .children(full),
+            )
+            .children(d.line.clone().map(|line| {
+                div()
+                    .pt(px(2.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_center()
+                    .text_color(style::secondary_text(cx))
+                    .child(line)
+            }))
+            .children((d.shared.as_ref()).map(|s| listed::render_owner(s, cx)))
+            .when(main.is_some() || has_thread || d.on.is_some(), |s| {
+                s.child(buttons)
+            })
+            .into_any_element()
+    }
+
+    /// What it wants, how things stand till you say, and the two answers.
+    fn render_plugin_waits(
+        &self,
+        pick: &Pick,
+        d: &Detail,
+        waits: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut buttons = h_flex().flex_wrap().gap(px(8.));
+        if let Some(main) = &d.main {
+            buttons = buttons.child(self.render_plugin_main(pick, main, cx));
+        }
+        if let (Some(stay), Pick::Installed(id)) = (&d.stay, pick) {
+            let (busy, spinning) = self.plugins_page.busy(pick, "later");
+            let id = id.clone();
+            buttons = buttons.child(
+                PushButton::new("plugin-stay", stay.clone(), STAY_TIP)
+                    .busy(spinning)
+                    .render(
+                        cx,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if !busy {
+                                this.put_off_plugin(id.clone(), cx);
+                            }
+                        }),
+                    ),
+            );
+        }
+        look::card(cx)
+            .child(div().child(waits.to_owned()))
+            .child(buttons)
             .into_any_element()
     }
 
@@ -1123,81 +1367,115 @@ impl Threadbear {
         main: &MainButton,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        debug_assert_eq!(
-            main.act == Act::AddSuggested,
-            matches!(pick, Pick::Suggested(_))
-        );
+        debug_assert!(match pick {
+            Pick::Suggested(_) => main.act == Act::AddSuggested,
+            Pick::Installed(_) => main.act == Act::Trust,
+            Pick::Listed(_) => matches!(main.act, Act::AddListed | Act::LookAgain),
+        });
         let (busy, spinning) = self.plugins_page.busy(pick, "main");
+        let spinning = spinning || main.spins;
         let pick = pick.clone();
         let can = main.blocked.is_none() && !busy;
-        let (fill, ink) = (style::control_accent(cx), style::on_accent_text(cx));
-        tipped!(
-            h_flex()
-                .flex_none()
-                .h(px(24.))
-                .px(px(12.5))
-                .gap(px(5.))
-                .rounded(px(5.))
-                .items_center()
-                .text_size(px(13.))
-                .line_height(px(style::natural_line(13.)))
-                .whitespace_nowrap()
-                .bg(fill)
-                .text_color(ink)
-                .when(!can, |s| s.opacity(0.5))
-                .when(can, |s| s.hover(|s| s.opacity(0.9))),
-            "plugin-main",
-            main.tip.clone()
-        )
-        .when(can, |s| {
-            s.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.press_plugin_main(pick.clone(), cx)
-            }))
-        })
-        .when(spinning, |s| {
-            s.child(Spinner::new().color(ink).with_size(px(11.)))
-        })
-        .child(main.label)
-        .into_any_element()
+        blue_button("plugin-main", main.tip.clone(), can, spinning, cx)
+            .h(px(30.))
+            .px(px(20.))
+            .rounded(px(7.))
+            .font_semibold()
+            .when(can, |s| {
+                s.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.press_plugin_button(pick.clone(), window, cx)
+                }))
+            })
+            .child(main.label)
+            .into_any_element()
     }
 
-    /// Open the folder, and Remove on one that's been added.
-    fn render_plugin_folder_buttons(
+    /// The thread to see it in: the one used last that has it, on this Mac.
+    fn plugin_thread(&self, pick: &Pick, d: &Detail) -> Option<String> {
+        let Pick::Installed(id) = pick else {
+            return None;
+        };
+        let p = self.plugins_page.list.plugin(id)?;
+        if d.on != Some(true) {
+            return None;
+        }
+        self.threads
+            .values()
+            .filter(|t| !t.is_remote() && !t.is_archived() && p.in_thread(t))
+            .max_by_key(|t| t.activity_ms())
+            .map(|t| t.id.clone())
+    }
+
+    fn render_plugin_thread_button(
         &self,
         pick: &Pick,
-        d: &Detail,
+        thread: String,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut out = Vec::new();
+    ) -> AnyElement {
+        let panel = match pick {
+            Pick::Installed(id) => (self.plugins_page.list.plugin(id)).and_then(|p| p.panel_id()),
+            Pick::Suggested(_) | Pick::Listed(_) => None,
+        };
+        PushButton::new("plugin-thread", "Open a thread with it", THREAD_TIP).render(
+            cx,
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_thread_from_page(thread.clone(), window, cx);
+                let has = this.threads.get(&thread).cloned().zip(panel.clone());
+                if let Some((t, panel)) = has {
+                    this.show_requested(
+                        &RequestedPanel::Section(panel),
+                        &RequestedPlace::Usual,
+                        &t,
+                        cx,
+                    );
+                }
+            }),
+        )
+    }
+
+    /// Where it's from and its version, then its folder and Remove, all quiet.
+    fn render_plugin_foot(&self, pick: &Pick, d: &Detail, cx: &mut Context<Self>) -> AnyElement {
+        let from = match (&d.shared, &d.version) {
+            (Some(shared), version) => listed::render_source(shared, version.as_ref(), cx),
+            (None, Some(version)) => div()
+                .min_w_0()
+                .child(format!("{} \u{00B7} {version}", d.from))
+                .into_any_element(),
+            (None, None) => div().min_w_0().child(d.from.clone()).into_any_element(),
+        };
+        let mut foot = h_flex()
+            .w_full()
+            .pt(px(6.))
+            .flex_wrap()
+            .justify_center()
+            .gap(px(12.))
+            .text_size(px(style::size::DETAIL))
+            .line_height(px(17.))
+            .text_color(style::secondary_text(cx))
+            .child(from);
         if let Some(dir) = self.plugins_page.folder(pick) {
-            out.push(
-                PushButton::new(
-                    "plugin-folder",
-                    "Open the folder",
-                    "See its files, on this computer",
-                )
-                .render(cx, move |_, _, cx| {
-                    crate::files::reveal(&dir, crate::open_gate::Origin::ThisMac, cx)
-                }),
+            foot = foot.child(
+                quiet_link("plugin-folder", FOLDER_TIP, false, cx)
+                    .on_click(move |_, _, cx| {
+                        crate::files::reveal(&dir, crate::open_gate::Origin::ThisMac, cx)
+                    })
+                    .child("Open the folder"),
             );
         }
         if let (true, Pick::Installed(id)) = (d.removable, pick) {
             let (busy, spinning) = self.plugins_page.busy(pick, "remove");
             let id = id.clone();
-            out.push(
-                PushButton::new("plugin-remove", "Remove", "Take it out of Threadbear")
-                    .busy(spinning)
-                    .render(
-                        cx,
-                        cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            if !busy {
-                                this.remove_plugin(id.clone(), window, cx);
-                            }
-                        }),
-                    ),
+            foot = foot.child(
+                quiet_link("plugin-remove", REMOVE_TIP, spinning, cx)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if !busy {
+                            this.remove_plugin(id.clone(), window, cx);
+                        }
+                    }))
+                    .child("Remove"),
             );
         }
-        out
+        foot.into_any_element()
     }
 
     /// Where it's on, or will be: everywhere if it can be, else the projects
@@ -1209,14 +1487,11 @@ impl Threadbear {
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Pick::Installed(id) = pick else {
-            return div().into_any_element();
-        };
         let (busy, placing) = self.plugins_page.busy(pick, "place");
         let home = crate::files::home_dir();
-        let mut rows = v_flex().child(heading(at.title, cx));
+        let mut rows = v_flex().w_full().child(look::heading(at.title));
         if let Some(everywhere) = at.everywhere {
-            let of = id.clone();
+            let of = pick.clone();
             let tip = if everywhere {
                 "On in every thread. Turn it off to pick projects"
             } else {
@@ -1240,9 +1515,9 @@ impl Threadbear {
         }
         if at.everywhere != Some(true) {
             for folder in &at.folders {
-                rows = rows.child(self.render_plugin_project(id, folder, busy, &home, cx));
+                rows = rows.child(self.render_plugin_project(pick, folder, busy, &home, cx));
             }
-            let (menu_id, taken) = (id.clone(), at.folders.clone());
+            let (of, taken) = (pick.clone(), at.folders.clone());
             let add = PushButton::new(
                 "plugin-add-project",
                 "Add a project",
@@ -1254,7 +1529,7 @@ impl Threadbear {
                 cx,
                 cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if !busy {
-                        let rows = this.plugin_project_menu(&menu_id, &taken);
+                        let rows = this.plugin_project_menu(&of, &taken);
                         this.open_menu(None, rows, ev.position(), false, window, cx);
                     }
                 }),
@@ -1263,16 +1538,16 @@ impl Threadbear {
                 row(cx)
                     .items_center()
                     .child(add)
-                    .children(at.note.map(|n| quiet(cx).flex_1().min_w_0().child(n))),
+                    .children(at.note.map(|n| look::quiet(cx).flex_1().min_w_0().child(n))),
             );
         }
-        rows.children(refused.map(|m| div().pt(px(6.)).child(problem_line(&m, cx))))
+        rows.children(refused.map(|m| div().pt(px(6.)).child(look::problem_line(&m, cx))))
             .into_any_element()
     }
 
     fn render_plugin_project(
         &self,
-        id: &str,
+        pick: &Pick,
         folder: &str,
         busy: bool,
         home: &str,
@@ -1281,7 +1556,7 @@ impl Threadbear {
         let name = rules::exact(&threadbear_core::inbox::folder_name(folder));
         let secondary = style::secondary_text(cx);
         let hover = style::hover_fill(cx);
-        let (of, gone) = (id.to_owned(), folder.to_owned());
+        let (of, gone) = (pick.clone(), folder.to_owned());
         let cross = tipped!(
             div()
                 .flex_none()
@@ -1305,7 +1580,7 @@ impl Threadbear {
             .items_center()
             .child(div().flex_none().max_w(relative(0.5)).child(name))
             .child(
-                quiet(cx)
+                look::quiet(cx)
                     .flex_1()
                     .min_w_0()
                     .child(rules::shown_path(folder, home)),
@@ -1326,7 +1601,8 @@ impl Threadbear {
         };
         let secondary = style::secondary_text(cx);
         v_flex()
-            .child(heading("Versions", cx))
+            .w_full()
+            .child(look::heading("Versions"))
             .children(lines.iter().enumerate().map(|(i, v)| {
                 let button = v.button.clone().map(|(label, tip)| {
                     let (busy, spinning) =
@@ -1357,7 +1633,7 @@ impl Threadbear {
                                 div().text_color(secondary).child(format!("\u{00B7} {n}"))
                             })),
                     )
-                    .child(quiet(cx).flex_none().child(v.when.clone()))
+                    .child(look::quiet(cx).flex_none().child(v.when.clone()))
                     .children(button)
             }))
             .into_any_element()
@@ -1365,58 +1641,92 @@ impl Threadbear {
 
     // ---------------------------------------------------------- the dump
 
-    /// The page in the dump: the rows as they're drawn, and the main panel
-    /// from the same `Detail` it's drawn from.
+    /// The page in the dump: the rows as they're drawn, the main panel from
+    /// the same `Detail` it's drawn from, and the sheet that's up.
     #[cfg(feature = "automation")]
     pub(crate) fn plugins_dump(&self) -> Value {
         let state = &self.plugins_page;
         let list = state.shown();
-        let now = threadbear_core::sidebar::local_now();
-        let row = |pick: Pick, name: &str, meta: String, line: String, dot: bool| json!({ "name": name, "meta": meta, "line": line, "dot": dot, "picked": state.picked == Some(pick) });
-        let tab = state.tab();
-        let groups: Vec<Value> = match tab {
-            Tab::Suggested => (list.by_repo().into_iter())
-                .map(|(repo, of)| {
-                    let rows: Vec<Value> = (of.into_iter())
-                        .map(|s| {
-                            let pick = Pick::Suggested(s.dir.clone());
-                            row(pick, &s.name, s.row_meta(), s.row_line(), false)
-                        })
-                        .collect();
-                    json!({ "name": format!("{repo} suggests"), "rows": rows })
-                })
-                .collect(),
-            Tab::Installed => (list.groups().into_iter())
-                .map(|(group, of)| {
-                    let rows: Vec<Value> = (of.into_iter())
-                        .map(|p| {
-                            let pick = Pick::Installed(p.id.clone());
-                            let dot = group == Group::NeedsYou;
-                            row(pick, &p.name, p.row_meta(), p.row_line(&now), dot)
-                        })
-                        .collect();
-                    json!({ "name": group.label(), "rows": rows })
-                })
-                .collect(),
-        };
+        let groups: Vec<Value> = list_rows(&list)
+            .into_iter()
+            .map(|(name, of)| {
+                let rows: Vec<Value> = of
+                    .into_iter()
+                    .map(|r| {
+                        let picked = state.picked.as_ref() == Some(&r.pick);
+                        json!({ "name": r.name, "line": r.line, "full": r.full, "dot": r.dot, "picked": picked })
+                    })
+                    .collect();
+                json!({ "name": name, "rows": rows })
+            })
+            .collect();
+        let detail = state.detail();
+        // `current`: still what the page would ask.
+        let sheet = (state.sheet.as_ref()).map(|up| sheet_dump(&up.sheet, state.still_asks(up)));
+        let thread = (detail.as_ref()).and_then(|(pick, d)| self.plugin_thread(pick, d));
         json!({
             "on": state.on,
             "loaded": state.loaded,
-            "tab": if tab == Tab::Suggested { "Suggested" } else { "Installed" },
-            "suggested": list.suggested.len(),
+            "listRevision": (state.applied == state.asked).then_some(state.applied),
             "groups": groups,
-            "note": self.plugins_note(&list, tab),
-            "detail": state.detail().map(|(_, d)| detail_dump(&d)),
-            "refusal": state.refusal.as_ref().map(|r| json!({ "message": r.message, "byProjects": r.about_place })),
+            "note": self.plugins_note(&list),
+            "detail": detail.map(|(_, d)| detail_dump(&d)),
+            "thread": thread,
+            "sheet": sheet,
+            "refusal": state.refusal.as_ref().map(|r| json!({ "message": r.message, "byProjects": r.about_place }))
+                .or_else(|| state.list_problem().map(|said| json!({ "message": said, "byProjects": false }))),
             "busy": state.pending.values().map(|p| p.what.as_str()).collect::<Vec<_>>(),
             "adding": state.adding,
+            "turningAll": state.turning_all,
+            "get": self.get_dump(),
+            "others": self.others_dump(),
         })
     }
 }
 
-/// `Detail` for the dump: each line as its words read.
+/// A row of the list, as it's drawn.
+struct Row {
+    pick: Pick,
+    tile: Tile,
+    name: String,
+    line: String,
+    full: bool,
+    dot: bool,
+}
+
+/// The list, each group with its rows.
+fn list_rows(list: &Snapshot) -> Vec<(&'static str, Vec<Row>)> {
+    let mut out: Vec<(&'static str, Vec<Row>)> = list
+        .groups()
+        .into_iter()
+        .map(|(group, of)| {
+            let rows = of.into_iter().map(|p| Row {
+                pick: Pick::Installed(p.id.clone()),
+                tile: p.page.tile(),
+                name: p.name.clone(),
+                line: p.row_line(),
+                full: p.full(),
+                dot: group == Group::NeedsYou,
+            });
+            (group.label(), rows.collect())
+        })
+        .collect();
+    if !list.suggested.is_empty() {
+        let rows = list.suggested.iter().map(|s| Row {
+            pick: Pick::Suggested(s.dir.clone()),
+            tile: s.page.tile(),
+            name: s.name.clone(),
+            line: s.row_line(),
+            full: s.access == Access::Full,
+            dot: false,
+        });
+        out.push((SUGGESTED, rows.collect()));
+    }
+    out
+}
+
 #[cfg(feature = "automation")]
-fn detail_dump(d: &Detail) -> Value {
+fn sections_dump(sections: &[Section]) -> Value {
     let line = |l: &Line| {
         let words = [
             l.new.then_some("+"),
@@ -1426,27 +1736,59 @@ fn detail_dump(d: &Detail) -> Value {
         ];
         json!({
             "text": words.into_iter().flatten().collect::<Vec<_>>().join(" "),
-            "side": l.side,
             "note": l.note,
         })
     };
+    json!(sections
+        .iter()
+        .map(|s| json!({
+            "title": s.title,
+            "lines": s.lines.iter().map(line).collect::<Vec<_>>(),
+            "notes": s.notes,
+        }))
+        .collect::<Vec<_>>())
+}
+
+#[cfg(feature = "automation")]
+fn sheet_dump(s: &rules::Sheet, current: bool) -> Value {
+    json!({
+        "title": s.title,
+        "from": s.from,
+        "full": s.full,
+        "sections": sections_dump(&s.sections),
+        "cannot": s.cannot,
+        "notes": s.notes,
+        "confirm": s.confirm,
+        "tip": s.confirm_tip,
+        "current": current,
+    })
+}
+
+/// `Detail` for the dump: each line as its words read.
+#[cfg(feature = "automation")]
+fn detail_dump(d: &Detail) -> Value {
     let projects =
         |p: &Projects| json!({ "everywhere": p.everywhere, "folders": p.folders, "note": p.note });
     json!({
         "title": d.title,
-        "subtitle": d.subtitle,
-        "says": d.says,
+        "icon": d.tile.icon,
+        "line": d.line,
+        "full": d.full,
+        "waits": d.waits,
         "problems": d.problems,
         "notes": d.notes,
-        "full": d.full,
-        "sections": d.sections.iter().map(|s| json!({
-            "title": s.title,
-            "lines": s.lines.iter().map(line).collect::<Vec<_>>(),
-            "notes": s.notes,
-        })).collect::<Vec<_>>(),
-        "keepsUp": d.keeps_up,
+        "about": d.about,
+        "uses": d.uses.iter().map(|u| u.text.as_str()).collect::<Vec<_>>(),
+        "sketch": d.sketch.as_ref().map(|s| json!({
+            "buttons": s.buttons, "checks": s.checks,
+            "panel": s.panel.as_ref().map(|p| json!({
+                "title": p.title, "summary": p.summary, "shows": p.shows,
+                "rows": p.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(),
+            })),
+        })),
+        "sections": sections_dump(&d.sections),
         "choose": d.choose.as_ref().map(projects),
-        "main": d.main.as_ref().map(|m| json!({ "label": m.label, "tip": m.tip, "blocked": m.blocked })),
+        "main": d.main.as_ref().map(|m| json!({ "label": m.label, "tip": m.tip, "blocked": m.blocked, "spins": m.spins })),
         "stay": d.stay,
         "on": d.on,
         "projects": d.projects.as_ref().map(projects),
@@ -1455,45 +1797,63 @@ fn detail_dump(d: &Detail) -> Value {
             "button": v.button.as_ref().map(|(label, _)| label),
             "tip": v.button.as_ref().map(|(_, tip)| tip),
         })).collect::<Vec<_>>(),
+        "from": d.from,
+        "sharedBy": d.shared.as_ref().map(|s| s.by.as_str()),
+        "version": d.version,
     })
 }
 
 // ---------------------------------------------------------------- the parts
 
-/// What a section's words are drawn in.
-const TEXT: f32 = 13.;
-const TEXT_LINE: f32 = 19.;
-
 fn page_title(words: String) -> Div {
     div()
-        .text_size(px(18.))
-        .line_height(px(24.))
+        .text_size(px(22.))
+        .line_height(px(30.))
         .font_semibold()
+        .text_center()
         .child(words)
 }
 
-fn quiet(cx: &App) -> Div {
-    div()
-        .text_size(px(style::size::LABEL))
-        .line_height(px(18.))
-        .text_color(style::secondary_text(cx))
+fn centred(what: impl IntoElement) -> Div {
+    h_flex().w_full().justify_center().child(what)
 }
 
-fn heading(title: &'static str, cx: &App) -> Div {
-    quiet(cx).pt(px(4.)).pb(px(6.)).child(title)
-}
-
-fn group_heading(title: String, p: &Palette) -> Div {
-    div()
-        .px(px(LEADING - 4.))
-        .pt(px(8.))
-        .text_size(px(style::size::DETAIL))
+/// A group's name, a line across, and how many are in it.
+/// `button` goes before the count, so the counts line up down the list.
+fn group_heading(
+    title: &'static str,
+    count: usize,
+    button: Option<AnyElement>,
+    p: &Palette,
+) -> Div {
+    h_flex()
+        .px(px(LEADING))
+        .pt(px(18.))
+        .pb(px(6.))
+        .gap(px(10.))
+        // On a narrow list the button goes under the title, not off the edge.
+        .flex_wrap()
+        .items_center()
+        .text_size(px(style::size::SIDEBAR_HEADING))
         .line_height(px(16.))
         .text_color(p.secondary)
-        .child(title)
+        .child(div().flex_none().font_medium().child(title))
+        .child(div().flex_1().h(px(1.)).bg(p.hairline))
+        .child(
+            h_flex()
+                .flex_none()
+                .gap(px(10.))
+                .items_center()
+                .children(button)
+                .child(
+                    div()
+                        .text_size(px(style::size::SIDEBAR_META))
+                        .child(count.to_string()),
+                ),
+        )
 }
 
-/// A line of a section, under a hairline.
+/// A line of a list with something at the end of it, under a hairline.
 fn row(cx: &App) -> Div {
     h_flex()
         .w_full()
@@ -1502,138 +1862,65 @@ fn row(cx: &App) -> Div {
         .gap(px(14.))
         .border_t_1()
         .border_color(style::hairline(cx))
-        .text_size(px(TEXT))
-        .line_height(px(TEXT_LINE))
+        .text_size(px(13.))
+        .line_height(px(19.))
 }
 
-fn section(s: &Section, cx: &App) -> AnyElement {
-    v_flex()
-        .child(heading(s.title, cx))
-        .children(s.lines.iter().map(|l| section_line(l, cx)))
-        .children(s.notes.iter().map(|n| quiet(cx).pb(px(4.)).child(*n)))
-        .into_any_element()
+/// The accent's button. `can` is whether it takes a click, which the caller
+/// gives it.
+fn blue_button(
+    id: &'static str,
+    tip: String,
+    can: bool,
+    spinning: bool,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    let (fill, ink) = (style::control_accent(cx), style::on_accent_text(cx));
+    tipped!(
+        h_flex()
+            .flex_none()
+            .h(px(24.))
+            .px(px(12.5))
+            .gap(px(6.))
+            .rounded(px(5.))
+            .items_center()
+            .justify_center()
+            .text_size(px(13.))
+            .line_height(px(style::natural_line(13.)))
+            .whitespace_nowrap()
+            .bg(fill)
+            .text_color(ink)
+            .when(!can, |s| s.opacity(0.5))
+            .when(can, |s| s.hover(|s| s.opacity(0.9))),
+        id,
+        tip
+    )
+    .when(spinning, |s| {
+        s.child(Spinner::new().color(ink).with_size(px(11.)))
+    })
 }
 
-/// The words, the title and the code in one run of text, so they wrap as a
-/// sentence does and nothing is ever cut. A message goes in a box under it.
-fn section_line(l: &Line, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (base, mono) = (theme.font_family.clone(), theme.mono_font_family.clone());
-    let color = if l.new {
-        style::added_text(cx)
-    } else {
-        style::label_text(cx)
-    };
-    let mut text = String::new();
-    let mut runs: Vec<TextRun> = Vec::new();
-    let mut add = |words: &str, face: Font| {
-        let words = if text.is_empty() {
-            words.to_owned()
-        } else {
-            format!(" {words}")
-        };
-        text.push_str(&words);
-        runs.push(TextRun {
-            len: words.len(),
-            font: face,
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        });
-    };
-    if l.new {
-        add("+", font(base.clone()));
-    }
-    if !l.text.is_empty() {
-        add(&l.text, font(base.clone()));
-    }
-    if let Some(strong) = &l.strong {
-        add(strong, font(base).bold());
-    }
-    if let Some(code) = l.code.as_ref().filter(|_| !l.block) {
-        add(code, font(mono.clone()));
-    }
-    let boxed = l.code.as_ref().filter(|_| l.block).map(|code| {
-        div()
-            .mt(px(4.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(6.))
-            .bg(style::code_background(cx))
-            .font_family(mono)
-            .text_size(px(12.))
-            .line_height(px(18.))
-            .child(code.clone())
-    });
-    row(cx)
-        .items_start()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(StyledText::new(text).with_runs(runs))
-                .children(boxed)
-                .children(l.note.clone().map(|n| quiet(cx).child(n))),
-        )
-        .children(l.side.clone().map(|side| {
-            quiet(cx)
-                .flex_none()
-                .max_w(relative(0.45))
-                .text_right()
-                .child(side)
-        }))
-        .into_any_element()
-}
-
-/// Something wrong, or the runner's own words for why not.
-fn problem_line(words: &str, cx: &App) -> AnyElement {
-    let color = style::needs_you_text(cx);
-    h_flex()
-        .items_start()
-        .gap(px(6.))
-        .text_size(px(style::size::LABEL))
-        .line_height(px(18.))
-        .text_color(color)
-        .child(
-            div().flex_none().pt(px(2.)).child(
-                icons::symbol("exclamationmark.triangle")
-                    .with_size(px(13.))
-                    .text_color(color),
-            ),
-        )
-        .child(div().flex_1().min_w_0().child(rules::message(words)))
-        .into_any_element()
-}
-
-fn full_access_box(why: &[String], cx: &App) -> AnyElement {
-    v_flex()
-        .px(px(14.))
-        .py(px(10.))
-        .gap(px(4.))
-        .rounded(px(8.))
-        .bg(style::warning_fill(cx))
-        .border_1()
-        .border_color(style::needs_you_text(cx).opacity(0.35))
-        .text_size(px(TEXT))
-        .line_height(px(TEXT_LINE))
-        .child(div().font_semibold().child(rules::FULL_ACCESS))
-        .children(why.iter().map(|w| div().child(w.clone())))
-        .into_any_element()
-}
-
-fn keeps_up_box(cx: &App) -> AnyElement {
-    div()
-        .px(px(14.))
-        .py(px(10.))
-        .rounded(px(8.))
-        .bg(style::card_background(cx))
-        .border_1()
-        .border_color(style::card_border(cx))
-        .text_size(px(TEXT))
-        .line_height(px(TEXT_LINE))
-        .child(rules::KEEPS_UP)
-        .into_any_element()
+/// Underlined words at the foot, in the colour of what's round them.
+fn quiet_link(
+    id: &'static str,
+    tip: &'static str,
+    spinning: bool,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    let (ink, fg) = (style::secondary_text(cx), style::label_text(cx));
+    tipped!(
+        h_flex()
+            .flex_none()
+            .gap(px(5.))
+            .items_center()
+            .underline()
+            .hover(move |s| s.text_color(fg)),
+        id,
+        tip
+    )
+    .when(spinning, |s| {
+        s.child(Spinner::new().color(ink).with_size(px(10.)))
+    })
 }
 
 /// A switch with its tooltip, which moves at once and takes no more clicks
@@ -1670,6 +1957,7 @@ fn switch(
 pub(crate) fn automation(
     app: &Entity<Threadbear>,
     cmd: &Value,
+    window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
     if !app.read(cx).plugins_page.on {
@@ -1678,13 +1966,85 @@ pub(crate) fn automation(
     if let Some(dir) = cmd["add"].as_str() {
         app.update(cx, |t, cx| t.add_plugin_folder(dir.to_owned(), cx));
     }
+    if let Some(words) = cmd["wish"].as_str() {
+        app.update(cx, |t, cx| t.set_wish(words, window, cx));
+    }
+    if let Some(folder) = cmd["makeFor"].as_str() {
+        app.update(cx, |t, cx| t.set_make_for(Some(folder.to_owned()), cx));
+    }
     if let Some(folder) = cmd["project"].as_str() {
-        let Some(Pick::Installed(id)) = app.read(cx).plugins_page.picked.clone() else {
-            return Err("no added plugin is picked".into());
+        let Some(pick) = app.read(cx).plugins_page.picked.clone() else {
+            return Err("no plugin is picked".into());
         };
         app.update(cx, |t, cx| {
-            t.change_plugin_place(&id, |place| place.add(folder), cx)
+            t.change_plugin_place(&pick, |place| place.add(folder), cx)
         });
     }
     Ok(json!("ok"))
+}
+
+/// Turn on all ran off the edge of a list as narrow as Mike keeps his
+/// (24 Dec).
+#[cfg(all(test, feature = "automation"))]
+mod heading_tests {
+    use super::group_heading;
+    use crate::sidebar::palette;
+    use gpui_kit::prelude::*;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        div, px, size, Bounds, Context, Pixels, Point, TestAppContext, TestSupportExt as _, Window,
+        WindowBounds, WindowOptions,
+    };
+
+    struct List;
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let button = div()
+                .id("all")
+                .test_support()
+                .aria_label("Turn on all")
+                .flex_none()
+                .w(px(76.))
+                .h(px(20.));
+            let button = Some(button.into_any_element());
+            div()
+                .size_full()
+                .child(group_heading("Suggested", 18, button, &palette(cx)))
+        }
+    }
+
+    fn button_in_a_list(width: f32, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        let window = cx.update(|cx| {
+            let bounds = Bounds {
+                origin: Point::default(),
+                size: size(px(width), px(120.)),
+            };
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| List))
+                .expect("a test window")
+                .0
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let drawn = window.find_all_by_label("Turn on all").into_iter().next();
+            drawn.expect("the button").bounds()
+        })
+        .expect("the test window")
+    }
+
+    #[gpui_kit::test]
+    fn the_button_goes_under_the_title_before_it_goes_off_the_edge(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let wide = button_in_a_list(400., cx);
+        let narrow = button_in_a_list(174., cx);
+        assert!(narrow.right() <= px(174.), "{narrow:?} is off the edge");
+        assert!(
+            narrow.top() > wide.top(),
+            "{narrow:?} isn't under the title, as {wide:?} is beside it"
+        );
+    }
 }

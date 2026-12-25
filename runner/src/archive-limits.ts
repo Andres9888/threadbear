@@ -16,12 +16,39 @@ export const BACKFILL_SHARE = 0.45;
 export const OLDER_SHARE = 0.85;
 export const INDEX_SHARE = 0.92;
 export type Free = { recent: number; older: number };
+type Usage = { bytes?: number; indexBytes?: number; total?: number; textTotal?: number; limit?: number; leaving?: number; allowance?: number };
+// What a runner on a key of its own may hold, text and index together: held to
+// the same shares, so its text leaves room for the index it's found by. None:
+// it has all of the limit (the main Mac's).
+const ownAllowance = (u: Usage): number | undefined => (u.limit !== undefined && u.allowance !== undefined && u.allowance < u.limit ? u.allowance : undefined);
+/**
+ * What it holds of an allowance of its own; undefined: it has none, or may
+ * hold nothing. `first`: less is left of it than of the archive's limit, so it's the one that refuses. `full`:
+ * its text is at its share of it (backfillFull).
+ */
+export function ownUse(u: Usage): { allowance: number; held: number; first: boolean; full: boolean } | undefined {
+  const allowance = ownAllowance(u);
+  if (!allowance) return undefined;
+  const held = (u.bytes ?? 0) + (u.indexBytes ?? 0);
+  return { allowance, held, first: allowance - held <= u.limit! - (u.total ?? 0), full: (u.bytes ?? 0) >= BACKFILL_SHARE * allowance };
+}
+/** Whether text from before is at its share of the limit, or of what this runner may hold. */
+export function backfillFull(u: Usage | undefined): boolean {
+  if (u?.textTotal === undefined || u.limit === undefined) return false;
+  return u.textTotal >= BACKFILL_SHARE * u.limit || Boolean(ownUse(u)?.full);
+}
 /** The bytes of new index segments there's room for, by the archive's usage (one that doesn't say its limit: any). */
-export function indexFree(u: { total?: number; limit?: number; leaving?: number } | undefined): Free {
+export function indexFree(u: Usage | undefined): Free {
+  // It may hold nothing: not allowed to upload, or not any more.
+  if (u?.allowance === 0) return { recent: 0, older: 0 };
   if (u?.total === undefined || u.limit === undefined) return { recent: Infinity, older: Infinity };
   // What's on its way out of Convex already (retired, or staged by a put given up) counts for nothing.
   const total = u.total - (u.leaving ?? 0);
-  return { recent: INDEX_SHARE * u.limit - total, older: OLDER_SHARE * u.limit - total };
+  const own = ownAllowance(u);
+  // Not `leaving`, which is every computer's: Convex holds its own to its allowance till they've gone (archiveFiles.ts indexRoom).
+  const held = (u.bytes ?? 0) + (u.indexBytes ?? 0);
+  const free = (share: number) => Math.min(share * u.limit! - total, own === undefined ? Infinity : share * own - held);
+  return { recent: free(INDEX_SHARE), older: free(OLDER_SHARE) };
 }
 
 // A piece compressed bigger than this goes up as a note, and isn't in a
@@ -58,3 +85,6 @@ export function formatArchiveLimits(l: ArchiveLimits): string {
     `set it with tb archive limits <size> (from ${size(l.min)} to ${size(l.max)}, e.g. 10G), or tb archive limits default`,
   ].join('\n');
 }
+
+// The most gaps and thread ids a runner says of its index (archive-report.ts, convex/archive.ts indexReport).
+export const REPORT_MOST = 20;

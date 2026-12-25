@@ -29,6 +29,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { startedFromOutside } from './from-outside.ts';
 import { atomicWriteFileSync, isDirectory } from './fsutil.ts';
 import type { Logger } from './log.ts';
 import { folderOf, homeSlug, MAX_MEMORY_FILE } from './memory-sync.ts';
@@ -3209,10 +3210,6 @@ export type StartedByLink = { kind: string; label?: string; threadId?: string; s
 
 // A thread whose first words came from outside: a script's `tb new --from`
 // (a Sentry issue, a CI failure) or an email the mail watcher started it on.
-function startedFromOutside(by: StartedByLink): boolean {
-  return by.kind === 'tool' || (by.kind === 'runner' && by.label === 'Email');
-}
-
 /**
  * Whether a thread may write live memory, by how it and every thread it was
  * started from came to be, up the chain: `startedBy.threadId`, and for a

@@ -271,7 +271,7 @@ test('an update build host builds with the pinned cargo too', () => {
   assert.doesNotMatch(r.marked('remote'), /&& nice cargo /);
 });
 
-test("the repo's toolchain pins are for rust-toolchain.toml's version, every part, both kinds of Mac, from Rust's own server", () => {
+test("the repo's toolchain pins are for rust-toolchain.toml's version, every part, both kinds of Mac and the Windows and Linux the released app is built on, from Rust's own server", () => {
   const root = path.join(import.meta.dirname, '..', '..', '..');
   const channel = /^channel = "([^"]+)"$/m.exec(fs.readFileSync(path.join(root, 'rust-toolchain.toml'), 'utf8'))![1];
   const lines = fs.readFileSync(path.join(root, 'desktop', 'scripts', 'rust-toolchain.pins'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#'));
@@ -283,7 +283,7 @@ test("the repo's toolchain pins are for rust-toolchain.toml's version, every par
     assert.equal(extra, undefined);
     return `${host} ${part}`;
   });
-  assert.deepEqual(seen.sort(), ['aarch64-apple-darwin', 'x86_64-apple-darwin'].flatMap((h) => ['cargo', 'rust-std', 'rustc'].map((p) => `${h} ${p}`)).sort());
+  assert.deepEqual(seen.sort(), ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu'].flatMap((h) => ['cargo', 'rust-std', 'rustc'].map((p) => `${h} ${p}`)).sort());
 });
 
 // The scanner's last test: no script downloads something and runs it

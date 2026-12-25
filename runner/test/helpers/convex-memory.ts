@@ -25,6 +25,9 @@ import * as imageBudget from '../../src/image-budget.ts';
 import * as artifactTables from '../../src/artifact-tables.ts';
 import * as archiveFormat from '../../src/archive-format.ts';
 import * as archiveSegment from '../../src/archive-segment.ts';
+import * as archiveFind from '../../src/archive-find.ts';
+import * as archiveSaid from '../../src/archive-said.ts';
+import * as archiveTexts from '../../src/archive-texts.ts';
 import { objectProblem, problem } from './convex-validate.ts';
 
 const CONVEX = path.join(import.meta.dirname, '../../../convex');
@@ -97,6 +100,9 @@ const fakes: Record<string, Record<string, unknown>> = {
   '../runner/src/task-view-limits': taskViewLimits,
   '../runner/src/archive-format': archiveFormat,
   '../runner/src/archive-segment': archiveSegment,
+  '../runner/src/archive-find': archiveFind,
+  '../runner/src/archive-said': archiveSaid,
+  '../runner/src/archive-texts': archiveTexts,
   'convex/values': { v, ConvexError },
   // An http.ts's router keeps its routes, so a test can call one's handler
   // (relay-clear.test.ts plays the relay's /clear).
@@ -269,7 +275,9 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
         async paginate({ numItems, cursor, maximumBytesRead }: { numItems: number; cursor: string | null; maximumBytesRead?: number }) {
           const keyOf = (r: Row) => [...order.map((f) => get(r, f)), r._creationTime];
           const after = (k: unknown[], c: unknown[]) => k.reduce<number>((acc, x, i) => acc || cmp(x, c[i]), 0) > 0;
-          const last = cursor ? (JSON.parse(cursor) as unknown[]) : undefined;
+          // JSON turns undefined array entries into null. A missing index
+          // field sorts before null, so keep each part in an object instead.
+          const last = cursor ? (JSON.parse(cursor) as { value?: unknown }[]).map((part) => part.value) : undefined;
           const all = rows().filter((r) => !last || after(keyOf(r), last));
           // Convex runs one paginated query a function, no more.
           if (inCall.depth && ++inCall.paginated > 1) throw new Error('convex-memory: a function ran more than one paginated query, which Convex refuses');
@@ -281,7 +289,7 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
           }
           page.forEach(read);
           const end = page.at(-1);
-          return { page, isDone: page.length >= all.length, continueCursor: end ? JSON.stringify(keyOf(end)) : (cursor ?? '') };
+          return { page, isDone: page.length >= all.length, continueCursor: end ? JSON.stringify(keyOf(end).map((value) => ({ value }))) : (cursor ?? '') };
         },
         async *[Symbol.asyncIterator]() {
           for (const r of rows()) {

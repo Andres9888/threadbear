@@ -7,7 +7,7 @@
 //! again) Starting. Only Starting and `sending` are the app's own; the rest
 //! follows the runner's thread summary.
 use crate::inbox::ThreadSummary;
-use crate::project_tasks::{ProjectTask, ThreadLive};
+use crate::project_tasks::{ProjectTask, State, ThreadLive};
 
 /// Why Start can't be pressed yet, in its tooltip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,12 +66,18 @@ pub enum Work {
 }
 
 /// The thread the card is about: one that needs the user, then one that's
-/// running, then the newest that isn't archived.
+/// running, then the newest that isn't archived. None on a task nobody has
+/// started: adding or editing a task links the thread that did it, whatever
+/// else that thread is busy with, while taking the work on moves it out of
+/// to do.
 pub fn thread_on_card<'a>(
     task: &ProjectTask,
     thread: impl Fn(&str) -> Option<&'a ThreadSummary>,
     live: impl Fn(&str) -> Option<ThreadLive>,
 ) -> Option<&'a ThreadSummary> {
+    if task.state == State::Todo && !task.agent_finished() {
+        return None;
+    }
     let newest_first: Vec<&ThreadSummary> = task
         .thread_ids
         .iter()
@@ -379,5 +385,25 @@ mod tests {
         // An archived thread leaves the task ready to start again.
         let gone = json!({"archivedAt":"2026-12-22T01:00:00.000Z"});
         assert_eq!(pick(&[thread("new", gone)]), None);
+    }
+
+    #[test]
+    fn a_thread_that_only_filed_the_task_isnt_on_its_card() {
+        let busy = thread("new", json!({"status":"running"}));
+        let pick = |extra| {
+            thread_on_card(
+                &task(extra),
+                |id| (id == "new").then_some(&busy),
+                |_| Some(ThreadLive::Running),
+            )
+            .map(|t| t.id.clone())
+        };
+        assert_eq!(pick(json!({"state":"todo"})), None);
+        assert_eq!(pick(json!({"state":"todo","list":"Backlog"})), None);
+        assert_eq!(pick(json!({"state":"doing"})).as_deref(), Some("new"));
+        assert_eq!(pick(json!({"state":"waiting"})).as_deref(), Some("new"));
+        // An agent can finish a to do in one go, and that waits for the user.
+        let finished = json!({"state":"todo","closing":{"threadId":"new","on":false}});
+        assert_eq!(pick(finished).as_deref(), Some("new"));
     }
 }

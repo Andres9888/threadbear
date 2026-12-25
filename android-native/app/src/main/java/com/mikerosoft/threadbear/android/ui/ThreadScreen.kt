@@ -583,6 +583,7 @@ private fun Transcript(
                             row.item, pins.under,
                             review = thread.review.takeIf { (row.item as? ThreadItem.Message)?.message?.seq == reviewAt },
                             unread = (row.item as? ThreadItem.Reply)?.let { Turns.replyUnread(it.message, messages) } == true,
+                            planStatus = (row.item as? ThreadItem.Message)?.message?.takeIf { it.plan }?.let { Plans.status(it, messages) },
                         )
                         Row_.Earlier -> {
                             EarlierButton(loadingMore, waitingForMac = !paged && macAsleep, load = loadMore)
@@ -728,7 +729,7 @@ private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: L
         }
         done -> DoneCard(
             thread.next.orEmpty(), ticked(), busy = answeredDone == lastSeq,
-            nextPick = thread.nextPick, nextSuggested = thread.nextSuggestedIndex, nextNote = thread::nextNote,
+            nextPick = thread.nextPick, nextSuggested = thread.nextSuggestedIndex,
             looseEnds = thread.looseEnds.orEmpty(), openThread = LocalPushThread.current,
             tick = { i ->
                 val now = ticked()

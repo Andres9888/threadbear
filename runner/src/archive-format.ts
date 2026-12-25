@@ -28,7 +28,7 @@ const FRONT = MAGIC.length + 4;
 export type ArchiveBlock = { seq: number; piece: number; ts: number; kind: string; tool?: string; z: Uint8Array | null; len: number };
 
 // A block's row in the header: [seq, piece, ts, kind (index into kinds),
-// tool (index into tools, -1 for none), compressed bytes, characters].
+// tool (index into tools, -1 for none, or for one that isn't a name: toolName), compressed bytes, characters].
 type Row = [number, number, number, number, number, number, number];
 export type ArchiveHeader = {
   format: number;
@@ -56,8 +56,11 @@ export type BlockAt = { seq: number; piece: number; ts: number; kind: string; to
 // (stage 3 reads them inside Convex, from files any allowed runner wrote).
 const MAX_HEADER = 8 * 1024 * 1024;
 const MAX_ROWS = 200_000;
+// Tools' names may be as long as a header may (156 files of Dec 2026 have some
+// of up to 57,000 characters): some agents gave a command's whole text as a
+// tool's name. toolName() says which are shown. Kinds are ours, and shown as they are.
 const MAX_NAMES = 10_000;
-const MAX_NAME = 1000;
+const MAX_KIND = 1000;
 /**
  * The most files one stretch may be: the backend's addText refuses more
  * (convex/archive.ts uses this), and packFiles never makes more. A stretch
@@ -87,7 +90,12 @@ function header(meta: ArchiveMeta, part: number, parts: number, blocks: ArchiveB
     if (i < 0) i = list.push(s) - 1;
     return i;
   };
-  const rows = blocks.map((b): Row => [b.seq, b.piece, b.ts, at(kinds, b.kind), b.tool === undefined ? -1 : at(tools, b.tool), b.z?.length ?? 0, b.len]);
+  // A time before 1970 is 0, as the index has it: a reader refuses any other.
+  // A tool's name goes only if it's one: a command given as one isn't masked, and a withheld event's is there too.
+  const rows = blocks.map((b): Row => {
+    const tool = toolName(b.tool);
+    return [b.seq, b.piece, Math.max(0, b.ts), at(kinds, b.kind), tool === undefined ? -1 : at(tools, tool), b.z?.length ?? 0, b.len];
+  });
   const h: ArchiveHeader = { format: ARCHIVE_FORMAT, rules: meta.rules, threadId: meta.threadId, fromSeq: meta.fromSeq, toSeq: meta.toSeq, part, parts, kinds, tools, rows, ...(meta.cut?.length ? { cut: meta.cut } : {}) };
   return enc.encode(JSON.stringify(h));
 }
@@ -122,7 +130,7 @@ export function packFiles(meta: ArchiveMeta, blocks: ArchiveBlock[], maxBytes: n
   let cur: ArchiveBlock[] = [];
   let size = FRONT + 512;
   for (const b of blocks) {
-    const add = (b.z?.length ?? 0) + ROW_BYTES + 3 * (b.kind.length + (b.tool?.length ?? 0));
+    const add = (b.z?.length ?? 0) + ROW_BYTES + 3 * (b.kind.length + (toolName(b.tool)?.length ?? 0));
     if (cur.length && size + add > maxBytes) {
       groups.push(cur);
       cur = [];
@@ -152,20 +160,30 @@ export function packFiles(meta: ArchiveMeta, blocks: ArchiveBlock[], maxBytes: n
   return files;
 }
 
+/** Why a stored file couldn't be read, in fixed words and numbers alone, never anything of the file's: safe to log. */
+export class TextFault extends Error {
+  override name = 'TextFault';
+}
+
+/** A tool's name as a file has it, if it's one: never a command given as its tool's name, which nothing has masked. */
+export function toolName(tool: string | undefined): string | undefined {
+  return tool !== undefined && /^[A-Za-z_][\w.:-]{0,99}$/.test(tool) ? tool : undefined;
+}
+
 const isCount = (n: unknown, max = Number.MAX_SAFE_INTEGER): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= max;
-const isNames = (a: unknown): a is string[] => Array.isArray(a) && a.length <= MAX_NAMES && a.every((s) => typeof s === 'string' && s.length <= MAX_NAME);
+const isNames = (a: unknown): a is string[] => Array.isArray(a) && a.length <= MAX_NAMES && a.every((s) => typeof s === 'string');
 
 function checkHeader(h: unknown): ArchiveHeader {
   const bad = (what: string): never => {
-    throw new Error(`not an archive text file: ${what}`);
+    throw new TextFault(`not an archive text file: ${what}`);
   };
   if (!h || typeof h !== 'object' || Array.isArray(h)) bad('no header');
   const x = h as Record<string, unknown>;
-  if (x.format !== ARCHIVE_FORMAT) throw new Error(`archive text format ${String(x.format)} isn't known here`);
+  if (x.format !== ARCHIVE_FORMAT) throw new TextFault(`archive text format ${isCount(x.format) ? x.format : ''} isn't known here`);
   if (!isCount(x.rules) || typeof x.threadId !== 'string' || x.threadId.length > 100) bad('rules or thread');
   if (!isCount(x.fromSeq) || !isCount(x.toSeq) || x.fromSeq > x.toSeq) bad('seqs');
   if (!isCount(x.parts, MAX_PARTS) || x.parts < 1 || !isCount(x.part) || x.part >= x.parts) bad('parts');
-  if (!isNames(x.kinds) || !isNames(x.tools)) bad('names');
+  if (!isNames(x.kinds) || x.kinds.some((k) => k.length > MAX_KIND) || !isNames(x.tools)) bad('names');
   if (x.cut !== undefined && !(Array.isArray(x.cut) && x.cut.length <= MAX_ROWS && x.cut.every((n) => isCount(n)))) bad('cut');
   const kinds = x.kinds as string[];
   const tools = x.tools as string[];
@@ -185,15 +203,15 @@ function checkHeader(h: unknown): ArchiveHeader {
  */
 export function readHeader(bytes: Uint8Array, fileSize?: number): { header: ArchiveHeader; blocks: BlockAt[] } | { need: number } {
   if (bytes.length < FRONT) return { need: FRONT };
-  for (let i = 0; i < MAGIC.length; i++) if (bytes[i] !== MAGIC.charCodeAt(i)) throw new Error('not an archive text file');
+  for (let i = 0; i < MAGIC.length; i++) if (bytes[i] !== MAGIC.charCodeAt(i)) throw new TextFault('not an archive text file');
   const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(MAGIC.length);
-  if (n > MAX_HEADER) throw new Error(`not an archive text file: a header of ${n} bytes`);
+  if (n > MAX_HEADER) throw new TextFault(`not an archive text file: a header of ${n} bytes`);
   if (bytes.length < FRONT + n) return { need: FRONT + n };
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes.subarray(FRONT, FRONT + n)));
   } catch {
-    throw new Error('not an archive text file: its header is not JSON');
+    throw new TextFault('not an archive text file: its header is not JSON');
   }
   const header = checkHeader(parsed);
   let at = FRONT + n;
@@ -202,8 +220,15 @@ export function readHeader(bytes: Uint8Array, fileSize?: number): { header: Arch
     at += z;
     return b;
   });
-  if (fileSize !== undefined && at !== fileSize) throw new Error(`not an archive text file: its blocks end at ${at}, the file at ${fileSize}`);
+  if (fileSize !== undefined && at !== fileSize) throw new TextFault(`not an archive text file: its blocks end at ${at}, the file at ${fileSize}`);
   return { header, blocks };
+}
+
+/** The seqs of a whole file's first and last block, or none when it has no block. */
+export function seqsIn(file: Uint8Array): { first?: number; last?: number } {
+  const h = readHeader(file, file.length);
+  if ('need' in h) throw new TextFault('not an archive text file: it ends early');
+  return h.blocks.length ? { first: h.blocks[0]!.seq, last: h.blocks.at(-1)!.seq } : {};
 }
 
 /**
@@ -257,7 +282,7 @@ export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array
   let n = 0;
   const need = (k: number) => {
     if (n + k <= out.length) return;
-    if (n + k > maxOut) throw new Error(`inflate: more than ${maxOut} bytes`);
+    if (n + k > maxOut) throw new TextFault(`inflate: more than ${maxOut} bytes`);
     let size = Math.max(1024, out.length * 2);
     while (size < n + k) size *= 2;
     size = Math.min(maxOut, size);
@@ -267,7 +292,7 @@ export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array
   };
   const bits = (k: number): number => {
     while (bitCnt < k) {
-      if (pos >= src.length) throw new Error('inflate: data ends early');
+      if (pos >= src.length) throw new TextFault('inflate: data ends early');
       bitBuf |= src[pos++]! << bitCnt;
       bitCnt += 8;
     }
@@ -288,7 +313,7 @@ export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array
       first = (first + count) << 1;
       code <<= 1;
     }
-    throw new Error('inflate: bad code');
+    throw new TextFault('inflate: bad code');
   };
   for (;;) {
     const last = bits(1);
@@ -296,12 +321,12 @@ export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array
     if (type === 0) {
       bitBuf = 0;
       bitCnt = 0;
-      if (pos + 4 > src.length) throw new Error('inflate: data ends early');
+      if (pos + 4 > src.length) throw new TextFault('inflate: data ends early');
       const len = src[pos]! | (src[pos + 1]! << 8);
       const nlen = src[pos + 2]! | (src[pos + 3]! << 8);
-      if ((len ^ 0xffff) !== nlen) throw new Error('inflate: bad stored block');
+      if ((len ^ 0xffff) !== nlen) throw new TextFault('inflate: bad stored block');
       pos += 4;
-      if (pos + len > src.length) throw new Error('inflate: data ends early');
+      if (pos + len > src.length) throw new TextFault('inflate: data ends early');
       need(len);
       out.set(src.subarray(pos, pos + len), n);
       n += len;
@@ -325,12 +350,12 @@ export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array
             let rep: number;
             let val = 0;
             if (sym === 16) {
-              if (!i) throw new Error('inflate: bad lengths');
+              if (!i) throw new TextFault('inflate: bad lengths');
               val = lengths[i - 1]!;
               rep = 3 + bits(2);
             } else if (sym === 17) rep = 3 + bits(3);
             else rep = 11 + bits(7);
-            if (i + rep > hlit + hdist) throw new Error('inflate: bad lengths');
+            if (i + rep > hlit + hdist) throw new TextFault('inflate: bad lengths');
             lengths.fill(val, i, i + rep);
             i += rep;
           }
@@ -346,17 +371,17 @@ export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array
         } else if (sym === 256) break;
         else {
           const li = sym - 257;
-          if (li >= 29) throw new Error('inflate: bad length');
+          if (li >= 29) throw new TextFault('inflate: bad length');
           const len = LEN_BASE[li]! + bits(LEN_EXTRA[li]!);
           const di = decode(dist);
-          if (di >= 30) throw new Error('inflate: bad distance');
+          if (di >= 30) throw new TextFault('inflate: bad distance');
           const d = DIST_BASE[di]! + bits(DIST_EXTRA[di]!);
-          if (d > n) throw new Error('inflate: distance too far back');
+          if (d > n) throw new TextFault('inflate: distance too far back');
           need(len);
           for (let i = 0; i < len; i++, n++) out[n] = out[n - d]!;
         }
       }
-    } else throw new Error('inflate: bad block type');
+    } else throw new TextFault('inflate: bad block type');
     if (last) return out.subarray(0, n);
   }
 }

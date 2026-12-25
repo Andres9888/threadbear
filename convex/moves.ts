@@ -28,7 +28,8 @@ import { dropChunks } from './moveMachine';
 import { moveStateFrom } from './moveStates';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep } from './boxHooks';
-import { addHole, archiveUsageRow, countArchive, dropTextFile, RUNNER_ARCHIVE_BYTES, RUNNER_ARCHIVE_FILES, textCharge, usageBytes, usageFiles } from './archiveFiles';
+import { finishFrom } from './archive';
+import { rehomeText } from './archiveFiles';
 
 // A runner heard from this recently is online (as phone.ts has it).
 const ONLINE_MS = 3 * 60_000;
@@ -473,18 +474,33 @@ export const moveChunks = query({
  * from now on, and S's writes under the id are refused.
  */
 export const moveClaim = mutation({
-  args: { key: v.string(), moveId: v.string() },
+  // `private` (API 178): where T puts the thread isn't shared, so its
+  // archive text goes in the switch itself, T's own search on or not.
+  args: { key: v.string(), moveId: v.string(), private: v.optional(v.boolean()) },
   returns: v.null(),
-  handler: async (ctx, { key, moveId }) => {
+  handler: async (ctx, { key, moveId, private: unshared }) => {
     const caller = await runnerAuth(ctx, key, 'moveClaim');
     const m = await moveRow(ctx, moveId);
     await mustBe(ctx, caller, m, 'to');
     if (m.state === 'claimed') return null;
     // The machine fails it instead if the thread isn't on S any more.
-    if ((await step(ctx, m, { type: 'CLAIM' }, 'be claimed')).to === 'claimed') await switchThread(ctx, m);
+    if ((await step(ctx, m, { type: 'CLAIM' }, 'be claimed')).to === 'claimed') {
+      await switchThread(ctx, m);
+      if (unshared) await dropAllText(ctx, m.threadId);
+    }
     return null;
   },
 });
+
+// Takes out all of a thread's archive text: its mark down first, so none of
+// it is shown from here on (archiveGuard.ts), then its files in runs of
+// their own (archive.ts finishDrop, which deletes the mark with the last).
+async function dropAllText(ctx: MutationCtx, threadId: string): Promise<void> {
+  const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+  if (!mark) return;
+  await ctx.db.patch('archiveMarks', mark._id, { throughSeq: -1, high: undefined, holes: undefined, movedTo: undefined, movedAt: undefined, movedRev: undefined, movedSeq: undefined, updatedAt: Date.now() });
+  await finishFrom(ctx, threadId, mark, Date.now());
+}
 
 // The switch itself, in the claim's mutation: the thread and its share link to
 // T, S's sidebar row for it gone, and its mirrored rows to follow in runs of
@@ -502,6 +518,10 @@ async function switchThread(ctx: MutationCtx, m: Move): Promise<void> {
   // didn't write the row again (Daybreak 141, cross-lab review).
   await ctx.db.patch(t._id, { runnerId: m.to, pendingApproval: undefined, projects: undefined, updatedMs: now });
   for (const l of await ctx.db.query('projectThreads').withIndex('by_threadId', (q) => q.eq('threadId', m.threadId)).collect()) await ctx.db.delete(l._id);
+  // From here on S's index lets go of its text, and T's never has it: a
+  // search reads what's up to here itself (archiveSearch.ts olderOf).
+  const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', m.threadId)).first();
+  if (mark) await ctx.db.patch('archiveMarks', mark._id, { movedTo: m.to, movedAt: now, movedRev: mark.rev ?? 0, movedSeq: mark.throughSeq });
   await moveView(ctx, m.from, t.view, undefined);
   await moveView(ctx, m.to, undefined, t.view);
   await buryIndexRows(ctx, m.threadId, m.to);
@@ -573,29 +593,6 @@ async function asBefore(ctx: MutationCtx, m: Move, what: 'done' | 'failed', note
 }
 
 const REHOME_TABLES = ['messages', 'eventBodies', 'shareImages', 'replyImages', 'heldPictures', 'archiveText'] as const;
-
-// An archive text file of S's to T (archive.ts), counted in T's archive
-// allowance instead of S's, at the size it's stored. Carried, never uploaded
-// again by T: T lacks S's secret values (runner/src/scrub.ts), so its scrub
-// of S's events could let out what S's took out; T uploads only what comes
-// after its "Moved from" note (runner/src/archive-upload.ts). One T has no
-// room for goes, file and all, and the thread's mark says that stretch is a
-// hole (archiveFiles.ts addHole), never as if it had nothing in it.
-async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from: string, to: string): Promise<void> {
-  if (row.runnerId !== from) return;
-  const charge = textCharge(row.bytes);
-  if (await hasAllowance(ctx, to)) {
-    const usage = await archiveUsageRow(ctx, to);
-    if (usage?.allowed !== true || usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
-      await dropTextFile(ctx, row);
-      await addHole(ctx, row.threadId, row.fromSeq, row.toSeq);
-      return;
-    }
-  }
-  await ctx.db.patch('archiveText', row._id, { runnerId: to });
-  await countArchive(ctx, from, 'text', -charge, -1);
-  await countArchive(ctx, to, 'text', charge, 1);
-}
 
 async function countStoredBytes(ctx: MutationCtx, runnerId: string, delta: number): Promise<void> {
   const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();

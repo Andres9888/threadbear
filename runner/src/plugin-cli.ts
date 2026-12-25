@@ -36,7 +36,7 @@ function newPlugin(dir: string): number {
   const ours = path.join(dir, PLUGIN_NAMESPACE);
   fs.mkdirSync(ours, { recursive: true });
   const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
-  fs.writeFileSync(path.join(dir, 'plugin.json'), json({ $schema: PLUGIN_SCHEMA_V1, name, version: '0.1.0', description: 'What it shows, in one line.', extensions: { [PLUGIN_NAMESPACE]: { api: PLUGIN_API, title: title.slice(0, 60), ui: `${PLUGIN_NAMESPACE}/ui.json` } } }));
+  fs.writeFileSync(path.join(dir, 'plugin.json'), json({ $schema: PLUGIN_SCHEMA_V1, name, version: '0.1.0', description: 'What it shows, in one line.', extensions: { [PLUGIN_NAMESPACE]: { api: PLUGIN_API, title: title.slice(0, 60), ui: `${PLUGIN_NAMESPACE}/ui.json`, page: `${PLUGIN_NAMESPACE}/page.json` } } }));
   fs.writeFileSync(
     path.join(ours, 'ui.json'),
     json({
@@ -60,8 +60,22 @@ export async function read({ git }) {
 }
 `,
   );
+  // What its page says before anyone turns it on.
+  fs.writeFileSync(
+    path.join(ours, 'page.json'),
+    json({
+      icon: 'clock',
+      color: 'blue',
+      about: 'Say what it is for in two or three sentences: what you see, and when you would want it.',
+      use: [
+        { icon: 'sidebar.right', text: 'Open Recent work on the right of a thread' },
+        { icon: 'text.bubble', text: 'Click Explain the last commit above the message box' },
+      ],
+      sample: { recent: { summary: 'Fix the login button', items: [{ title: 'Fix the login button', detail: '3f9a1c22', trailing: '2026-12-21' }, { title: 'Add dark mode', detail: '88d0be41', trailing: '2026-12-20' }] } },
+    }),
+  );
   fs.writeFileSync(path.join(dir, 'README.md'), `# ${name}\n\nWhat it's for, how to set it up, and what it reads.\n`);
-  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\nThen add the folder on Threadbear's Plugins page.`);
+  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\nThen list it in the .threadbear/plugins.json beside it, or add the folder on Threadbear's Plugins page.`);
   return 0;
 }
 
@@ -70,6 +84,11 @@ function problemsOf(p: LoadedPlugin, dir: string): string[] {
   if (p.valid && !p.ui) out.push(`plugin.json has no "${PLUGIN_NAMESPACE}" section, so it adds no buttons or panels.`);
   if (p.ui?.problem) out.push(p.ui.problem);
   for (const c of p.ui?.contributions ?? []) if (c.off) out.push(`${c.title}: ${c.off}`);
+  // One from before these would show the button all the time, or not the panel, and say nothing of why.
+  for (const c of p.ui?.contributions ?? []) {
+    const needs = c.off || !c.read ? undefined : c.kind === 'button' ? 'button.read' : c.url !== undefined ? 'panel.url.read' : undefined;
+    if (needs && !c.needs?.includes(needs)) out.push(`${c.title}: list "${needs}" in its needs, for a Threadbear from before that.`);
+  }
   for (const words of p.ui ? commandsOf(p.ui) : []) {
     const own = namesOwnFile(words, whereAdded(dir), [dir]);
     if (own) out.push(`A command runs ${own}, one of the plugin's own files, which isn't supported yet.`);
@@ -77,20 +96,32 @@ function problemsOf(p: LoadedPlugin, dir: string): string[] {
   return out;
 }
 
+// What would make its page say more. None of it stops the plugin working.
+function pageAdvice(p: LoadedPlugin): string[] {
+  if (!p.ui || p.ui.problem) return [];
+  const out: string[] = [];
+  if (!p.page?.about) out.push('Say what it is for: "about" in its page file.');
+  if (!p.page?.use) out.push('Say how it is used: "use" in its page file.');
+  if (p.ui.contributions.some((c) => c.kind === 'panel' && c.read && c.url === undefined && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
+  return out;
+}
+
 function checkPlugin(dir: string, json: boolean): number {
   const p = loadAgentPlugin(dir, path.join(os.tmpdir(), 'plugin-data'));
-  const problems = problemsOf(p, dir);
+  const problems = [...problemsOf(p, dir), ...(p.pageProblems ?? [])];
+  const advice = pageAdvice(p);
   if (json) {
-    console.log(JSON.stringify({ name: p.name, title: p.title, version: p.version, access: p.uiOnly ? 'limited' : 'full', adds: p.ui?.contributions.map(({ id, kind, title, off }) => ({ id, kind, title, off })) ?? [], reach: p.ui?.reach ?? [], problems }, null, 2));
+    console.log(JSON.stringify({ name: p.name, title: p.title, version: p.version, access: p.uiOnly ? 'limited' : 'full', adds: p.ui?.contributions.map(({ id, kind, title, off }) => ({ id, kind, title, off })) ?? [], reach: p.ui?.reach ?? [], page: p.page, problems, advice }, null, 2));
   } else {
     if (p.name) console.log(`${p.title ? `${p.title} (${p.name})` : p.name}${p.version ? ` ${p.version}` : ''}`);
     if (p.ui && !p.ui.problem) {
       console.log(`\nAdds:\n${p.ui.contributions.filter((c) => !c.off).map((c) => `  ${c.kind} "${c.title}" (${c.id})`).join('\n') || '  nothing'}`);
       console.log(`\nCan reach:\n${p.ui.reach.map((r) => `  ${r.text}${r.code === undefined ? '' : ` ${r.code}`}`).join('\n') || '  nothing'}`);
-      if (needsProject(p.ui)) console.log('\nIt runs commands or reads git, so it has to be turned on for each project.');
+      if (needsProject(p.ui)) console.log("\nIt runs commands by itself, so it's turned on for the projects picked, not every one.");
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
     console.log(problems.length ? `\nTo fix:\n${problems.map((x) => `  ${x}`).join('\n')}` : '\nNothing to fix.');
+    if (advice.length) console.log(`\nFor a better page:\n${advice.map((x) => `  ${x}`).join('\n')}`);
   }
   return problems.length ? 1 : 0;
 }
@@ -100,10 +131,10 @@ function checkPlugin(dir: string, json: boolean): number {
 async function previewPlugin(dir: string, flags: Flags): Promise<number> {
   const p = loadAgentPlugin(dir, path.join(os.tmpdir(), 'plugin-data'));
   const problems = problemsOf(p, dir);
-  const panels = (p.ui?.contributions ?? []).filter((c) => c.read && !c.off);
-  const panel = typeof flags.panel === 'string' ? panels.find((c) => c.id === flags.panel) : panels[0];
+  const reads = (p.ui?.contributions ?? []).filter((c) => c.read && !c.off);
+  const panel = typeof flags.panel === 'string' ? reads.find((c) => c.id === flags.panel) : (reads.find((c) => c.kind === 'panel') ?? reads[0]);
   if (!panel?.read || !p.ui || !p.rootReal) {
-    console.error(problems.join('\n') || (typeof flags.panel === 'string' ? `It has no panel with a script called ${flags.panel}.` : 'It has no panel with a script.'));
+    console.error(problems.join('\n') || (typeof flags.panel === 'string' ? `It has no panel or button with a script called ${flags.panel}.` : 'It has no panel or button with a script.'));
     return 1;
   }
   const cwd = path.resolve(typeof flags.in === 'string' ? flags.in : '.');
@@ -136,6 +167,11 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
     const answer = await readAnswer(value, ui.links, cwd);
     if (flags.json) {
       console.log(JSON.stringify(answer, null, 2));
+      return 0;
+    }
+    // A button has nothing to draw but its count.
+    if (panel.kind === 'button') {
+      console.log(`${panel.title}${answer.badge ? ` (${answer.badge})` : ''}: ${answer.show ? 'shows' : 'hidden just now'}, read in ${Date.now() - started} ms`);
       return 0;
     }
     const out = typeof flags.out === 'string' ? path.resolve(flags.out) : path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-preview-')), `${panel.id}.html`);

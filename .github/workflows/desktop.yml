@@ -147,12 +147,13 @@ jobs:
       - name: Linux libraries
         if: runner.os == 'Linux'
         # xvfb, mesa and dbus are for the behaviour specs: a window with no screen.
+        # xclip pastes what they copy, as another app would.
         # Ubuntu's mirror sometimes stalls: the script times and retries each try.
         timeout-minutes: 25
         run: >-
           scripts/ci-apt-install.sh libasound2-dev libfontconfig-dev libwayland-dev
           libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev libvulkan-dev xvfb
-          mesa-vulkan-drivers dbus-x11
+          mesa-vulkan-drivers dbus-x11 xclip
       - name: Install the mock runner and the specs
         run: |
           npm ci --prefix mock-runner

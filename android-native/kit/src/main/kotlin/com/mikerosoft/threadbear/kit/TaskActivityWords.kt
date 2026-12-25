@@ -78,6 +78,8 @@ object TaskActivityWords {
             "Changed description" -> return Phrase("edited the description")
             "Changed order" -> return Phrase("reordered this")
             "Changed parent" -> return Phrase("moved this under another task")
+            // The librarian's, when told to in its box on the task.
+            "Asked by you" -> return Phrase("as you asked")
         }
         if (part.startsWith("Changed ")) return Phrase("changed the ${part.removePrefix("Changed ")}")
         if (ARROW in part) {

@@ -1,5 +1,7 @@
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
@@ -57,11 +59,26 @@ Then(/^New task has even gaps around Save and (no|all six) shortcut badges$/, as
   if (keys.join(' ') !== expected) throw new Error(`Expected keys "${expected}", saw "${keys.join(' ')}"`);
 });
 
-Then('the thread has {int} task control(s) named {string}', async function (this: ThreadbearWorld, count: number, name: string) {
-  await this.until(`${count} task controls named "${name}"`, async () => {
-    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+// The task list can extend below the fold. Count the whole list for
+// membership assertions, but still wait for a visible control before clicks.
+async function waitForTaskControls(world: ThreadbearWorld, count: number, name: string, all: boolean) {
+  await world.until(`${count} task controls named "${name}"`, async () => {
+    const labels = JSON.parse(await world.app.do({ cmd: 'labels', all })) as Label[];
     return labels.filter((item) => item.label === name).length === count;
   });
+}
+
+Then('the thread has {int} task control(s) named {string}', async function (this: ThreadbearWorld, count: number, name: string) {
+  await waitForTaskControls(this, count, name, false);
+});
+
+Then('the whole list has {int} task control(s) named {string}', async function (this: ThreadbearWorld, count: number, name: string) {
+  await waitForTaskControls(this, count, name, true);
+});
+
+Then('the New task dialog has closed', async function (this: ThreadbearWorld) {
+  // render_chips keeps this label even while the Save button says Saving….
+  await waitForTaskControls(this, 0, 'Choose projects for this task', true);
 });
 
 Then('the activity bar has no Tasks button', async function (this: ThreadbearWorld) {
@@ -81,7 +98,7 @@ Then('the task {string} is {word} with {int} linked thread(s)', async function (
 
 Then('the task {string} appears before {string} in Tasks', async function (this: ThreadbearWorld, first: string, second: string) {
   await this.until(`"${first}" above "${second}" in Tasks`, async () => {
-    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels', all: true })) as Label[];
     const index = (title: string) => labels.findIndex(item => item.label === `Open task ${title}`);
     return index(first) >= 0 && index(first) < index(second);
   });
@@ -101,14 +118,6 @@ Then('the task {string} was saved to be titled in the background, with {string} 
     const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
     const { task } = JSON.parse(okValue(response)) as { task?: { details?: string; autoTitle?: boolean } };
     return task?.details === details && task.autoTitle === true;
-  });
-});
-
-Then('the task {string} was saved with {string} as its details', async function (this: ThreadbearWorld, title: string, details: string) {
-  await this.until(`"${title}" saved with its details`, async () => {
-    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
-    const { task } = JSON.parse(okValue(response)) as { task?: { details?: string } };
-    return task?.details === details;
   });
 });
 
@@ -144,6 +153,13 @@ When('I pick {string} in the calendar', async function (this: ThreadbearWorld, w
     return false;
   });
   await this.app.do({ cmd: 'click', tip: day });
+});
+
+When('I press the control {string} and let go {int} ms later', async function (this: ThreadbearWorld, name: string, holdMs: number) {
+  const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+  const at = labels.find((item) => item.label === name);
+  assert.ok(at, `no "${name}" on screen`);
+  await this.app.do({ cmd: 'point', x: at.x, y: at.y, holdMs });
 });
 
 When('I press the control {string} and let go above it', async function (this: ThreadbearWorld, name: string) {
@@ -236,6 +252,33 @@ When('I right-click the view {string} in Tasks and choose {string}', async funct
   await this.app.do({ cmd: 'menu-popover', click: line });
 });
 
+// Change icon's search (task_views/icon_picker.rs), which has the keyboard
+// once it opens.
+When('I type {string} in the icon search', async function (this: ThreadbearWorld, text: string) {
+  await this.app.do({ cmd: 'type', here: true, text });
+});
+
+When('I press Return in the icon search', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'return' });
+});
+
+async function waitForSavedIcon(world: ThreadbearWorld, name: string, icon: string | undefined) {
+  const home = (await world.app.do({ cmd: 'data-dir' })).replace(/^.*?ok /, '').trim();
+  await world.until(`"${name}" saved with ${icon ?? 'no icon'}`, async () => {
+    const saved = JSON.parse(fs.readFileSync(path.join(home, 'desktop-settings.json'), 'utf8')) as { taskViews?: { name: string; icon?: string }[] };
+    const view = saved.taskViews?.find((v) => v.name === name);
+    return view !== undefined && view.icon === icon;
+  });
+}
+
+Then('the view {string} was saved with the icon {string}', async function (this: ThreadbearWorld, name: string, icon: string) {
+  await waitForSavedIcon(this, name, icon);
+});
+
+Then('the view {string} was saved with no icon', async function (this: ThreadbearWorld, name: string) {
+  await waitForSavedIcon(this, name, undefined);
+});
+
 // An agent's subtask nobody has touched for two weeks sinks into its
 // parent's quiet line on the Tasks page.
 Given('nobody has touched the task {string} for {int} days', async function (this: ThreadbearWorld, title: string, daysAgo: number) {
@@ -292,8 +335,13 @@ When('the agent on the task {string} asks {string} offering {string}', async fun
 
 Then('the agent on the task {string} was told {string}', async function (this: ThreadbearWorld, title: string, answer: string) {
   const threadId = await threadOnTask(this, title);
-  const { events } = JSON.parse(okValue(await this.app.do({ cmd: 'mock', method: 'threadEvents', params: { threadId } }))) as { events: { type: string; answers?: { answer: string }[] }[] };
-  assert.equal(events.filter((e) => e.type === 'user.message').at(-1)?.answers?.[0]?.answer, answer);
+  // The question's own turn can still be the last completed turn while
+  // the reply is in flight. Wait for the answer itself before continuing.
+  await this.until(`the agent on "${title}" to receive "${answer}"`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'threadEvents', params: { threadId } });
+    const { events } = JSON.parse(okValue(response)) as { events: { type: string; answers?: { answer: string }[] }[] };
+    return events.findLast((event) => event.type === 'user.message')?.answers?.[0]?.answer === answer;
+  });
 });
 
 When('the agent on the task {string} finishes it', async function (this: ThreadbearWorld, title: string) {

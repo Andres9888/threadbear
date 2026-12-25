@@ -2,21 +2,40 @@
 // (docs/archive-search-plan.md, stage 3), in UTC, as `plan(now)` lays them
 // out: undated text before 2024, then each closed month, this month's
 // closed week blocks (days 1-7, 8-14, 15-21, 22-28, 29 to the end), the open
-// week block up to today, and today, open-ended so text stamped in the
-// future lands there too. A row's period is decided by its `ts` alone, a
-// time before 1970 counting as 0. A period whose segment was too big for
-// one put is laid out as smaller ones (layout).
+// week block up to today, today's closed blocks of six hours, the closed
+// hours of the open one, and the open hour (the tail), open-ended so text
+// stamped in the future lands there too. An hour, and so a day, counts as
+// over LAG_MS after it ends: text takes a few minutes to go up, so by then
+// the last of it is there, and the hour is built once. A row's period is
+// decided by its `ts` alone, a time before 1970 counting as 0. A period
+// whose segment was too big for one put is laid out as smaller ones (layout).
 export type Period = { t0: number; t1: number | null };
 
 export const UNDATED_END = Date.UTC(2024, 0, 1);
 const BLOCK_DAYS = [1, 8, 15, 22, 29];
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const HOURS_MS = 6 * HOUR_MS;
+const LAG_MS = 15 * 60_000;
+
+/** Whether `ts` is a UTC midnight. */
+const midnight = (ts: number) => ts % DAY_MS === 0;
+
+/** The start of the UTC day that's today for the layout at `now`. */
+export function dayStart(now: number): number {
+  return Math.floor(Math.max(UNDATED_END, now - LAG_MS) / DAY_MS) * DAY_MS;
+}
+
+/** When the tail, open since `t0`, is laid out as a closed hour. */
+export const closesAt = (t0: number) => t0 + HOUR_MS + LAG_MS;
 
 /** Every period from 1970 on, oldest first, as laid out at `now` (ms since 1970). */
 export function plan(now: number): Period[] {
-  const d = new Date(Math.max(UNDATED_END, now));
+  const at = Math.max(UNDATED_END, now - LAG_MS);
+  const d = new Date(at);
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();
-  const today = Date.UTC(y, m, d.getUTCDate());
+  const today = dayStart(now);
   const out: Period[] = [{ t0: 0, t1: UNDATED_END }];
   for (let t = UNDATED_END; t < Date.UTC(y, m, 1); ) {
     const next = Date.UTC(new Date(t).getUTCFullYear(), new Date(t).getUTCMonth() + 1, 1);
@@ -31,7 +50,9 @@ export function plan(now: number): Period[] {
     // The open block ends at today; a closed one at its own end.
     out.push({ t0, t1: Math.min(t1, today) });
   }
-  out.push({ t0: today, t1: null });
+  let t = today;
+  for (const step of [HOURS_MS, HOUR_MS]) for (; t + step <= at; t += step) out.push({ t0: t, t1: t + step });
+  out.push({ t0: t, t1: null });
   return out;
 }
 
@@ -48,27 +69,31 @@ export function periodOf(periods: Period[], ts: number): Period {
   return periods[lo]!;
 }
 
-const DAY_MS = 86_400_000;
-
-/** The end of a period as a time: its own, or for today the end of the day. */
-export function endOf(p: Period): number {
-  return p.t1 ?? p.t0 + DAY_MS;
-}
-
 /**
  * What a period too big for one segment is laid out as instead: a month
  * its week blocks (the ones it had while it was open, so their segments
- * stay), a few days a day each. Empty: a day, or the undated text, which
- * stay whole, whatever their size (days are what changes are kept by).
+ * stay), a week its first four days and its last three, four days two and
+ * two, three two and one, two a day each. The open week block is cut at the
+ * same days, so what it had stays as it closes; of its last three days, none
+ * go together until all are over, or they'd be sent again each midnight. A
+ * day is cut as it was while it was today: into six hours each, those into
+ * hours. Empty: an hour, the tail or the undated text, which stay whole,
+ * whatever their size (hours are what changes are kept by).
  */
 function cut(p: Period): Period[] {
-  const end = endOf(p);
-  if (p.t0 < UNDATED_END || end - p.t0 <= DAY_MS) return [];
+  const end = p.t1;
+  if (end === null || p.t0 < UNDATED_END || end - p.t0 <= HOUR_MS) return [];
+  const every = (step: number) => Array.from({ length: (end - p.t0) / step }, (_, i) => ({ t0: p.t0 + i * step, t1: p.t0 + (i + 1) * step }));
+  if (end - p.t0 <= HOURS_MS) return every(HOUR_MS);
+  if (end - p.t0 <= DAY_MS) return every(HOURS_MS);
   const d = new Date(p.t0);
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();
   const month = d.getUTCDate() === 1 && end === Date.UTC(y, m + 1, 1);
-  const starts = month ? BLOCK_DAYS.map((day) => Date.UTC(y, m, day)).filter((t) => t < end) : Array.from({ length: (end - p.t0) / DAY_MS }, (_, i) => p.t0 + i * DAY_MS);
+  const days = (end - p.t0) / DAY_MS;
+  // Where the pieces start, in days from the period's start.
+  const at = days === 6 ? [0, 4, 5] : [0, days > 4 ? 4 : days > 2 ? 2 : 1];
+  const starts = month ? BLOCK_DAYS.map((day) => Date.UTC(y, m, day)).filter((t) => t < end) : at.map((i) => p.t0 + i * DAY_MS);
   return starts.map((t0, i) => ({ t0, t1: starts[i + 1] ?? end }));
 }
 
@@ -76,7 +101,7 @@ function cut(p: Period): Period[] {
  * plan(now) with every period that can't be one segment cut smaller: one
  * holding a span known to be `big` (built once, too big for one put). A
  * span once too big stays so for whatever holds it, so a month with a big
- * day keeps its weeks, and that day's week its days.
+ * day keeps its weeks, and that day's week is cut down to it.
  */
 export function layout(now: number, big: readonly { t0: number; t1: number }[] = []): Period[] {
   const split = (p: Period): Period[] => {
@@ -95,11 +120,14 @@ export function layout(now: number, big: readonly { t0: number; t1: number }[] =
  * as whatever period now holds its start.
  */
 export function stillPlanned(p: Period, periods: readonly Period[]): boolean {
-  return periods.some((x) => x.t0 === p.t0 && x.t1 === p.t1);
+  return periods.some((x) => samePeriod(x, p));
 }
 
-/** A period as a build's lines name it: `undated..2024-01-01`, `2026-12-01..2026-12-08`, `2026-12-19..now`. */
+/** Whether they're one period: two may start together (the tail, then its hour, its block and its day). */
+export const samePeriod = (a: Period, b: Period) => a.t0 === b.t0 && a.t1 === b.t1;
+
+/** A period as a build's lines name it, each by its own name: `undated..2024-01-01`, `2026-12-01..2026-12-08`, `2026-12-19T06:00..2026-12-19T12:00`, `2026-12-19T13:00..now` (UTC). */
 export function periodSpan(p: Period): string {
-  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
-  return p.t0 === 0 ? `undated..${day(p.t1!)}` : `${day(p.t0)}..${p.t1 === null ? 'now' : day(p.t1)}`;
+  const at = (t: number) => new Date(t).toISOString().slice(0, midnight(t) ? 10 : 16);
+  return p.t0 === 0 ? `undated..${at(p.t1!)}` : `${at(p.t0)}..${p.t1 === null ? 'now' : at(p.t1)}`;
 }

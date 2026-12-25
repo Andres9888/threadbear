@@ -81,6 +81,12 @@ Built 28 Oct 2026 (thread 66935d23).
   to Backlog with optional projects and tags, or select a row for its
   history and comments. These go directly to Convex even if the runner
   is asleep. Saving or commenting leaves threads alone.
+- The open tasks of the saved views ticked for the Inbox on the Mac show over
+  its threads (`web/src/inbox-tasks.ts` has the rules, `inbox-tasks-view.tsx`
+  the rows): a circle ticks one off, a click opens it at `/tasks/<id>`, and they
+  count in the Inbox's number and the rail's. None show while searching or
+  filtering. `npm run web:dev`, then `/inbox-fixture.html`, shows the site on
+  sample threads and tasks with no backend.
 - With the Mac's saved views synced (`userPrefs.taskViews`), the filter
   menu lists All tasks, the views, **＋ New view**, then the projects. A
   picked view gets the Mac's compact top (`web/src/view-top.tsx`): its
@@ -111,12 +117,20 @@ Built 28 Oct 2026 (thread 66935d23).
   for at most a minute. Without it, chips, rename, delete, Undo and Pick
   filters by hand still work. Reordering views stays on the Mac, and the
   website writes no list while the Mac hasn't synced one.
+  An open task's **Ask librarian** opens the Mac's small box under its bar
+  (`web/src/task-librarian-view.tsx`; its moves are `task-librarian.ts`,
+  tested with the Mac's cases). It asks that same runner with an `askTask`
+  command (`web/src/task-librarian-ask.ts`; docs/protocol/task-workspace.md,
+  "Asking from the phone and the website").
+- `web/prs-fixture.html` shows pull request pills on sample PRs with no
+  backend: `?dark=1`, and `?shared=1` as a shared page draws them.
 - `web/tasks-fixture.html` shows the Tasks page on sample tasks with no
   backend (`npm run web:dev`, then `/tasks-fixture.html`): `?dark=1`,
   `?views=1` for saved views with a pretend save and a pretend Mac that
   reads a few sentences (the dialog's examples, and "not in the backlog by
   friday" for the amber line), `?reading=offline` or `old` for one that
-  can't, `?savefail=1` for a refused save. What it would have saved is in
+  can't, `?savefail=1` for a refused save, and `?asking=offline` or `old`
+  for a Mac the librarian's box can't ask. What it would have saved is in
   `window.__viewsSaved`. Pictures come from it in headless Chrome
   (`taskpolicy -c utility`), driven through the DOM, never the real pointer.
 - The Mac app's thread `...` menu has **Open on the web**. It takes the site

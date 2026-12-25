@@ -36,7 +36,7 @@ export async function presentAt(ctx: QueryCtx | MutationCtx, runnerId: string): 
 // attempt as holding work (keyUsed). A box saying so falsely only takes its
 // own thread's protection away.
 export async function runnerAuth(ctx: QueryCtx | MutationCtx, key: string, fn: string, opts: { housekeeping?: boolean } = {}): Promise<Caller> {
-  const owners = [process.env.RUNNER_KEY, process.env.RUNNER_KEY_NEXT];
+  const owners = listOwnerKeys();
   // The owner key needs no lookup; anything else may be a runner key or a box key.
   const other = Boolean(key) && !isOwnerKey(key, owners);
   const box = other && key.startsWith(BOX_KEY_PREFIX);
@@ -193,6 +193,11 @@ export function isSeq(n: unknown): n is number {
 export const SHARE_REKEY_STARTED = 'share-rekey-2026-11-16';
 export const SHARE_REKEY_DONE = 'share-rekey-2026-11-16-done';
 export const SHARE_REKEY_STALE_MS = 2 * 60 * 60_000;
+
+// The same rotation window applies to new calls and queued commands.
+export function listOwnerKeys(): (string | undefined)[] {
+  return [process.env.RUNNER_KEY, process.env.RUNNER_KEY_NEXT];
+}
 
 export async function sha256(text: string): Promise<string> {
   const data = new TextEncoder().encode(text);

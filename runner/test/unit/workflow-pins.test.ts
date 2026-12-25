@@ -153,7 +153,7 @@ test("public Mac archives use the authenticated Rust toolchain and a digest-keye
 });
 
 test("sensitive release workflows select main code, verify signed tags, and build immutable commits", () => {
-  for (const name of ["mac-release.yml"]) {
+  for (const name of ["mac-release.yml", "desktop-release.yml"]) {
     const workflow = fs.readFileSync(path.join(workflowsDir, name), "utf8");
     assert.doesNotMatch(workflow, /^\s+tags: \['release\/\*'\]/m);
     const jobs = jobsOf(workflow);
@@ -205,4 +205,37 @@ test('the Mac publisher rejects authenticated metadata from another release on t
   assert.match(publish, /EXPECTED_COMMIT: \$\{\{ needs\.target\.outputs\.commit \}\}/);
   assert.match(publish, /EXPECTED_TAG_OID: \$\{\{ needs\.target\.outputs\.tagOid \}\}/);
   assert.match(publish, /\.tag == \$tag and \.tagOid == \$tagOid and \.commit == \$commit and \.sha256 == \$sha256/);
+});
+
+test('the Windows and Linux release builds, attests and publishes in separate jobs, as the Mac one does', () => {
+  const workflow = fs.readFileSync(path.join(workflowsDir, 'desktop-release.yml'), 'utf8');
+  const jobs = jobsOf(workflow);
+  const [build, attest, publish] = ['app', 'attest', 'publish'].map((j) => jobs.get(j)!);
+  assert.match(workflow, /group: desktop-release-\$\{\{ inputs\.tag \|\| github\.ref \}\}/);
+  assert.doesNotMatch(build, /contents: write|id-token|rustup|cargo build|Swatinem/);
+  assert.match(build, /key: desktop-release-.*-\$\{\{ needs\.target\.outputs\.commit \}\}/, 'no build cache shared between releases');
+  assert.match(build, /release-tools\/desktop\/scripts\/pack-release\.sh/, "main's own script packs it, not the release's");
+  assert.doesNotMatch(attest, /contents: write|checkout|cargo/);
+  assert.deepEqual(usesOf(publish), [], 'the publish job runs no actions at all');
+  assert.doesNotMatch(publish, /checkout|cargo|id-token/);
+  for (const job of [attest, publish]) {
+    assert.match(job, /github\.ref == 'refs\/heads\/main'/);
+    assert.match(job, /\[ "\$got" = "\$WANT" \]/);
+  }
+  assert.match(publish, /gh attestation verify[\s\S]*desktop-release\.yml" \\\r?\n\s+--source-ref refs\/heads\/main --source-digest "\$GITHUB_SHA" --deny-self-hosted-runners/);
+  assert.match(publish, /\.file == \$file and \.tag == \$tag and \.tagOid == \$tagOid and \.commit == \$commit and \.sha256 == \$sha256/);
+});
+
+test('whichever release workflow makes the release first, the others carry on', () => {
+  for (const name of ['android.yml', 'mac-release.yml', 'desktop-release.yml']) {
+    const text = fs.readFileSync(path.join(workflowsDir, name), 'utf8');
+    assert.match(text, /gh release create "\$TAG"[^\n]*\\\r?\n\s+\|\| gh release view "\$TAG" >\/dev\/null/, name);
+  }
+});
+
+test("only the Mac's and Android's workflows make a release GitHub's latest, once their files are up", () => {
+  for (const name of ['android.yml', 'mac-release.yml']) assert.match(fs.readFileSync(path.join(workflowsDir, name), 'utf8'), /gh release upload [\s\S]*if \[ "\$latest" = true \]; then gh release edit "\$TAG" --latest; fi/, name);
+  const desktop = fs.readFileSync(path.join(workflowsDir, 'desktop-release.yml'), 'utf8');
+  assert.match(desktop, /gh release create .* --latest=false/);
+  assert.doesNotMatch(desktop, /gh release edit|--latest="/);
 });

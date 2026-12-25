@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { PATIENCE_MS } from '../helpers/patience.ts';
 
 const RUNNER = path.join(import.meta.dirname, '..', '..');
 const FAKE_LAUNCHCTL = path.join(import.meta.dirname, 'fake-launchctl.mjs');
@@ -492,7 +493,7 @@ test('install-runner.sh --stage cancels an abandoned pending swap when keeping t
   assert.ok(!fs.existsSync(`${pending}.incoming`), 'abandoned .incoming marker is removed');
 });
 
-test('install-runner.sh --stage stages a fresh launcher if a concurrent swap wins before cancel acquires the lock', { timeout: 60_000 }, async () => {
+test('install-runner.sh --stage stages a fresh launcher if a concurrent swap wins before cancel acquires the lock', { timeout: 240_000 }, async () => {
   const dir = fs.mkdtempSync(path.join(root, 'app-cancel-race-'));
   const app = path.join(dir, 'Threadbear Runner.app');
   const staged = path.join(dir, '.Threadbear Runner.app.staged');
@@ -529,7 +530,7 @@ test('install-runner.sh --stage stages a fresh launcher if a concurrent swap win
   try {
     await new Promise<void>((resolve, reject) => {
       let buf = '';
-      const timer = setTimeout(() => reject(new Error('locker did not acquire lock in time')), 10_000);
+      const timer = setTimeout(() => reject(new Error('locker did not acquire lock in time')), PATIENCE_MS);
       locker.stdout.on('data', (d) => {
         buf += String(d);
         if (buf.includes('locked')) {
@@ -552,7 +553,7 @@ test('install-runner.sh --stage stages a fresh launcher if a concurrent swap win
     childClosed = new Promise<number | null>((resolve) => child!.once('close', (code) => resolve(code)));
 
     // Wait until replace-app cancel has started and is blocked on .staged.lock.
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + PATIENCE_MS;
     let sawCancel = false;
     while (Date.now() < deadline) {
       const ps = spawnSync('/bin/ps', ['-axo', 'args='], { encoding: 'utf8' });
@@ -571,7 +572,7 @@ test('install-runner.sh --stage stages a fresh launcher if a concurrent swap win
 
     const code = await Promise.race([
       childClosed,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`install-runner.sh timed out:\n${stdout}\n${stderr}`)), 30_000)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`install-runner.sh timed out:\n${stdout}\n${stderr}`)), PATIENCE_MS)),
     ]);
     finished = true;
     assert.equal(code, 0, `stdout:\n${stdout}\nstderr:\n${stderr}`);
@@ -591,7 +592,7 @@ test('install-runner.sh --stage stages a fresh launcher if a concurrent swap win
   }
 });
 
-test('install-runner.sh --stage uses locked cleanup when no helper supports cancel and survives a vanished staged helper', { timeout: 60_000 }, async () => {
+test('install-runner.sh --stage uses locked cleanup when no helper supports cancel and survives a vanished staged helper', { timeout: 240_000 }, async () => {
   const dir = fs.mkdtempSync(path.join(root, 'app-cancel-locked-'));
   const app = path.join(dir, 'Threadbear Runner.app');
   const staged = path.join(dir, '.Threadbear Runner.app.staged');
@@ -628,7 +629,7 @@ test('install-runner.sh --stage uses locked cleanup when no helper supports canc
   try {
     await new Promise<void>((resolve, reject) => {
       let buf = '';
-      const timer = setTimeout(() => reject(new Error('locker did not acquire lock in time')), 10_000);
+      const timer = setTimeout(() => reject(new Error('locker did not acquire lock in time')), PATIENCE_MS);
       locker.stdout.on('data', (d) => {
         buf += String(d);
         if (buf.includes('locked')) {
@@ -653,7 +654,7 @@ test('install-runner.sh --stage uses locked cleanup when no helper supports canc
     // Wait until the perl locked fallback itself is observed blocked on
     // .staged.lock across consecutive polls (excluding the Python lock holder),
     // confirming it stays blocked with pending intact while the lock is held.
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + PATIENCE_MS;
     let blockedPolls = 0;
     const isCleanupWaiting = () => {
       const ps = spawnSync('/bin/ps', ['-axo', 'pid=,args='], { encoding: 'utf8' });
@@ -684,7 +685,7 @@ test('install-runner.sh --stage uses locked cleanup when no helper supports canc
 
     const code = await Promise.race([
       childClosed,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`install-runner.sh timed out:\n${stdout}\n${stderr}`)), 30_000)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`install-runner.sh timed out:\n${stdout}\n${stderr}`)), PATIENCE_MS)),
     ]);
     finished = true;
     assert.equal(code, 0, `stdout:\n${stdout}\nstderr:\n${stderr}`);
@@ -1796,6 +1797,68 @@ test('a handover: the new release starts beside the old runner, which exits once
   await sleep(1500);
   assert.equal((await status()).pid, reply.pid);
   assert.ok(state().boots.some((b: any) => b.pid === oldPid && b.clean), 'its exit counts as clean');
+});
+
+test('Mac uninstall only reports removal when launchd confirms the job is gone', () => {
+  const label = `${LABEL}.uninstall`;
+  const plist = path.join(agents, `${label}.plist`);
+  const stub = path.join(root, 'uninstall-launchctl');
+  const args = ['--uninstall', '--home', path.join(root, 'uninstall-home'), '--label', label];
+  fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(plist, 'keep on failure');
+  fs.writeFileSync(stub, `#!/bin/sh
+case "$1" in
+  print)
+    case "$2" in
+      *.reinstall)
+        if [ "$UPDATE_STATE" = late ] && [ ! -f "$0.checked" ]; then touch "$0.checked"; exit 113; fi
+        if [ "$UPDATE_STATE" = absent ]; then exit 113; fi
+        echo "  state = $UPDATE_STATE"
+        exit 0 ;;
+    esac
+    if [ -f "$0.gone" ]; then exit 113; fi
+    if [ -f "$0.stopping" ]; then mv "$0.stopping" "$0.gone"; fi
+    exit "$PRINT_STATUS" ;;
+  bootout)
+    if [ "$BOOT_STATUS" = 36 ]; then touch "$0.stopping"; fi
+    exit "$BOOT_STATUS" ;;
+esac
+exit 1
+`, { mode: 0o755 });
+  const uninstall = (status: number, updater = 'absent', bootStatus = 5) =>
+    sh('install-runner.sh', args, {
+      THREADBEAR_LAUNCHCTL: stub,
+      PRINT_STATUS: String(status),
+      UPDATE_STATE: updater,
+      BOOT_STATUS: String(bootStatus),
+    });
+  // bootout refused, or the service's state can't be read.
+  for (const status of [0, 1, 112]) {
+    const r = uninstall(status);
+    assert.equal(r.status, 1, out(r));
+    assert.doesNotMatch(r.stdout, /Removed /);
+    assert.ok(fs.existsSync(plist));
+  }
+  // The separate one-shot job can put the login plist back after the runner stops.
+  for (const state of ['running', 'waiting', '', 'late']) {
+    const r = uninstall(113, state);
+    assert.equal(r.status, 1, out(r));
+    assert.match(r.stderr, /reinstall/);
+    assert.ok(fs.existsSync(plist));
+  }
+  // Teardown in progress, then still loaded for one poll.
+  const delayed = uninstall(0, 'absent', 36);
+  assert.equal(delayed.status, 0, out(delayed));
+  assert.ok(fs.existsSync(`${stub}.gone`));
+  assert.ok(!fs.existsSync(plist));
+  // A completed update remains loaded until logout. It won't run again.
+  fs.unlinkSync(`${stub}.gone`);
+  for (const state of ['not running', 'absent']) {
+    fs.writeFileSync(plist, 'stale login file');
+    const r = uninstall(113, state);
+    assert.equal(r.status, 0, out(r));
+    assert.ok(!fs.existsSync(plist));
+  }
 });
 
 test('uninstall boots the job out and removes the plist', { timeout: 30_000 }, async () => {

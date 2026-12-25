@@ -113,17 +113,22 @@ fn fill_with(
     fill(canvas, path, &paint, at);
 }
 
-/// The pictures, decoded: kept while the quilt's open.
+/// One quilt's pictures, decoded: kept while the quilt's open.
 pub(super) struct Sheet {
+    quilt: usize,
     sewn: Vec<Pixmap>,
     grey: Vec<Pixmap>,
     linen: Pixmap,
 }
 
 impl Sheet {
-    pub(super) fn read() -> Result<Self, image::ImageError> {
-        let sheet =
-            image::load_from_memory(include_bytes!("../../icons/quilt/squares.jpg"))?.to_rgba8();
+    pub(super) fn read(quilt: usize) -> Result<Self, image::ImageError> {
+        let squares: &[u8] = if quilt == 0 {
+            include_bytes!("../../icons/quilt/squares.jpg")
+        } else {
+            include_bytes!("../../icons/quilt/squares-2.jpg")
+        };
+        let sheet = image::load_from_memory(squares)?.to_rgba8();
         let linen = image::load_from_memory(include_bytes!("../../icons/quilt/linen.jpg"))?;
         let cut = |i: usize| {
             let (col, row) = ((i % SIDE) as u32, (i / SIDE) as u32);
@@ -137,6 +142,7 @@ impl Sheet {
             .to_image()
         };
         let mut read = Sheet {
+            quilt,
             sewn: Vec::with_capacity(SQUARES),
             grey: Vec::with_capacity(SQUARES),
             linen: opaque(&linen.to_rgba8()),
@@ -325,7 +331,7 @@ impl Brush {
     }
 
     fn draw_stitches(&self, canvas: &mut Pixmap, patch: &Patch, at: Transform) {
-        let shades = thread_colours(patch.square);
+        let shades = thread_colours(self.sheet.quilt * SQUARES + patch.square);
         for stitch in rules::stitches(patch.sewn, PER_SIDE) {
             for (down, width, paint) in [
                 (0.009, stitch.width * 1.17, solid(0, 0.45)),
@@ -464,9 +470,12 @@ fn straight(picture: &Pixmap, blue_first: bool) -> RgbaImage {
 /// What the window draws the quilt from.
 #[derive(Clone)]
 pub(super) struct Sprites {
+    pub(super) quilt: usize,
     pub(super) backing: Arc<RenderImage>,
     /// Each square sewn on, or its greyed-out place.
     pub(super) squares: Vec<Arc<RenderImage>>,
+    /// The ones still to earn, in colour, for the one with the tag on.
+    pub(super) colours: Vec<Option<Arc<RenderImage>>>,
     pub(super) falling: Option<Falling>,
 }
 
@@ -491,7 +500,9 @@ pub(super) const TURNED_WIDTH: f32 = 2.7;
 const TURNED_SQUARE: f32 = 220.;
 
 impl Sprites {
-    pub(super) fn draw(sheet: &Arc<Sheet>, earned: &[bool; SQUARES], new: Option<usize>) -> Self {
+    /// `sewn` is which places have their square, `new` the place of the one
+    /// being celebrated.
+    pub(super) fn draw(sheet: &Arc<Sheet>, sewn: &[bool; SQUARES], new: Option<usize>) -> Self {
         let brush = Brush::new(sheet.clone());
         let one = |square: usize, grey: bool, sewn: bool| {
             for_window(&brush.square(square, grey, sewn, SPRITE))
@@ -506,9 +517,11 @@ impl Sprites {
             Transform::from_scale(BACKING, BACKING).pre_translate(BINDING, BINDING),
         );
         Sprites {
+            quilt: sheet.quilt,
             backing: for_window(&backing),
-            squares: (0..SQUARES)
-                .map(|i| one(i, !earned[i], earned[i]))
+            squares: (0..SQUARES).map(|i| one(i, !sewn[i], sewn[i])).collect(),
+            colours: (0..SQUARES)
+                .map(|i| (!sewn[i]).then(|| one(i, false, false)))
                 .collect(),
             falling: new.map(|square| Falling {
                 square,
@@ -542,25 +555,26 @@ impl Sprites {
     }
 
     pub(super) fn all(self) -> impl Iterator<Item = Arc<RenderImage>> {
-        let falling = self.falling.into_iter().flat_map(|f| {
-            f.turned
-                .into_iter()
-                .chain([f.place, f.felt])
-                .collect::<Vec<_>>()
-        });
+        let falling = self.falling.into_iter().flat_map(Falling::all);
         std::iter::once(self.backing)
             .chain(self.squares)
+            .chain(self.colours.into_iter().flatten())
             .chain(falling)
     }
 }
 
 /// The small note's square, with no stitches.
 pub(super) fn note_picture(square: usize) -> Result<Arc<RenderImage>, image::ImageError> {
-    let brush = Brush::new(Arc::new(Sheet::read()?));
-    Ok(for_window(&brush.square(square, false, false, 120)))
+    let brush = Brush::new(Arc::new(Sheet::read(rules::quilt_of(square))?));
+    let place = rules::on_quilt(square);
+    Ok(for_window(&brush.square(place, false, false, 120)))
 }
 
 impl Falling {
+    pub(super) fn all(self) -> impl Iterator<Item = Arc<RenderImage>> {
+        self.turned.into_iter().chain([self.place, self.felt])
+    }
+
     /// The picture for a square this far up off the quilt.
     pub(super) fn turned_at(&self, height: f32) -> &Arc<RenderImage> {
         let last = self.turned.len() - 1;
@@ -707,7 +721,7 @@ impl ShareArtist {
         }
     }
 
-    fn frame(&self, t: f32) -> Pixmap {
+    pub(super) fn frame(&self, t: f32) -> Pixmap {
         let mut canvas = self.ground.clone();
         let quilt = quilt_at(self.scale);
         for patch in self.share.patches(t) {
@@ -794,7 +808,7 @@ impl ShareArtist {
     }
 
     /// Opaque, red first.
-    pub(super) fn picture(&self, t: f32) -> RgbaImage {
+    fn picture(&self, t: f32) -> RgbaImage {
         straight(&self.frame(t), false)
     }
 
@@ -818,7 +832,7 @@ mod tests {
     use super::*;
 
     fn artist(scale: f32) -> ShareArtist {
-        let sheet = Arc::new(Sheet::read().unwrap());
+        let sheet = Arc::new(Sheet::read(0).unwrap());
         ShareArtist::new(sheet, Share::new(&[0, 8, 1, 2], 5000), scale)
     }
 
@@ -865,7 +879,7 @@ mod tests {
 
     #[test]
     fn the_window_gets_every_square_and_the_one_dropping_in() {
-        let sheet = Arc::new(Sheet::read().unwrap());
+        let sheet = Arc::new(Sheet::read(0).unwrap());
         let mut earned = [false; SQUARES];
         earned[2] = true;
         let sprites = Sprites::draw(&sheet, &earned, Some(2));
@@ -876,7 +890,22 @@ mod tests {
             falling.turned_at(1.),
             &falling.turned[TURNS - 1]
         ));
-        assert_eq!(sprites.all().count(), 1 + SQUARES + TURNS + 2);
+        // Only the ones still to earn have a picture in colour for the tag.
+        let colours = sprites.colours.iter().map(Option::is_some);
+        assert!(colours.eq(earned.iter().map(|earned| !earned)));
+        // The backing, the squares, those in colour, and the falling one's.
+        let pictures = 1 + SQUARES + (SQUARES - 1) + TURNS + 2;
+        assert_eq!(sprites.all().count(), pictures);
         assert!(Sprites::draw(&sheet, &earned, None).falling.is_none());
+    }
+
+    #[test]
+    fn each_quilt_has_its_own_pictures_and_gold_for_its_count() {
+        let [first, second] = [0, 1].map(|quilt| Sheet::read(quilt).unwrap());
+        assert_eq!((first.sewn.len(), second.sewn.len()), (SQUARES, SQUARES));
+        assert!(first.sewn[0].data() != second.sewn[0].data());
+        assert_eq!(thread_colours(31), GOLD);
+        assert_eq!(thread_colours(16), CREAM);
+        assert!(note_picture(16).is_ok());
     }
 }

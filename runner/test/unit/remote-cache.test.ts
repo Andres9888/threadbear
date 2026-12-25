@@ -11,8 +11,8 @@ import { testSkippedOnWindows } from '../helpers/platform.ts';
 import { closedTmpParent } from '../helpers/closed-tmp.ts';
 
 // These run Mike's build-host scripts for a Linux or Mac box with a stand-in
-// df and du on PATH, so there is nothing on Windows to run them against.
-const test = testSkippedOnWindows("desktop/scripts/remote.sh and trim-remote-cache.sh are for a Linux or Mac build host, and the tests fake df and du with bash scripts on PATH");
+// df on PATH, so there is nothing on Windows to run them against.
+const test = testSkippedOnWindows("desktop/scripts/remote.sh and trim-remote-cache.sh are for a Linux or Mac build host, and the tests fake df with a bash script on PATH");
 // The runs that invoke remote.sh need ps (perf-children.pl finds the guardian
 // with it). A sandboxed shell (macOS Seatbelt) can't run ps at all; skip only
 // those four tests there while running them everywhere ps works.
@@ -58,14 +58,13 @@ f=$(( (${freeGib} + (${targets} - n) * 6) * 1048576 ))
 [ "$f" -ge 0 ] || f=0
 echo "fake 0 0 $f 0% /"
 `, { mode: 0o755 });
-  // A built target is many GiB and these are tiny, so du goes by whether one
-  // has a build in it.
-  fs.writeFileSync(path.join(bin, 'du'), '#!/bin/bash\nif [ -f "$2/debug/out" ]; then echo "6000000 $2"; else echo "100 $2"; fi\n', { mode: 0o755 });
   // remote.sh prepends Node's directory. Keep the host's df and cargo
   // ahead of any installed alongside the real Node.
   const node = path.join(bin, 'node');
   fs.symlinkSync(process.execPath, node);
-  const env = { ...process.env, THREADBEAR_NODE: node, PATH: `${bin}:${process.env.PATH}`, HOME: path.join(root, 'home') };
+  const env = { ...process.env, THREADBEAR_NODE: node, PATH: `${bin}:${process.env.PATH}`, HOME: path.join(root, 'home'),
+    // A built target is many GiB and these are tiny: one with anything in it is warm.
+    THREADBEAR_WARM_KB: '1' };
   const left = () => fs.readdirSync(base).filter((n) => /^target(-|$)/.test(n)).sort();
   const trim = (own = 'aaa') => spawnSync('/bin/bash', [TRIM, own], { cwd: base, env, encoding: 'utf8', timeout: STUCK });
   return { root, bin, base, env, left, trim };

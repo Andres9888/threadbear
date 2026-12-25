@@ -109,6 +109,15 @@ test("the plain-JavaScript inflate reads what zlib writes: every level, stored b
   assert.throws(() => inflateRaw(new Uint8Array(zlib.deflateRawSync(text)).subarray(0, 40)), /ends early|bad/);
 });
 
+test("a command given as a tool's name never goes up, a withheld event's either", () => {
+  const long = `curl -H 'x: y' ${'z'.repeat(60_000)}`;
+  const [f] = packFiles(META, [block(10, 'one', 0, 'result', long), block(11, '', 0, 'withheld:secret file', 'cat .env'), block(12, 'two', 0, 'call', 'Bash')], 1 << 20);
+  const h = readHeader(f!, f!.length);
+  assert.ok('header' in h);
+  assert.deepEqual([h.header.tools, h.blocks.map((b) => b.tool)], [['Bash'], [undefined, undefined, 'Bash']]);
+  assert.ok(!Buffer.from(f!).includes('curl') && !Buffer.from(f!).includes('.env'));
+});
+
 test('what a reader in Convex takes on trust is bounded: an inflate past its size stops, a header out of bounds is refused', () => {
   // A block of zeros that would inflate to 100 MB: stopped at the cap, or at what its row's length allows.
   const bomb = new Uint8Array(zlib.deflateRawSync(Buffer.alloc(100 * 1024 * 1024)));
@@ -139,11 +148,15 @@ test('what a reader in Convex takes on trust is bounded: an inflate past its siz
     { ...doc, rows: [[10, 0, 1, 0, -1, -3, 5]] },
     { ...doc, rows: [[10, 0, 1, 0, -1, 1e12, 5]] },
     { ...doc, kinds: [1] },
+    { ...doc, kinds: ['x'.repeat(1001)] },
+    { ...doc, tools: Array.from({ length: 10_001 }, () => 'x') },
     { ...doc, part: 3, parts: 2 },
     { ...doc, fromSeq: 9, toSeq: 2 },
   ]) {
     assert.throws(() => readHeader(withHeader(bad)), /not an archive text file/, JSON.stringify(bad).slice(0, 120));
   }
+  // A name may be as long as the header it's in: files have a command's whole text as one.
+  assert.ok('header' in readHeader(withHeader({ ...doc, tools: ['x'.repeat(60_000)] })));
   // Blocks that end anywhere but at the stored file's end.
   assert.ok('header' in readHeader(f!, f!.length));
   assert.throws(() => readHeader(f!, f!.length + 1), /blocks end at/);
@@ -156,6 +169,12 @@ test('every file is under the size by its bytes, not the estimate: names that gr
   const files = packFiles(META, blocks, max);
   for (const f of files) assert.ok(f.length <= max, `a file of ${f.length}`);
   assert.deepEqual(readBack(files).map((b) => b.seq), blocks.map((b) => b.seq));
+});
+
+test("a command as a tool's name, left out of the header, counts nothing towards a file's size", () => {
+  const blocks = Array.from({ length: 1000 }, (_, i) => ({ ...block(i, 'hi'), tool: `cat ${'x'.repeat(57_000)}` }));
+  // As counted before, over 17 files, which throws.
+  assert.equal(packFiles(META, blocks, 9 << 20).length, 1);
 });
 
 test('ten files or more: part numbers of two digits never make a file longer than the one that fitted; a row past what a block may hold is refused', () => {

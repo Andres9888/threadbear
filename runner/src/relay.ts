@@ -49,7 +49,9 @@ import type { Notification } from './runner.ts';
 import type { RemoteThread, RemoteThreads } from './thread-index.ts';
 import type { Download, Post, Subscribe, Upload } from './sync.ts';
 import { picturesSaid, withoutCountLine } from './pictures.ts';
+import { mayHaveArrived } from './network-cause.ts';
 import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type MailReply, type ReviewDraft, type ReviewShot } from './protocol.ts';
+import type { FromMac } from './runner/new-threads.ts';
 import { WAITING_FOR } from './wait-state.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
@@ -196,6 +198,11 @@ const FILE_MOST_BYTES = 48 * 1024 * 1024;
 // The path of a picture a message came with that isn't up, in the place of
 // that Mac's own: its thread, its row's seq and which picture.
 const NOT_UP = /^threadbear-relay:([^/]+)\/(\d{1,16})\/Picture (\d{1,3})$/;
+// A picture an agent shows in its reply there, as the app asks for it: the
+// thread, the reply's row and the address as written (remote_pictures.rs).
+const IN_REPLY = /^threadbear-relay:([^/]+)\/(\d{1,16})\/Reply (.{1,4096})$/;
+// How often one still going up is asked about, for PICTURE_WAIT_MS.
+const REPLY_PICTURE_EVERY_MS = 2_000;
 const notUpPath = (threadId: string, seq: number, n: number) => `threadbear-relay:${threadId}/${seq}/Picture ${n}`;
 const KEPT_THERE = 'Files on another runner are kept there for now.';
 // A send or a new thread with pictures answers within this, as the app gives
@@ -319,7 +326,6 @@ export type RelayThreadRow = {
   asksSeq?: number;
   next?: string[];
   // Why each of next is suggested (backend API 163), "" for a row without one.
-  nextNotes?: string[];
   nextPick?: 'one';
   nextSuggested?: number;
   // The done card's loose ends (backend API 73), while that card stands.
@@ -461,7 +467,8 @@ export type RelaySource = {
 // A picture the app imported for a message (media.import), read only from
 // this runner's inbox, so a client can't have any other file here posted to
 // Convex by naming it.
-type ReadPicture = (file: string) => { bytes: Uint8Array; mediaType: string } | { skip: string };
+// `media`: a thread's folder its pictures are in, rather than the inbox.
+type ReadPicture = (file: string, media?: string) => { bytes: Uint8Array; mediaType: string } | { skip: string };
 export type RelayDeps = {
   // The backend, with the owner key; undefined while sync is off or the
   // backend is older than API 44 (sync.ts relaySource).
@@ -624,7 +631,6 @@ export function relayEvents(threadId: string, rows: RelayRow[], row: RelayThread
           ...(last && row?.needs === 'nothing' && row.next?.length
             ? {
                 next: row.next,
-                ...nextNotesFor(row.next, row.nextNotes),
                 ...(row.nextPick === 'one' && row.next.length > 1 ? { nextPick: 'one' as const } : {}),
                 ...(row.nextPick === 'one' && row.next.length > 1 && typeof row.nextSuggested === 'number' && Number.isInteger(row.nextSuggested) && row.nextSuggested >= 0 && row.nextSuggested < row.next.length
                   ? { nextSuggested: row.nextSuggested }
@@ -1890,9 +1896,12 @@ export class Relay {
    * that wasn't up (notUpPath) waits while it's going up, and is otherwise
    * asked of the backend again. And a picture in this runner's own inbox:
    * the app draws a message it has just sent there with the paths it sent,
-   * until that runner shows it. Any other file stays there.
+   * until that runner shows it. One in a reply there comes by its reply
+   * (IN_REPLY). Any other file stays there.
    */
   async readFile(runnerId: string, path: string, maxBytes?: number): Promise<RelayFile> {
+    const inReply = IN_REPLY.exec(path);
+    if (inReply) return this.readReplyPicture(runnerId, path, { threadId: inReply[1]!, seq: Number(inReply[2]), src: inReply[3]! }, maxBytes);
     let found: { picture: RelayPicture; at: string } | undefined;
     // By the runner the index lists each thread on now: a watch follows a move only at its next call.
     const watches = [...this.watches.values()].filter((w) => (this.find(w.threadId)?.runnerId ?? w.runnerId) === runnerId).sort((a, b) => b.usedAt - a.usedAt);
@@ -1937,15 +1946,39 @@ export class Relay {
       if (!picture) throw new RpcError(ErrorCode.other, `That picture didn't reach Convex from ${this.runnerName(runnerId)}, so it's only there.`);
       found = { picture, at: row.at };
     }
+    return this.downloadPicture(path, found.picture, found.at, maxBytes);
+  }
+
+  // That runner sends a reply's words and then uploads its pictures, so one
+  // in a reply that has just come is asked about until it's up.
+  private async readReplyPicture(runnerId: string, path: string, which: { threadId: string; seq: number; src: string }, maxBytes?: number): Promise<RelayFile> {
+    if (this.find(which.threadId)?.runnerId !== runnerId) throw new RpcError(ErrorCode.other, KEPT_THERE);
+    const { clock } = this.deps;
+    const at = Date.parse(this.watches.get(which.threadId)?.rows.get(which.seq)?.at ?? '');
+    const giveUpAt = Math.abs(clock.now() - at) < FRESH_MS ? clock.now() + PICTURE_WAIT_MS : 0;
+    for (;;) {
+      let picture: { url: string; mediaType: string } | null;
+      try {
+        picture = (await this.read('relay:replyPicture', which)) as typeof picture;
+      } catch (e) {
+        throw new RpcError(ErrorCode.other, `Couldn't get that picture from Convex: ${sayWhy(e)}`);
+      }
+      if (picture) return this.downloadPicture(path, picture, new Date(Number.isFinite(at) ? at : clock.now()).toISOString(), maxBytes);
+      if (clock.now() >= giveUpAt) throw new RpcError(ErrorCode.other, `That picture didn't reach Convex from ${this.runnerName(runnerId)}, so it's only there.`);
+      await new Promise<void>((resolve) => void clock.setTimeout(resolve, REPLY_PICTURE_EVERY_MS));
+    }
+  }
+
+  private async downloadPicture(path: string, picture: { url: string; mediaType: string }, at: string, maxBytes?: number): Promise<RelayFile> {
     const download = this.deps.source()?.download;
     if (!download) throw new RpcError(ErrorCode.other, KEPT_THERE);
     let bytes: Uint8Array;
     try {
-      bytes = await download(found.picture.url);
+      bytes = await download(picture.url);
     } catch (e) {
       throw new RpcError(ErrorCode.other, `Couldn't get that picture from Convex: ${(e as Error)?.message ?? e}`);
     }
-    return fileOf(path, bytes, found.picture.mediaType, found.at, maxBytes);
+    return fileOf(path, bytes, picture.mediaType, at, maxBytes);
   }
 
   // ---------------------------------------------------------------- actions
@@ -1980,14 +2013,21 @@ export class Relay {
       if (threadId && data?.kind === 'notFound' && data.message === 'no such thread') {
         throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
       }
-      throw new RpcError(ErrorCode.other, `Couldn't reach ${name} through Convex: ${(e as Error)?.message ?? e}`);
+      const why = (e as Error)?.message ?? e;
+      // For what would be made twice, no answer isn't a no: that runner may have it already, so the app
+      // looks for it in the thread before giving the words back, and an
+      // agent is told to look before sending it twice (22 Dec 2026).
+      if ((kind === 'send' || kind === 'create') && mayHaveArrived(e)) {
+        throw new RpcError(ErrorCode.other, `Convex didn't confirm that, so ${name} may still get it: look there before trying again (${why}).`, { mayHaveArrived: true });
+      }
+      throw new RpcError(ErrorCode.other, `Couldn't reach ${name} through Convex: ${why}`);
     }
     const subscribe = src.subscribe;
     if (!subscribe) return { state: 'pending' };
     // With a budget, even the first wait ends by it (the queue call itself may have been slow).
     // The backend can spend up to 80 seconds checking a Fly shutdown
     // followed by a cold start. Keep observing this same command throughout.
-    const waking = (this.runner(runnerId)?.wakeUntil ?? 0) > this.deps.clock.now() && ['create', 'send', 'respond', 'press', 'respondReview'].includes(kind);
+    const waking = (this.runner(runnerId)?.wakeUntil ?? 0) > this.deps.clock.now() && (['create', 'send', 'respond', 'press', 'respondReview'].includes(kind) || (kind === 'call' && String(args.method).startsWith('logins.')));
     const budget = waking ? REPLY_BUDGET_MS : (opts.ms ?? TAKE_MS);
     const ms = opts.settleBy !== undefined ? Math.max(LAST_WAIT_MS, Math.min(budget, opts.settleBy - this.deps.clock.now())) : budget;
     return new Promise((resolve, reject) => {
@@ -2080,14 +2120,15 @@ export class Relay {
    * that then failed are discarded; one that did get queued is kept by the
    * backend until its command is over, so discarding is always safe.
    */
-  private async withPictures<T>(runnerId: string, raw: unknown, started: number, run: (images: string[]) => Promise<T>): Promise<T> {
+  private async withPictures<T>(runnerId: string, raw: unknown, started: number, run: (images: string[]) => Promise<T>, cloudMedia?: string): Promise<T> {
     if (!Array.isArray(raw) || !raw.length) return run([]);
     const name = this.runnerName(runnerId);
     if (raw.length > MAX_PICTURES) throw new RpcError(ErrorCode.badParams, `At most ${MAX_PICTURES} pictures go to ${name} in one message.`);
     const files = raw.map((r) => (r && typeof r === 'object' && typeof (r as { path?: unknown }).path === 'string' ? (r as { path: string }).path : undefined));
     if (files.some((f) => f === undefined)) throw new RpcError(ErrorCode.badParams, "A picture in that message isn't one.");
     // Before uploading anything: a send to a runner that's away would fail anyway.
-    this.mustBeOnline(runnerId);
+    // (Cloud has just answered cloud-starts.ts, whatever the sidebar's list says.)
+    if (!cloudMedia) this.mustBeOnline(runnerId);
     let src: RelaySource;
     try {
       src = this.src();
@@ -2100,7 +2141,7 @@ export class Relay {
     }
     const tooSlow = () => new RpcError(ErrorCode.other, `The pictures took too long to upload to Convex, so nothing went to ${name}. Try fewer or smaller ones.`);
     const pictures = files.map((f) => {
-      const r = read(f!);
+      const r = read(f!, cloudMedia);
       if ('skip' in r) throw new RpcError(ErrorCode.badParams, `A picture can't go to ${name}: ${r.skip}.`);
       return r;
     });
@@ -2575,9 +2616,11 @@ export class Relay {
   // `beforeSend`: checked just before the command goes, after any pictures
   // are up (rpc.ts: the thread asking may have been lowered meanwhile).
   // `own.passedBack`: this runner passes the new thread's replies back to
-  // its starter (cross-runner.ts start, far-reports.ts). Only ever this
-  // runner's own word, never read from a caller's params.
-  async create(runnerId: string, p: Record<string, unknown>, beforeSend?: () => void, own: { passedBack?: true } = {}): Promise<{ thread: Record<string, unknown> }> {
+  // its starter (cross-runner.ts start, far-reports.ts). `cloud`: a
+  // message for a thread on Cloud (cloud-starts.ts), its pictures in `media`,
+  // that thread's folder here. Only ever
+  // this runner's own word, never read from a caller's params.
+  async create(runnerId: string, p: Record<string, unknown>, beforeSend?: () => void, own: { passedBack?: true; cloud?: FromMac & { id: string }; media?: string } = {}): Promise<{ thread: Record<string, unknown> }> {
     const args: Record<string, unknown> = { text: String(p.text ?? '') };
     for (const k of ['cwd', 'accountId', 'model', 'effort']) if (typeof p[k] === 'string') args[k] = p[k];
     // Left out, that runner would give it full access, so every mode goes
@@ -2615,12 +2658,13 @@ export class Relay {
       if ((src.apiVersion ?? 0) < HELD_CREATE_API) throw notSent(new RpcError(ErrorCode.other, `Starting a thread on ${this.runnerName(runnerId)} from a thread outside content holds back works once your Convex backend is updated, which happens with the next runner update.`));
       args.outside = p.outside.slice(0, 40);
     }
+    if (own.cloud) args.cloud = own.cloud;
     const started = this.deps.clock.now();
     // With pictures, the fetch is part of the wait: whatever's left of REPLY_BUDGET_MS.
     const done = await this.withPictures(runnerId, p.images, started, (images) => {
       beforeSend?.();
-      return this.command(runnerId, undefined, 'create', { ...args, ...(images.length ? { images } : {}) }, images.length ? { done: true, ms: REPLY_BUDGET_MS, settleBy: started + REPLY_BUDGET_MS } : { done: true, ms: CALL_MS });
-    });
+      return this.command(runnerId, undefined, 'create', { ...args, ...(images.length ? { images } : {}) }, images.length || own.cloud ? { done: true, ms: REPLY_BUDGET_MS, settleBy: started + REPLY_BUDGET_MS, ...(own.cloud ? { anyway: true } : {}) } : { done: true, ms: CALL_MS });
+    }, own.media);
     return this.madeThread(runnerId, done.threadId, p);
   }
 
@@ -2908,6 +2952,16 @@ export class Relay {
     return key;
   }
 
+  /**
+   * Starting a thread on Cloud (cloud-starts.ts): its repo and login found
+   * there, and GitHub's sign-in run there. The owner key's alone, and long
+   * enough for it to wake first.
+   */
+  async cloudCall(runnerId: string, method: 'cloud.prepare' | 'cloud.thread' | 'github.signIn', params: Record<string, unknown>): Promise<unknown> {
+    const done = await this.command(runnerId, undefined, 'call', { method, params }, { done: true, ms: REPLY_BUDGET_MS, anyway: true });
+    return done.result;
+  }
+
   async shareLogins(runnerId: string, logins: { email: string; box: string }[]): Promise<unknown> {
     const done = await this.command(runnerId, undefined, 'call', { method: 'logins.share', params: { logins } }, { done: true, ms: CALL_MS, anyway: true });
     return done.result;
@@ -3120,12 +3174,4 @@ function buttonsOf(rows: RelayRow[]): Record<string, unknown>[] {
     }
   }
   return [...out.values()];
-}
-
-// A row's nextNotes, one per follow-up ("" for none), only when one has a
-// why: anything past the rows, or not a string, goes.
-function nextNotesFor(next: string[], notes: unknown): { nextNotes?: string[] } {
-  if (!Array.isArray(notes)) return {};
-  const out = next.map((_, i) => (typeof notes[i] === 'string' ? (notes[i] as string) : ''));
-  return out.some((n) => n) ? { nextNotes: out } : {};
 }

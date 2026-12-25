@@ -5,7 +5,7 @@
 // under it whatever their own status. No React here, so the tests can run it
 // bare.
 import { linkWords } from './format.ts';
-import { showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
+import { isBusy, showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
 
 export type TaskState = 'todo' | 'doing' | 'waiting' | 'done' | 'dropped';
 export type TaskOwner = { kind: 'you' } | { kind: 'agent' } | { kind: 'person'; name: string };
@@ -70,11 +70,13 @@ export const isClosed = (s: TaskState | Status) => s === 'done' || s === 'droppe
 export type ThreadLive = 'running' | 'needsYou' | 'idle';
 
 // As the Mac's thread_live: stuck on a card or review, or asking Mike, needs
-// him; still at its own work runs.
+// him; still at its own work runs, not one only waiting for other threads or a
+// restart.
 export function threadLive(r: ThreadRow): ThreadLive {
   const state = waitStateOf(r);
   const needs = state !== undefined ? state === 'card' || state === 'review' || state === 'needsYou' : r.needsYou || r.status === 'waiting' || !!r.pendingApproval;
   if (needs) return 'needsYou';
+  if ((state === 'onThreads' || state === 'appRestart') && !isBusy(r)) return 'idle';
   return showsWorking(r) ? 'running' : 'idle';
 }
 
@@ -200,16 +202,6 @@ export function followUpTitle(text: string): string {
   return words.slice(0, TASK_TITLE_MAX);
 }
 
-// Why each follow-up is suggested (a thread's nextNotes, API 163), one per
-// row of `next`, the muted line under it: a row past the end, or with
-// anything but a string, has "" and no line; notes past the rows are dropped.
-export function followUpNotes(count: number, notes: readonly unknown[] | undefined): string[] {
-  return Array.from({ length: count }, (_, i) => {
-    const n = notes?.[i];
-    return typeof n === 'string' ? n.trim() : '';
-  });
-}
-
 // Start it in a new thread on a Done card's follow-up (phone:carryOn, API
 // 166): a backend before it has no such mutation, so the item shows only
 // from 166.
@@ -271,14 +263,10 @@ export function followUpMessage(follow: readonly string[], explain: readonly str
   return parts.join('\n\n');
 }
 
-// Save as task's details for a follow-up, as link words: why it was
-// suggested when the title holds the whole row, the whole row then why when
-// the title had to be cut, and the whole row when there's no why.
-export function followUpDetails(text: string, why = ''): string {
-  const row = linkWords(text).trim();
-  const reason = linkWords(why).trim();
-  if (!reason) return row;
-  return followUpTitle(text) === cleanTitle(row) ? reason : `${row}\n\n${reason}`;
+// Save as task's details for a follow-up: the whole row, as link words, as
+// the title may have had to cut it.
+export function followUpDetails(text: string): string {
+  return linkWords(text).trim();
 }
 
 // A task on its way: shown at once as a row with no number, until the live
@@ -294,5 +282,9 @@ export function withAdding(tasks: ProjectTask[], adding: readonly Adding[]): Pro
   const last = Math.max(0, ...tasks.filter((t) => t.parentId === undefined).map((t) => t.order));
   return [...tasks, ...waiting.map((a, i): ProjectTask => ({ id: `pending:${a.key}`, number: 0, type: 'task', title: a.title, state: 'todo', threadIds: [], order: last + 1 + i, rev: 0 }))];
 }
+
+// The projects a task is in, by name.
+export const memberships = (t: ProjectTask): string[] => t.projectIds ?? (t.projectId && t.projectId !== 'unfiled' ? [t.projectId] : []);
+export const projectLabel = (t: ProjectTask, projects: ReadonlyMap<string, string>): string => memberships(t).map((id) => projects.get(id) ?? 'Archived project').join(' · ') || 'No project';
 
 export const isPending = (t: ProjectTask) => t.id.startsWith('pending:');

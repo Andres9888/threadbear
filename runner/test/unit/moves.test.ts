@@ -370,6 +370,40 @@ test('a target that restarts after placing the thread only asks for the claim', 
   assert.equal(t.adopted, 1);
 });
 
+test("a thread placed in a private folder says so with its claim, asked again or not; any other says nothing", async () => {
+  for (const isPrivate of [true, false]) {
+    const w = await world();
+    const id = isPrivate ? 'T24' : 'T25';
+    await call(w.b.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ threadId: id, runnerId: MINI, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });
+    const s = source(id);
+    const t = target({ cwd: '/x', accountId: 'a', leftBehind: [] });
+    let places = 0;
+    const place = t.host.place!;
+    t.host.place = async (row, entries) => (places++, place(row, entries));
+    t.host.isPrivate = () => places > 0 && isPrivate;
+    const timers: { fn: () => void; ms: number }[] = [];
+    const setTimer = (fn: () => void, ms: number) => (timers.push({ fn, ms }), { cancel() {} });
+    const common = { runnerName: (n: string) => names[n] ?? n };
+    const claims: unknown[] = [];
+    const tb = w.backendFor(OWNER, LAPTOP);
+    const lossy: MovesBackend = {
+      ...tb,
+      async call(fn, args) {
+        if (fn === 'moveClaim' && claims.push(args.private) === 1) throw new Error('fetch failed');
+        return tb.call(fn, args);
+      },
+    };
+    new Moves({ self: () => MINI, backend: () => w.backendFor(MINI_KEY, MINI), host: { ...common, ...s.host } as MovesHost, log, setTimer }).start();
+    new Moves({ self: () => LAPTOP, backend: () => lossy, host: { ...common, ...t.host } as MovesHost, log, setTimer }).start();
+    await startBound(w, id, s, t);
+    await until(() => timers.some((x) => x.ms === 20_000), 'the claim waiting to be asked again');
+    timers.splice(timers.findIndex((x) => x.ms === 20_000), 1)[0]!.fn();
+    await w.refresh();
+    await until(() => moveRow(w).state === 'done', 'done');
+    assert.deepEqual(claims, isPrivate ? [true, true] : [undefined, undefined]);
+  }
+});
+
 test("a move the new runner can't take fails, and the thread stays where it was", async () => {
   const w = await world();
   await call(w.b.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ threadId: 'T3', runnerId: MINI, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });
@@ -687,6 +721,33 @@ test('a move cancelled while the thread is being packed stops showing as moving'
   await until(() => s.seen.at(-1)?.state === 'cancelled', 'Mac mini shows it was cancelled');
   assert.equal(moveRow(w).state, 'cancelled');
   assert.equal(s.putAway, 0);
+});
+
+test('a move cancelled, or its runner closing, ends what its packing waits for at once', async () => {
+  for (const how of ['cancelled', 'closed']) {
+    const w = await world();
+    await call(w.b.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ threadId: 'T9', runnerId: MINI, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false }] });
+    const s = source('T9');
+    let ended: AbortSignal | undefined;
+    const pack = s.host.pack!;
+    s.host.pack = async (id, row, over) => {
+      ended = over;
+      await new Promise<void>((r) => over.addEventListener('abort', () => r()));
+      return pack(id, row, over);
+    };
+    const t = target({ cwd: '/x', accountId: 'a', leftBehind: [] });
+    const { ms: from } = runners(w, s, t);
+    await startBound(w, 'T9', s, t);
+    await until(() => Boolean(ended), 'packing');
+    assert.equal(ended!.aborted, false);
+    if (how === 'closed') from.close();
+    else {
+      await call(w.b.ctx, moves.cancelMove, { key: OWNER, moveId: moveRow(w).moveId });
+      await w.refresh();
+      await until(() => s.seen.at(-1)?.state === 'cancelled', 'Mac mini shows it was cancelled');
+    }
+    assert.equal(ended!.aborted, true, how);
+  }
 });
 
 // Daybreak 142 (16 Nov 2026): the move is bound to what its preview showed.

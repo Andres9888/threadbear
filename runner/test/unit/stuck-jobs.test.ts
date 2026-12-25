@@ -590,3 +590,53 @@ test('a probe given to it is used on every platform', async () => {
   assert.equal(h.clock.pending(), timers + 1);
   jobs.stop();
 });
+
+// One look at a job's shell as ps shows it: each process's pid, its CPU so far and its command.
+const looked = (procs: [pid: number, cpu: number, command: string][]): BackgroundShell => ({
+  taskId: 'q1',
+  cpuSeconds: procs.reduce((sum, [, cpu]) => sum + cpu, 0),
+  commands: procs.map(([, , command]) => command),
+  processes: procs.map(([pid, cpuSeconds, command]) => ({ pid, cpuSeconds, command, startedAt: 0 })),
+});
+
+// How many messages a quiet job has had after each look, five minutes apart.
+async function toldAfter(shells: BackgroundShell[]) {
+  const { h, probe, jobs, thread, s } = setUp();
+  s.out({ kind: 'tasks', tasks: [{ id: 'q1', type: 'local_bash', kind: 'shell', description: 'Run all the tests' }] });
+  s.result('completed');
+  const sid = session(h);
+  const started = h.clock.now();
+  probe.files.set('q1', { startedAt: started, lastOutputAt: started });
+  h.clock.advance(QUIET_MS);
+  const told: number[] = [];
+  for (const shell of shells) {
+    probe.shellsBySession.set(sid, [shell]);
+    h.clock.advance(5 * MIN);
+    await jobs.sweep();
+    told.push(nudges(h, thread.id).length);
+  }
+  return told;
+}
+
+// A finished process takes its CPU out of the total, so a test run with a
+// process per file looked idle, or less than idle, while it worked.
+test('a run whose processes come and go counts as working, though its total CPU drops', async () => {
+  const run = (pid: number, cpu: number) => looked([[1, 0.1, 'zsh'], [2, 0.2, 'xargs'], [pid, cpu, 'node']]);
+  assert.deepEqual(await toldAfter([run(10, 40), run(11, 8)]), [0, 0], 'the next file has used less than the last had');
+  assert.deepEqual(await toldAfter([run(10, 40), run(11, 0.3)]), [0, 0], 'the next has only just started, the last did real work');
+  assert.deepEqual(await toldAfter([run(10, 40), run(10, 8)]), [0, 0], 'a new process given the same pid');
+  assert.deepEqual(await toldAfter([run(10, 40), run(10, 0.3)]), [0, 0], 'the same, only just started');
+  const four = (from: number, cpu: number) => looked([[1, 0.1, 'zsh'], ...[0, 1, 2, 3].map((i): [number, number, string] => [from + i, cpu, 'node'])]);
+  assert.deepEqual(await toldAfter([four(10, 1.5), four(20, 0.3)]), [0, 0], 'small ones side by side');
+});
+
+test('a shell whose processes stay and do nothing, or whose sleeps are each a new process, is still told about', async () => {
+  const hung = looked([[1, 0.1, 'zsh'], [3, 50, 'node']]);
+  assert.deepEqual(await toldAfter([hung, hung]), [0, 1]);
+  const both = looked([[1, 0.1, 'zsh'], [3, 50, 'node'], [4, 30, 'node']]);
+  assert.deepEqual(await toldAfter([both, hung, hung]), [0, 0, 1], 'left behind by one that finished');
+  const loop = (pid: number) => looked([[1, 0.1 + pid / 100, 'zsh'], [pid, 0.01, 'sleep']]);
+  assert.deepEqual(await toldAfter([loop(10), loop(11)]), [0, 1]);
+  const retry = (pid: number) => looked([[1, 0.1, 'zsh'], [pid, 1.2, 'curl']]);
+  assert.deepEqual(await toldAfter([retry(10), retry(11)]), [0, 1], 'each try counts once, not as it comes and as it goes');
+});

@@ -54,10 +54,15 @@ fn shadow(bounds: Bounds<Pixels>, radius: f32, down: f32, blur: f32, dark: f32, 
     w.paint_drop_shadows(bounds, Corners::all(px(radius)), &[shadow]);
 }
 
+/// How far along each square is, 0 to 1, for a bar along its foot. None for a
+/// party, which has no bars and no square with the tag on.
+pub(super) type Bars = Option<[Option<f32>; rules::SQUARES]>;
+
 pub(super) fn quilt(
     stage: &Stage,
     sprites: &Sprites,
     patches: &[Patch],
+    bars: Bars,
     t: f32,
     window: &mut Window,
 ) {
@@ -71,7 +76,101 @@ pub(super) fn quilt(
     picture(backing, &sprites.backing, window);
     for patch in patches {
         one(stage, sprites, patch, t, window);
+        if let Some(bars) = &bars {
+            hung(stage, patch, bars[patch.square], window);
+        }
     }
+}
+
+/// What a square has only as the quilt hangs: its bar, and a gold edge while
+/// the tag's on it.
+fn hung(stage: &Stage, patch: &Patch, bar: Option<f32>, window: &mut Window) {
+    let bounds = stage.around(patch.at, patch.size);
+    let u = f32::from(bounds.size.width);
+    let lift = patch.height / rules::LIFT;
+    if lift > 0.02 {
+        window.paint_quad(quad(
+            bounds,
+            px(0.035 * u),
+            gpui_kit::transparent_black(),
+            px((0.013 * u).max(1.5)),
+            hsl(art::THREAD, lift),
+            BorderStyle::Solid,
+        ));
+    }
+    let Some(part) = bar.filter(|_| patch.grey) else {
+        return;
+    };
+    let (left, tall) = (0.09 * u, (0.028 * u).max(3.));
+    let track = Bounds {
+        origin: point(
+            bounds.origin.x + px(left),
+            bounds.bottom() - px(0.085 * u + tall),
+        ),
+        size: size(px(u - 2. * left), px(tall)),
+    };
+    window.paint_quad(fill(track, hsl(0, 0.78)).corner_radii(px(tall / 2.)));
+    let mut done = track;
+    done.size.width = (track.size.width * part).max(px(tall));
+    window.paint_quad(fill(done, hsl(0x32d74b, 1.)).corner_radii(px(tall / 2.)));
+}
+
+/// The thread a tag hangs by, from its hole to its square, and the hole.
+pub(super) fn tag_thread(
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    sag: f32,
+    thick: f32,
+    opacity: f32,
+    window: &mut Window,
+) {
+    let strand = |down: f32, thick: f32, dashes: &[Pixels]| {
+        let drop = |at: Point<Pixels>, by: f32| point(at.x, at.y + px(by));
+        let across = (to.x - from.x) * 0.35;
+        // A curve's middle is three quarters of the way to its handles.
+        let sag = sag / 0.75 + down;
+        let mut path = PathBuilder::stroke(px(thick));
+        if !dashes.is_empty() {
+            path = path.dash_array(dashes);
+        }
+        path.move_to(drop(from, down));
+        path.cubic_bezier_to(
+            drop(to, down),
+            point(from.x + across, from.y + px(sag)),
+            point(to.x - across, to.y + px(sag)),
+        );
+        path.build().ok()
+    };
+    let twist = [px(thick * 2.6), px(thick * 1.1)];
+    let round = |at: Point<Pixels>, r: Pixels| Bounds {
+        origin: point(at.x - r, at.y - r),
+        size: size(r * 2., r * 2.),
+    };
+    // A layer's shapes are drawn before its paths, so the thread goes in on
+    let hole = px(thick * 2.7);
+    window.paint_quad(quad(
+        round(from, hole),
+        hole,
+        hsl(0x121313, opacity),
+        px(thick * 0.8),
+        hsl(0xa8894f, opacity),
+        BorderStyle::Solid,
+    ));
+    window.paint_layer(everywhere(window), |window| {
+        for (path, colour) in [
+            (strand(thick * 1.3, thick * 1.2, &[]), hsl(0, 0.3)),
+            (strand(0., thick, &[]), hsl(0xb98a24, 1.)),
+            (strand(0., thick * 0.8, &twist), hsl(art::THREAD, 1.)),
+        ] {
+            if let Some(path) = path {
+                window.paint_path(path, colour.opacity(opacity));
+            }
+        }
+        for end in [from, to] {
+            let r = px(thick * 1.3);
+            window.paint_quad(fill(round(end, r), hsl(art::THREAD, opacity)).corner_radii(r));
+        }
+    });
 }
 
 fn everywhere(window: &Window) -> Bounds<Pixels> {
@@ -88,6 +187,18 @@ fn one(stage: &Stage, sprites: &Sprites, patch: &Patch, t: f32, window: &mut Win
         .falling
         .as_ref()
         .filter(|f| f.square == patch.square);
+    if let Some(colour) = sprites.colours[patch.square]
+        .as_ref()
+        .filter(|_| patch.grey && patch.height > 0.)
+    {
+        // Out of the grey as it comes up.
+        let lift = patch.height / rules::LIFT;
+        let radius = 0.035 * u;
+        shadow(bounds, radius, 0.05 * u, 0.1 * u, 0.6 * lift, window);
+        picture(bounds, colour, window);
+        let dark = hsl(0x202020, 0.7 * (1. - lift));
+        return window.paint_quad(fill(bounds, dark).corner_radii(px(radius)));
+    }
     if patch.grey {
         let place = falling.map_or(&sprites.squares[patch.square], |f| &f.place);
         return picture(bounds, place, window);
@@ -119,7 +230,7 @@ fn one(stage: &Stage, sprites: &Sprites, patch: &Patch, t: f32, window: &mut Win
         window.paint_quad(fill(bounds, hsl(0xfff4cd, patch.glow)).corner_radii(px(0.035 * u)));
     }
     if sewing.is_some() && patch.sewn > 0. {
-        let shades = art::thread_colours(patch.square);
+        let shades = art::thread_colours(sprites.quilt * rules::SQUARES + patch.square);
         window.paint_layer(everywhere(window), |window| {
             stitches(
                 bounds,

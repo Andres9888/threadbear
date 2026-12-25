@@ -190,6 +190,10 @@ When('I click picture {int} of my message', async function (this: ThreadbearWorl
   await this.app.do({ cmd: 'click-at', x: Number(x), y: Number(y) });
 });
 
+When("mac-mini's pictures are put up", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'remotePictures', params: { up: true } });
+});
+
 Given("mac-mini's pasted pictures were never put up", async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'mock', method: 'remotePictures', params: { up: false } });
 });
@@ -318,4 +322,27 @@ When('the remote runner will lose the open thread on the next update', async fun
   const { selection } = await this.app.dump();
   assert.ok(selection?.id);
   await this.app.do({ cmd: 'mock', method: 'vanishOnUpdate', params: { threadId: selection.id } });
+});
+
+Given('Convex loses the confirmation of a message that arrives', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'unconfirmed', params: { how: 'arrives' } });
+});
+
+Given("Convex loses the confirmation of a message that doesn't show up", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'unconfirmed', params: { how: 'lost' } });
+});
+
+Then("once Convex gives up, the box is empty and there's no error", async function (this: ThreadbearWorld) {
+  let answers = 0;
+  for (let i = 0; i < 50 && !answers; i++) {
+    await sleep(200);
+    const said = await this.app.do({ cmd: 'mock', method: 'unconfirmed', params: {} });
+    answers = ((typeof said === 'string' ? JSON.parse(said) : said) as { answers?: number }).answers ?? 0;
+  }
+  assert.ok(answers > 0, 'the send was never answered');
+  // Long enough for the app to have acted on it.
+  await sleep(800);
+  const d = await this.app.dump();
+  assert.equal(d.error ?? null, null);
+  assert.equal(d.composer?.text ?? '', '');
 });

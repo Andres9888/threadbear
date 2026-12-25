@@ -252,7 +252,10 @@ export const handoversPart = {
     this.expireApprovals(st, 'It lapsed while Threadbear updated.');
     // Stopped only when it was the turn's own card the turn waited on: a
     // subagent's card lapsing leaves a working turn alone.
+    const council = rec.councilNext;
     if (rt.turn && pending.some((p) => p.main)) this.interrupt(rec.id);
+    // A council it had queued goes with the turn, so it is told to ask again.
+    if (council && !rec.councilNext) titles.push('the council you had queued');
     // Sent as it goes across (checkHandovers), so it starts on the new
     // runner: sent now, background work holding the thread would start it
     // here (kickQueue), where it could ask and lapse again.
@@ -382,6 +385,7 @@ export const handoversPart = {
     rec.lastSeq = this.store.log(rec.id).lastSeq;
     const st: ThreadState = { rec, rt: newRuntime(Date.parse(rec.lastActivityAt) || 0) };
     if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
+    if (rec.cloudStart) st.rt.holds = new Set(['cloud']);
     this.threads.set(rec.id, st);
     this.promoteLegacyReview(st);
     // Held on the old runner, with holds switched off here (runner/outside.ts).
@@ -417,6 +421,7 @@ export const handoversPart = {
     } catch (e) {
       this.recoveryFailed(st, e);
     }
+    if (rec.cloudStart) this.onCloudStart?.();
     this.tellOneStoppedWork(st);
     this.markDirty(st);
     this.armSnoozeTimer();

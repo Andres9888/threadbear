@@ -238,7 +238,9 @@ jobs:
           newest=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/release/" --jq '.[].ref' | sed 's#refs/tags/##' | sort | tail -1)
           latest=false; [ "$newest" = "$TAG" ] && latest=true
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest="$latest"
+            # The desktop apps' workflows may make it first.
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest="$latest" \
+              || gh release view "$TAG" >/dev/null
           fi
           gh release upload "$TAG" "$RUNNER_TEMP/threadbear-android.apk"
           # For F-Droid's update check (its recipe's UpdateCheckData reads
@@ -249,6 +251,8 @@ jobs:
           day="${TAG#release/}"
           printf 'versionCode=%s\nversionName=%s\n' "${day//-/}" "$day" > "$RUNNER_TEMP/android-version.txt"
           gh release upload "$TAG" "$RUNNER_TEMP/android-version.txt" --clobber
+          # The desktop apps' workflow makes a release without making it "Latest".
+          if [ "$latest" = true ]; then gh release edit "$TAG" --latest; fi
 
       - name: Never leave the key on the runner
         if: always()

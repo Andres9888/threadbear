@@ -134,12 +134,14 @@ function deploy(home, label, extra) {
   }).status;
 }
 
-// This account as Task Scheduler names it (PC\user, or DOMAIN\user):
-// whoami's answer, as USERDOMAIN can say WORKGROUP (it did over ssh).
+// This account as Task Scheduler takes it: its SID, from whoami. Its name
+// there comes in the console's own code page, so an accent in it (José) was
+// read wrong, and USERDOMAIN can say WORKGROUP (it did over ssh).
 function whoAmI() {
   try {
-    const me = execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), { encoding: 'utf8', windowsHide: true }).trim();
-    if (me.includes('\\')) return me;
+    const me = execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'latin1', windowsHide: true });
+    const sid = me.match(/"(S-1-[0-9-]+)"\s*$/)?.[1];
+    if (sid) return sid;
   } catch {
     // fall back below
   }
@@ -170,7 +172,8 @@ async function main() {
   const { dataDirFor } = await import('../src/platform.ts');
   const defaultHome = dataDirFor();
   const home = path.resolve(v.home ?? process.env.THREADBEAR_HOME ?? defaultHome);
-  const label = v.label ?? DEFAULT_LABEL;
+  // Trimmed as the task's name is, so it can't pass for another and be the real one.
+  const label = (v.label ?? DEFAULT_LABEL).trim();
   if (home !== path.resolve(defaultHome) && label === DEFAULT_LABEL && !v.status) {
     console.error(`A data dir other than ${defaultHome} needs its own --label, so it doesn't replace the real runner's task.`);
     return 2;
@@ -226,7 +229,7 @@ async function main() {
     [
       keep ? `Keep release ${current}, which was built from HEAD.` : `Build a release from HEAD (${head?.slice(0, 9) ?? 'unknown'})${v['skip-checks'] ? ', without its checks' : ''}.`,
       `Copy launch.mjs to ${dir}.`,
-      `${running ? 'Replace' : 'Register'} the Scheduled Task "${task}": at logon, for ${user}, hidden, no admin rights, restarted a minute after it fails.`,
+      `${running ? 'Replace' : 'Register'} the Scheduled Task "${task}": at logon, for ${os.userInfo().username}, hidden, no admin rights, restarted a minute after it fails.`,
       `  runs: conhost.exe --headless "${process.execPath}" "${path.join(dir, 'launch.mjs')}" --log "${log}"`,
       `Write ${path.join(binDir, 'tb.cmd')} and put ${binDir} on this user's PATH.`,
       `${running ? 'Restart' : 'Start'} it, and wait until the release is marked good.`,
@@ -244,6 +247,11 @@ async function main() {
   if (!keep) {
     const extra = ['--no-restart', ...(v['skip-checks'] ? ['--skip-checks'] : []), ...(v['allow-branch'] ? ['--allow-branch'] : [])];
     if (deploy(home, label, extra) !== 0) return 1;
+  }
+  // Asked again: a build takes minutes, and a turn may have started since.
+  if (running && !keep && !v.force && deploy(home, label, ['--check-idle']) === 1) {
+    console.error('A thread started while the release was being built, and reinstalling would stop it. The new release is ready and starts the next time the runner does; run this again when the thread finishes, or pass --force.');
+    return 1;
   }
   copyVerifiedLauncher(RUNNER_DIR, path.join(dir, 'launch.mjs'));
 

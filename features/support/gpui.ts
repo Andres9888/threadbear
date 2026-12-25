@@ -237,6 +237,11 @@ export class GpuiDriver implements Driver {
     });
   }
 
+  /** The X screen the app's on, for a program that shares its clipboard. */
+  screen(): string | undefined {
+    return this.display ?? process.env.DISPLAY;
+  }
+
   /** Beside the automation file, where a scripted app writes its log (app_log.rs). */
   async appLog(): Promise<string> {
     try {
@@ -376,6 +381,10 @@ export class GpuiDriver implements Driver {
     if (panics.length > 3) parts.push(`(and ${panics.length - 3} older panics)`);
     const log = (await this.appLog()).trimEnd().split('\n').slice(-25).join('\n').slice(-2500);
     if (log) parts.push(`The end of its log:\n${log}`);
+    // What it printed comes down a pipe of its own, so the panic's own lines
+    // can be a moment behind the answer on a busy computer. One for each
+    // record, as the log may hold an earlier panic's.
+    for (let i = 0; keep && this.log.split('panicked at').length <= panics.length && i < 20; i++) await sleep(50);
     const said = printed(this.log).trimEnd().slice(-2500);
     if (said) parts.push(`The end of what it printed:\n${said}`);
     if (keep && this.home) {

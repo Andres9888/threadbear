@@ -264,6 +264,20 @@ Feature: Web pages in a thread's panels
     And I press ⌘A
     Then the page's own text is selected
 
+  # A press in a page goes to the page's own view, so the dock never hears it.
+  @panel.web @dock.closepanel @web-runtime
+  Scenario: ⌘W in a page that has the keyboard closes its panel
+    Given the web runtime is installed
+    When I open the thread "Add dark mode to the dashboard"
+    And the thread's url panel shows the page server
+    And I show the "mock.page" section of the pane
+    Then the panel shows the page "Panel home"
+    When the panel's page has the keyboard
+    And I press "w" with "cmd"
+    Then the panel's page is out of sight and its sound is off
+    And the app has the keyboard
+    And the open thread is "Add dark mode to the dashboard"
+
   # GPUI draws its caret where its own focus is, but AppKit gives letters to
   # whichever view has the window's keyboard, and GPUI's view never took it
   # back from a page's. ⌘V reaches GPUI anyway, so a dictated paste landed in

@@ -69,7 +69,7 @@ try {
   await shot('02-list-later.png');
   await press('Show in columns');
   await shot('03-columns.png');
-  await press('Show as a list');
+  await press('Show as a table');
   await press('Show Backlog in Tasks');
   await press('Remove List is Backlog');
   await press('Choose which status it shows');

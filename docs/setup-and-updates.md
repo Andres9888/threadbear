@@ -85,7 +85,11 @@ someone whose work keeps them on its own tailnet: no phone and no second Mac the
 
 ### 2.2 Setup: one command
 
-`./threadbear setup` from a clone, written so an agent could also run it:
+`./threadbear setup` from a clone, written so an agent could also run it. Since 24 Dec
+2026 it also sets up a Windows PC (as `node scripts\setup.mjs`) or a Linux one from
+nothing, with no Mac: the same steps, with `install-windows.mjs` or a systemd user service
+for the runner, and the app downloaded from the newest release (below, "The Windows and
+Linux app"), or built by `scripts/desktop-app.mjs` when the tools for it are there. Self-hosting isn't offered on Windows. On a Mac:
 
 1. Checks the basics: Xcode command line tools, Tailscale installed and logged in,
    Claude Code or Codex logged in. Downloads its own Node into the data folder rather
@@ -145,8 +149,8 @@ every commit since the last tag. The app's Updates panel shows the notes, and th
 commit subjects only for a release from before there were notes. If the model call
 fails, the release goes out without notes. On GitHub, each `release/YYYY-MM-DD` tag also
 builds and attaches `threadbear-android.apk` (`.github/workflows/android.yml`) and an
-Apple Silicon `threadbear-mac-arm64.zip` bundle. The runner dispatches the Mac workflow
-on `main`; it verifies the exact signed tag against current main's release keys and
+Apple Silicon `threadbear-mac-arm64.zip` bundle. The runner dispatches the Mac workflow,
+and the Windows and Linux one, on `main`; each verifies the exact signed tag against current main's release keys and
 revocations, proves ancestry, and builds the verified commit with the digest-pinned
 Rust toolchain. Downloaded copies have `build.json` `checkout` and `origin` cleared.
 
@@ -170,6 +174,22 @@ release fails. Stop if verification fails or the release has no attestation; bui
 from the verified source instead. The bundle is ad-hoc signed, so macOS may still ask
 you to confirm opening it after this independent publisher check. Developer ID and
 notarization require a separate Apple signing setup.
+
+### The Windows and Linux app
+
+Each release also gets `threadbear-windows-x64.zip` and `threadbear-linux-x64.tar.gz`,
+built by `.github/workflows/desktop-release.yml` from the release's commit, with a Rust
+whose parts are pinned by hash. Setup fetches the newest one whose release your checkout
+already has, unless your copy has its own changes to the app, and checks it with
+`gh attestation verify` against that workflow on `refs/heads/main` and a GitHub-hosted
+runner, then that its manifest names that very release and file. An unchecked one is never
+unpacked. What this trusts is Mike's GitHub account and GitHub's build machines, as the Mac
+download does; building from source trusts neither beyond the code you have.
+
+They have no Windows signing certificate (Mike, 24 Dec 2026: not worth paying for, and a
+new one doesn't stop SmartScreen's warning at first anyway). A file setup fetches isn't
+marked as coming from the internet as a browser's is, so SmartScreen shouldn't ask; Smart
+App Control, where it's on, still stops the app, built here or not.
 
 **Signed, because it's code that runs as you.** Setup pins Mike's public key
 (`scripts/release-signers`) into the data folder. The runner ignores any release tag that

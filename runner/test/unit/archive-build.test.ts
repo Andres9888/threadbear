@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../src/archive-index.ts';
+import { ArchiveIndex, isLeftOutNote, leftOutNote, type BuildSnapshot, type Confirm } from '../../src/archive-index.ts';
 import { MAX_BLOCK, MAX_EVENT } from '../../src/archive-limits.ts';
 import { buildDir, buildExit, formatBuild, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
 import { partsReader, SegmentReader, segmentTokens, SEG_MAX_BYTES } from '../../src/archive-segment.ts';
@@ -79,37 +79,31 @@ function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsD
 }
 
 // As piece B records a put: every period clean (nothing else clears dirt).
-const clean = (index: ArchiveIndex) => index.db.exec('DELETE FROM dirt');
+const clean = (index: ArchiveIndex) => index.db.exec('DELETE FROM dirt; DELETE FROM dirt_hour');
 const dirty = (index: ArchiveIndex) => index.dirtyPeriods().map((p) => new Date(p.t0).toISOString().slice(0, 10));
 // The day holding `ts` made dirty at dseq 0 (below any touch), as something touched before a build, and its dseq now.
-const plantDirt = (index: ArchiveIndex, ts: number) => index.db.prepare('INSERT OR REPLACE INTO dirt(day, dseq) VALUES (?, 0)').run(Math.floor(ts / 86_400_000));
+const plantDirt = (index: ArchiveIndex, ts: number) => {
+  index.db.prepare('INSERT OR REPLACE INTO dirt(day, dseq) VALUES (?, 0)').run(Math.floor(ts / 86_400_000));
+  index.db.prepare('INSERT OR REPLACE INTO dirt_hour(hour, dseq) VALUES (?, 0)').run(Math.floor(ts / 3_600_000));
+};
 // Days of a period touched since (dseq above the planted 0).
 const touchedIn = (index: ArchiveIndex, p: { t0: number; t1: number | null }) => (index.db.prepare('SELECT count(*) AS c FROM dirt WHERE dseq > 0 AND day >= ? AND day < ?').get(Math.floor(p.t0 / 86_400_000), p.t1 === null ? Number.MAX_SAFE_INTEGER : Math.floor(p.t1 / 86_400_000)) as { c: number }).c;
 
-test("periods: undated before 2024, closed months, this month's closed week blocks, the open block, today; -5, 0 and the future land in undated, undated and today", () => {
+test("periods: undated before 2024, closed months, this month's closed week blocks, the open block, today's closed blocks and hours and the open one; -5, 0 and the future land in undated, undated and today", () => {
   const p = plan(NOW);
   const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString().slice(0, 10));
   assert.deepEqual(p[0], { t0: 0, t1: UNDATED_END });
   assert.deepEqual([iso(p[1]!.t0), iso(p[1]!.t1)], ['2024-01-01', '2024-02-01']);
-  assert.deepEqual(
-    p.slice(-4).map((x) => [iso(x.t0), iso(x.t1)]),
-    [
-      ['2026-12-01', '2026-12-08'],
-      ['2026-12-08', '2026-12-15'],
-      ['2026-12-15', '2026-12-19'],
-      ['2026-12-19', null],
-    ],
-  );
-  assert.equal(p.length, 1 + 35 + 3 + 1, 'undated, 35 months, two closed blocks and the open one, today');
+  // As a build's lines name them.
+  assert.deepEqual(p.slice(36).map(periodSpan), ['2026-12-01..2026-12-08', '2026-12-08..2026-12-15', '2026-12-15..2026-12-19', '2026-12-19..2026-12-19T06:00', '2026-12-19T06:00..2026-12-19T12:00', '2026-12-19T12:00..2026-12-19T13:00', '2026-12-19T13:00..2026-12-19T14:00', '2026-12-19T14:00..2026-12-19T15:00', '2026-12-19T15:00..now']);
   for (let i = 1; i < p.length; i++) assert.equal(p[i]!.t0, p[i - 1]!.t1, 'no gaps, no overlaps');
   assert.equal(periodOf(p, -5).t0, 0);
   assert.equal(periodOf(p, 0).t0, 0);
   assert.equal(periodOf(p, NOW + 400 * 86_400_000).t1, null);
-  // As a build's lines name them.
-  assert.deepEqual([p[0]!, p[1]!, p.at(-2)!, p.at(-1)!].map(periodSpan), ['undated..2024-01-01', '2024-01-01..2024-02-01', '2026-12-15..2026-12-19', '2026-12-19..now']);
+  assert.deepEqual([p[0]!, p[1]!].map(periodSpan), ['undated..2024-01-01', '2024-01-01..2024-02-01']);
   // The first of a month: no blocks, last month closed. A block's first day: the block before is closed, none open.
-  assert.deepEqual(plan(Date.UTC(2026, 11, 1, 9)).slice(-2).map((x) => iso(x.t0)), ['2026-11-01', '2026-12-01']);
-  assert.deepEqual(plan(Date.UTC(2026, 11, 29, 9)).slice(-2).map((x) => [iso(x.t0), iso(x.t1)]), [['2026-12-22', '2026-12-29'], ['2026-12-29', null]]);
+  assert.deepEqual(plan(Date.UTC(2026, 11, 1, 0, 20)).slice(-2).map((x) => iso(x.t0)), ['2026-11-01', '2026-12-01']);
+  assert.deepEqual(plan(Date.UTC(2026, 11, 29, 0, 20)).slice(-2).map((x) => [iso(x.t0), iso(x.t1)]), [['2026-12-22', '2026-12-29'], ['2026-12-29', null]]);
 });
 
 test('marks read before the rows are in, a build in between: the rows going in at or below the mark touch their periods', () => {
@@ -220,7 +214,7 @@ test('an index from before stage 3 opens without a rebuild: rows keep their text
   new Thread(threadsDir, A).add(Date.UTC(2026, 9, 1), user('one'));
   catchUp(A);
   // As stage 2 left it.
-  index.db.exec('DROP INDEX rows_ts; DROP TABLE confirmed; DROP TABLE nums; DROP TABLE dirt; ALTER TABLE rows DROP COLUMN ze');
+  index.db.exec('DROP INDEX rows_ts; DROP TABLE confirmed; DROP TABLE nums; DROP TABLE dirt; DROP TABLE dirt_hour; ALTER TABLE rows DROP COLUMN ze');
   index.close();
   const { index: again } = open({ dbFile, threadsDir });
   assert.deepEqual((again.db.prepare('SELECT ze FROM rows').all() as { ze: number }[]).map((r) => r.ze), [0]);
@@ -563,6 +557,151 @@ test('S5 (guard 1): a thread only part read when the build starts is in no segme
   }
 });
 
+test('S9: a thread read to its end before, part read now: built as far as it was then, whatever is in the part not read, the index opened again too; what it has past that is noted, and touched as its read ends', async () => {
+  for (const what of ['more', 'moved in', 'rewound', 'withheld'] as const) {
+    let o = open();
+    const t = new Thread(o.threadsDir, A);
+    t.add(OCT, user('mine first'), ...(what === 'withheld' ? [call('p1', 'apply_patch', { patch: 'add mine' })] : [user('mine second')]));
+    o.catchUp(A);
+    held(o.index, [{ id: A, through: 2, rev: 1 }]);
+    const before = (await hits(await reader(build(o.index, o.dbFile).keep, OCT), 'mine')).join();
+    // Two lines of it read of the four new; Convex's mark past them (read back from Convex, say).
+    t.add(OCT, user('later one'), user('later two'));
+    if (what === 'more') t.add(OCT, user('later three'), user('later four'));
+    else if (what === 'moved in') t.add(OCT, { type: 'system.note', text: 'Moved from the laptop' }, user('later four'));
+    else if (what === 'rewound') t.add(OCT, { type: 'thread.rewound', fromSeq: 1, toSeq: 2 }, user('later four'));
+    else t.add(OCT, diff('p1', '/repo/.env', 'SECRET=mine'), result('p1', 'patched'));
+    partRead(o, A, 1);
+    held(o.index, [{ id: A, through: 4, rev: 2 }]);
+    partRead(o, A, 1);
+    for (const opened of [false, true]) {
+      if (opened) {
+        o.index.close();
+        o = open({ dbFile: o.dbFile, threadsDir: o.threadsDir });
+        assert.equal(o.index.readWhole(A), true);
+      }
+      clean(o.index);
+      const b = build(o.index, o.dbFile, { at: OCT });
+      const seg = await reader(b.keep, OCT);
+      assert.equal((await hits(seg, 'mine')).join(), before, `${what}: all it had`);
+      assert.deepEqual(await hits(seg, 'later'), [], `${what}: nothing of the rest`);
+      assert.deepEqual(dirty(o.index), []);
+    }
+    o.catchUp(A);
+    assert.deepEqual(dirty(o.index), ['2026-10-01'], `${what}: read to its end`);
+    if (what !== 'more') continue;
+    const seg = await reader(build(o.index, o.dbFile, { at: OCT }).keep, OCT);
+    assert.deepEqual([await hits(seg, 'mine'), await hits(seg, 'later')], [['1:1', '1:2'], ['1:3', '1:4']]);
+  }
+});
+
+// What `f` does, as a runner from before `whole` would: the columns it doesn't know left as they were, NULL in a row it makes.
+function older(o: ReturnType<typeof open>, f: () => void): void {
+  const was = o.index.db.prepare('SELECT n, whole, whole_at FROM threads').all() as { n: number; whole: number | null; whole_at: number | null }[];
+  f();
+  o.index.db.exec(`UPDATE threads SET whole = NULL, whole_at = NULL${was.length ? ` WHERE n NOT IN (${was.map((r) => r.n).join()})` : ''}`);
+  for (const r of was) o.index.db.prepare('UPDATE threads SET whole = ?, whole_at = ? WHERE n = ?').run(r.whole, r.whole_at, r.n);
+}
+// Its next lines read, not to the end; an index opened again reads what it had of the file first, a line a call too.
+function partReadOn(o: ReturnType<typeof open>, cuts: { from: number; to: number }[] = []): void {
+  const seq = () => o.index.uploadState().find((x) => x.id === A)!.seq;
+  for (const was = seq(); seq() === was; ) o.index.catchUp(A, cuts, 0);
+  partRead(o, A, 0);
+}
+const reopen = (o: ReturnType<typeof open>) => (o.index.close(), open({ dbFile: o.dbFile, threadsDir: o.threadsDir }));
+
+test('S9: how far a thread was read to its end is as of the end of that read, in one go or several, and of a thread read before it was kept', async () => {
+  for (const [how, then] of (['one go', 'several', 'before it was kept'] as const).flatMap((h) => (['read on', 'to be read again'] as const).map((t) => [h, t] as const))) {
+    let o = open();
+    const t = new Thread(o.threadsDir, A);
+    t.add(OCT, user('mine first'), user('mine second'));
+    o.catchUp(A);
+    t.add(OCT, user('mine third'), user('mine fourth'));
+    if (how === 'several') partRead(o, A, 1);
+    o.catchUp(A);
+    held(o.index, [{ id: A, through: 4, rev: 1 }]);
+    if (how === 'before it was kept') {
+      o.index.db.exec('ALTER TABLE threads DROP COLUMN whole; ALTER TABLE threads DROP COLUMN whole_at');
+      o = reopen(o);
+    }
+    if (then === 'read on') {
+      t.add(OCT, user('later one'), user('later two'));
+      partReadOn(o);
+    } else o.index.db.exec('UPDATE threads SET size = -1');
+    // The row's own `size` said it was whole until just now: so does what's kept, opened again.
+    o = reopen(o);
+    assert.equal(o.index.readWhole(A), true, `${how}, ${then}`);
+    clean(o.index);
+    const seg = await reader(build(o.index, o.dbFile, { at: OCT }).keep, OCT);
+    assert.deepEqual(await hits(seg, 'mine'), ['1:1', '1:2', '1:3', '1:4'], `${how}, ${then}`);
+  }
+});
+
+test("S9: an older runner in between: a thread it read on from is not taken for read as far as it was, too low or too high; one it read to its end is; what it cut, rewound or found rewritten is in nothing built", async () => {
+  for (const what of ['read part way', 'read to its end', 'cut', 'rewound', 'rewritten', 'moved in'] as const) {
+    let o = open();
+    const t = new Thread(o.threadsDir, A);
+    t.add(OCT, user('mine first'), user('gone second'), user('mine third'));
+    o.catchUp(A);
+    held(o.index, [{ id: A, through: 3, rev: 1 }]);
+    older(o, () => {
+      if (what === 'read part way' || what === 'read to its end') {
+        t.add(OCT, user('mine fourth'), user('mine fifth'), user('mine sixth'));
+        if (what === 'read to its end') o.catchUp(A);
+        else partRead(o, A, 2);
+        held(o.index, [{ id: A, through: 5, rev: 2 }]);
+      } else if (what === 'cut') o.index.catchUp(A, [{ from: 2, to: 2 }]);
+      else if (what === 'rewound') {
+        t.add(OCT, { type: 'thread.rewound', fromSeq: 2, toSeq: 3 }, user('mine fifth'));
+        partRead(o, A, 1);
+      } else {
+        fs.writeFileSync(t.file, '');
+        t.seq = 0;
+        t.add(OCT, user('gone theirs'), user('gone too'), ...(what === 'moved in' ? [{ type: 'system.note', text: 'Moved from the laptop' }] : []), user('mine last'));
+        partRead(o, A, 2);
+      }
+    });
+    o = reopen(o);
+    const whole = what === 'read to its end' || what === 'cut';
+    assert.equal(o.index.readWhole(A), whole, what);
+    // Then more of it, part read here.
+    t.add(OCT, user('late'), user('later'));
+    partReadOn(o, what === 'cut' ? [{ from: 2, to: 2 }] : []);
+    o.index.clearRedo(A, stateOfRedo(o), undefined);
+    clean(o.index);
+    const { keep, r } = build(o.index, o.dbFile, { at: OCT });
+    if (!whole) assert.equal(periodsOf(r)[0]!.threads, 0, what);
+    else {
+      const seg = await reader(keep, OCT);
+      assert.deepEqual([await hits(seg, 'gone'), await hits(seg, 'mine')], what === 'cut' ? [[], ['1:1', '1:3']] : [['1:2'], ['1:1', '1:3', '1:4', '1:5']], what);
+    }
+  }
+});
+const stateOfRedo = (o: ReturnType<typeof open>) => o.index.uploadState().find((x) => x.id === A)!.redo;
+
+test('S9: a thread part read, with nothing in Convex past where it was: nothing of it was left out, so its read ending builds nothing again', () => {
+  const o = busy();
+  o.t.add(OCT, user('later one'), user('later two'));
+  partRead(o, A, 1);
+  const b = build(o.index, o.dbFile, { at: OCT });
+  assert.equal(periodsOf(b.r)[0]!.threads, 1);
+  o.index.buildDone(b.periods, b.dseq);
+  const was = dirty(o.index);
+  o.catchUp(A);
+  assert.deepEqual(dirty(o.index), was);
+  assert.ok(!was.includes('2026-10-01'));
+});
+
+test('S9: a thread whose file was rewritten, part read again: never read to its end, so in no segment', async () => {
+  const o = busy();
+  assert.equal(o.index.readWhole(A), true);
+  fs.writeFileSync(o.t.file, '');
+  o.t.seq = 0;
+  o.t.add(OCT, user('theirs before'), user('theirs again'), { type: 'system.note', text: 'Moved from the laptop' });
+  partRead(o, A, 2);
+  assert.equal(o.index.readWhole(A), false);
+});
+
 test('a newer move-in note on a whole thread (moved away and back) between two slices stops the build', () => {
   const o = busy();
   const { r } = build(o.index, o.dbFile, {
@@ -582,6 +721,9 @@ test('S5: a thread owing Convex a redo (a rewind not dropped yet) has its rows b
     new Thread(o.threadsDir, B).add(OCT, user('other words'));
     o.catchUp(B);
     held(o.index, [{ id: B, through: 1, rev: 1 }]);
+    // What the others are told as its segments replace those before (putCommit).
+    const lacks = () => (o.index.buildSnapshot(o.index.dirtyPeriods(NOW)) as BuildSnapshot).lacks;
+    assert.equal(lacks(), false, 'nothing owed');
     if (what === 'redo') {
       o.t.add(OCT, { type: 'thread.rewound', fromSeq: 39, toSeq: 40 });
       o.catchUp(A);
@@ -593,6 +735,7 @@ test('S5: a thread owing Convex a redo (a rewind not dropped yet) has its rows b
     }
     const st = o.index.uploadState().find((x) => x.id === A)!;
     assert.ok(what === 'redo' ? st.redo !== undefined : st.again, what);
+    assert.equal(lacks(), true, what);
     const { r, keep } = build(o.index, o.dbFile);
     const seg = await reader(keep, OCT);
     const plain = await hits(seg, 'plain');
@@ -793,18 +936,18 @@ test("a build reads a row's text in one piece of zlib's output when it's ASCII, 
   }
 });
 
-test("a period laid out before a UTC midnight or a month end is stale after it: today, the open block and a week's blocks; a closed month isn't", () => {
+test("a period laid out before a UTC midnight or a month end is stale 15 minutes after it: today's, the open block and a week's blocks; a closed month isn't", () => {
   const at = (iso: string) => Date.parse(iso);
-  const before = at('2026-12-07T23:59:59Z');
+  const before = at('2026-12-08T00:14:59Z');
   const p = plan(before);
-  const iso = (x: { t0: number; t1: number | null }) => `${new Date(x.t0).toISOString().slice(0, 10)}..${x.t1 === null ? 'now' : new Date(x.t1).toISOString().slice(0, 10)}`;
-  const after = at('2026-12-08T00:00:01Z');
-  assert.deepEqual(p.filter((x) => !stillPlanned(x, plan(after))).map(iso), ['2026-12-01..2026-12-07', '2026-12-07..now']);
+  const parts = (day: string) => [`${day}..${day}T06:00`, `${day}T06:00..${day}T12:00`, `${day}T12:00..${day}T18:00`, ...[18, 19, 20, 21, 22].map((h) => `${day}T${h}:00..${day}T${h + 1}:00`), `${day}T23:00..now`];
+  const after = at('2026-12-08T00:15:01Z');
+  assert.deepEqual(p.filter((x) => !stillPlanned(x, plan(after))).map(periodSpan), ['2026-12-01..2026-12-07', ...parts('2026-12-07')]);
   assert.ok(p.every((x) => stillPlanned(x, plan(before))));
   // A month end: every block of November and today merge into the month.
-  const nov = plan(at('2026-11-30T23:59:59Z'));
-  const dec = at('2026-12-01T00:00:01Z');
-  assert.deepEqual(nov.filter((x) => !stillPlanned(x, plan(dec))).map(iso), ['2026-11-01..2026-11-08', '2026-11-08..2026-11-15', '2026-11-15..2026-11-22', '2026-11-22..2026-11-29', '2026-11-29..2026-11-30', '2026-11-30..now']);
+  const nov = plan(at('2026-12-01T00:14:59Z'));
+  const dec = at('2026-12-01T00:15:01Z');
+  assert.deepEqual(nov.filter((x) => !stillPlanned(x, plan(dec))).map(periodSpan), ['2026-11-01..2026-11-08', '2026-11-08..2026-11-15', '2026-11-15..2026-11-22', '2026-11-22..2026-11-29', '2026-11-29..2026-11-30', ...parts('2026-11-30')]);
   assert.ok(stillPlanned({ t0: at('2026-10-01T00:00:00Z'), t1: at('2026-11-01T00:00:00Z') }, plan(dec)), 'a closed month stays');
 });
 
@@ -1111,7 +1254,7 @@ test("S4b: a thread's first number touches the days Convex holds of it but those
   assert.deepEqual(dirty(index), ['2026-10-01']);
   // Numbered in a build of the newest period, the one with no end yet: that one spared too.
   const D = '44444444-dddd-4000-8000-000000000004';
-  const LATE = NOW - 3_600_000;
+  const LATE = NOW - 1000;
   const R = periodOf(plan(NOW), LATE);
   assert.equal(R.t1, null);
   const d = new Thread(threadsDir, D);
@@ -1322,16 +1465,16 @@ test('S6a: a thread held at the snapshot touches its days in that period once it
     assert.equal(periodsOf(b.r)[0]!.threads, 1);
     o.index.buildDone(b.periods, b.dseq);
     assert.deepEqual(dirty(o.index), [], `build ${i}`);
-    o.index.unheld([A]);
+    o.index.leftOutOver('held', [A]);
     assert.deepEqual(dirty(o.index), [], 'another thread unheld: nothing');
   }
-  o.index.unheld([B]);
+  o.index.leftOutOver('held', [B]);
   assert.deepEqual(daysIn(o.index, P), [dayOf(OCT + 86_400_000), dayOf(OCT + 2 * 86_400_000)]);
   assert.deepEqual(dirty(o.index), ['2026-10-01'], 'only the period it was left out of, not November');
   const again = build(o.index, o.dbFile, { at: OCT });
   assert.equal(periodsOf(again.r)[0]!.threads, 2);
   o.index.buildDone(again.periods, again.dseq);
-  o.index.unheld([B]);
+  o.index.leftOutOver('held', [B]);
   assert.deepEqual(dirty(o.index), [], 'once only');
 });
 
@@ -1347,7 +1490,7 @@ test('S6a: a thread both part read and held when left out is touched as either e
   o.catchUp(B);
   assert.deepEqual(dirty(o.index), ['2026-10-01'], 'read to its end');
   clean(o.index);
-  o.index.unheld([B]);
+  o.index.leftOutOver('held', [B]);
   assert.deepEqual(dirty(o.index), ['2026-10-01'], 'and unheld');
   // Left out again, then dropped: nothing kept of it.
   build(o.index, o.dbFile, { at: OCT, held: [B] });
@@ -1405,9 +1548,9 @@ test('S6b: a held thread with nothing a build would take in the period (all of i
   for (const id of [A, B]) o.catchUp(id);
   held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 1, rev: 1 }]);
   build(o.index, o.dbFile, { at: OCT, held: [A, B] });
-  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`], 'A noted, B not');
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:10`], 'A noted, B not');
   build(o.index, o.dbFile, { at: Date.UTC(2026, 10, 14), held: [B] });
-  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`, `2@2026-11-01:2`], 'B, held in November where Convex holds it');
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:10`, `2@2026-11-01:10`], 'B, held in November where Convex holds it');
 });
 
 test('S6b: left-out notes go with their thread however it goes: a rebuild (openMore), and drop or exclude of one the index has no row of', () => {
@@ -1458,7 +1601,7 @@ test('S6b: a thread unheld while a build of its period runs: the put leaves that
   held(o.index, [{ id: A, through: 1, rev: 1 }, { id: B, through: 2, rev: 1 }]);
   clean(o.index);
   let unheld = false;
-  const b = build(o.index, o.dbFile, { at: OCT, held: [B], sliceMs: 0, between: () => !unheld && (o.index.unheld([B]), (unheld = true)) });
+  const b = build(o.index, o.dbFile, { at: OCT, held: [B], sliceMs: 0, between: () => !unheld && (o.index.leftOutOver('held', [B]), (unheld = true)) });
   assert.ok(unheld && periodsOf(b.r)[0]!.threads === 1, JSON.stringify(b.r));
   o.index.buildDone(b.periods, b.dseq);
   assert.deepEqual(dirty(o.index), ['2026-10-01'], 'touched after its snapshot');
@@ -1493,8 +1636,8 @@ test('S6b: a thread read again (`again`) and held: left out of each build, and b
   assert.deepEqual(oct(), ['2026-10-01']);
   assert.equal(put([A]), 1, 'held: left out');
   assert.deepEqual(oct(), []);
-  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:2`]);
-  o.index.unheld([A]);
+  assert.deepEqual(leftOut(o.index), [`1@2026-10-01:10`]);
+  o.index.leftOutOver('held', [A]);
   assert.deepEqual(oct(), ['2026-10-01'], 'recovered');
   assert.equal(put([]), 2);
   assert.deepEqual(oct(), []);

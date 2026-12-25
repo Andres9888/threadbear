@@ -246,7 +246,13 @@ const minutes = (s: number): string => (s < 60 ? 'under a minute' : s < 90 ? '1 
 // Where a waiting landing is in the line, and roughly how long it has.
 // Entries stay in the queue during their group check. Those have only the
 // rest of this check to go; the others wait for this check and one more.
-export function waitingLine(common: string, timesFile: string, me: QueueEntry | undefined, now = Date.now()): string {
+// One with no entry (a branch with a merge on it, a dry run) says when it
+// started waiting instead. The lock is first come first served (lockf -k),
+// so whoever joins after it isn't ahead of it, and it's never in a group:
+// those ahead share a check, then it has its own. On 23 Dec 2026 every later
+// landing was counted as ahead of one, so it looked passed over; it was next.
+export function waitingLine(common: string, timesFile: string, waiter: QueueEntry | { waitingSince: number }, now = Date.now()): string {
+  const me = 'waitingSince' in waiter ? undefined : waiter;
   // The holder writes the result on disk. The waiting tb still has its
   // original entry and may not get the lock until another check finishes.
   if (me && (readEntry(common, me.id)?.result || me.result)) {
@@ -258,7 +264,13 @@ export function waitingLine(common: string, timesFile: string, me: QueueEntry | 
   const checking = (e: QueueEntry): boolean => !!running && (running.entries
     ? running.entries.includes(e.id) : running.branches.includes(e.branch));
   const all = waiting(common).filter((e) => !checking(e));
-  const ahead = me ? all.filter((e) => e.id !== me.id && (e.at < me.at || (e.at === me.at && e.id < me.id))).length : all.length;
+  const isAhead = (e: QueueEntry): boolean => ('waitingSince' in waiter
+    ? e.at < waiter.waitingSince
+    : e.id !== waiter.id && (e.at < waiter.at || (e.at === waiter.at && e.id < waiter.id)));
+  const ahead = all.filter(isAhead).length;
+  const turn = me
+    ? (ahead ? `${ahead} more waiting ahead of this one, all checked together with it next` : 'this one is checked next')
+    : (ahead ? `${ahead} more waiting ahead of this one, then it's checked by itself` : 'this one is checked next, by itself');
   const typical = typicalCheckSeconds(timesFile);
   const parts: string[] = [];
   if (me && readEntry(common, me.id)?.alone) parts.push('set aside to be checked by itself, as a group check failed with it');
@@ -283,13 +295,13 @@ export function waitingLine(common: string, timesFile: string, me: QueueEntry | 
     const what = running.branches.length > 1 ? `${running.branches[0]} and ${running.branches.length - 1} more` : running.branches[0] ?? 'another landing';
     parts.push(`the check for ${what} has been running ${minutes(ago)}`);
     if (typical !== undefined) {
-      const left = Math.max(60, typical - ago) + typical;
-      parts.push(`${ahead ? `${ahead} more waiting ahead of this one, all checked together with it next` : 'this one is checked next'}, so roughly ${minutes(left)} to go (a check takes about ${minutes(typical)} here)`);
+      const left = Math.max(60, typical - ago) + typical + (!me && ahead ? typical : 0);
+      parts.push(`${turn}, so roughly ${minutes(left)} to go (a check takes about ${minutes(typical)} here)`);
     } else if (ahead) {
-      parts.push(`${ahead} more waiting ahead of this one, all checked together with it next`);
+      parts.push(turn);
     }
   } else if (ahead) {
-    parts.push(`${ahead} more waiting ahead of this one, all checked together with it next`);
+    parts.push(turn);
   }
   return parts.length ? `: ${parts.join('; ')}.` : '...';
 }

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::{borrow::Cow, os::windows::ffi::OsStrExt as _, path::PathBuf, sync::LazyLock};
 
 use anyhow::Result;
 use collections::FxHashMap;
@@ -78,7 +78,7 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
             match entry {
                 ClipboardEntry::String(string) => write_string(string)?,
                 ClipboardEntry::Image(image) => write_image(image)?,
-                ClipboardEntry::ExternalPaths(_) => {}
+                ClipboardEntry::ExternalPaths(paths) => write_files(paths)?,
             }
         }
         Ok(())
@@ -195,6 +195,27 @@ fn write_string(item: &ClipboardString) -> Result<()> {
         set_clipboard_bytes(&wide, *CLIPBOARD_METADATA_FORMAT)?;
     }
     Ok(())
+}
+
+/// Ours: a list of files, as Explorer copies them. A DROPFILES header, then
+/// each path and a NUL, then one more. Upstream left files out.
+fn write_files(files: &ExternalPaths) -> Result<()> {
+    const HEADER: u32 = 20;
+    let mut data = Vec::new();
+    // Where the paths start, a point and a flag only a drop uses, then that
+    // the paths are UTF-16.
+    for field in [HEADER, 0, 0, 0, 1] {
+        data.extend_from_slice(&field.to_ne_bytes());
+    }
+    for path in files.paths() {
+        // Put back together with backslashes: Explorer takes nothing else.
+        let path: PathBuf = path.components().collect();
+        for unit in path.as_os_str().encode_wide().chain(Some(0)) {
+            data.extend_from_slice(&unit.to_ne_bytes());
+        }
+    }
+    data.extend_from_slice(&0u16.to_ne_bytes());
+    set_clipboard_bytes(&data, CF_HDROP.0 as u32)
 }
 
 fn write_image(item: &Image) -> Result<()> {

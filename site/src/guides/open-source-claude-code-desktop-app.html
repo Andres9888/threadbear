@@ -23,7 +23,7 @@
 
       <h2>Native Rust + GPUI app with a background runner</h2>
       <p>The desktop app is built in Rust with <a href="https://gpui.rs">GPUI</a> (the same UI framework behind Zed), giving one native app for macOS (Apple silicon, macOS 26+), Windows and Linux. A separate local background process called the runner owns the agent CLIs, so closing, quitting or updating the desktop app never interrupts a running turn.</p>
-      <p>Windows and Linux support are newer than macOS (the install guide is still written mostly for a Mac, and on Windows repo hooks run only when clicked), and a Linux machine or spare Mac also works well as an always-on second runner.</p>
+      <p>Windows and Linux support are newer than macOS (the app doesn't update itself there yet, and on Windows a repo's hooks don't run), and a Linux machine or spare Mac also works well as an always-on second runner.</p>
 
       <h2>Your own Convex backend and full source code</h2>
       <p>Every thread's full transcript and tool output stay on your computer. Setup creates a deployment in your own free <a href="https://convex.dev">Convex</a> account for syncing thread titles, messages and approvals to your phone and browser, so none of your work goes through a third-party server. If you prefer everything local, you can <a href="/docs/self-hosting">self-host Convex in Docker</a> or turn sync off in <code>runner.json</code>.</p>

@@ -29,11 +29,18 @@ class PlansTest {
         assertEquals("Context\nWhy\n• one\n• two", Plans.preview("## Context\nWhy\n\n- one\n* two\n```\ncode"))
     }
 
-    // What became of a plan (planDecision, backend API 76), as the Mac marks it.
-    @Test fun decisionIsApprovedOrSentBack() {
-        assertEquals("Approved", Plans.decisionLabel("go"))
-        assertEquals("Sent back", Plans.decisionLabel("revise"))
-        assertNull(Plans.decisionLabel(null))
+    // Where a plan is (planDecision, backend API 76), as the Mac's card says
+    // it (parity run, 24 Dec: a waiting one said nothing).
+    @Test fun statusIsWaitingApprovedOrSentBack() {
+        val a = m(3, Role.ASSISTANT, "# A", 0.0, plan = true)
+        val b = m(9, Role.ASSISTANT, "# B", 5.0, plan = true)
+        val said = m(12, Role.USER, "Use Postgres", 9.0)
+        assertEquals("Waiting for you", Plans.status(a, listOf(a, said)), "a message after it decides nothing")
+        assertEquals("Sent back", Plans.status(a, listOf(a, b)), "a newer plan sends it back")
+        assertEquals("Waiting for you", Plans.status(b, listOf(a, b)))
+        assertEquals("Approved", Plans.status(a.copy(planDecision = "go"), listOf(a, b)))
+        assertEquals("Sent back", Plans.status(a.copy(planDecision = "revise"), listOf(a)))
+        assertNull(Plans.status(a.copy(planDecision = "later"), listOf(a)), "a decision this app doesn't know")
         val row = PhoneMessage.read(kotlinx.serialization.json.Json.parseToJsonElement(
             """{"seq":3.0,"role":"assistant","text":"# P","plan":true,"planDecision":"go","at":"2026-10-26T12:00:00.000Z"}""") as JsonObject)
         assertEquals("go", row.planDecision)

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskLayout {
+    /// A table, its headings sorting it.
     #[default]
     List,
     /// A column per status.
@@ -23,7 +24,8 @@ impl TaskLayout {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::List => "List",
+            // A table since 24 Dec 2026; still "list" where it is saved.
+            Self::List => "Table",
             Self::Columns => "Columns",
             Self::Calendar => "Calendar",
         }
@@ -31,7 +33,7 @@ impl TaskLayout {
 
     pub fn symbol(self) -> &'static str {
         match self {
-            Self::List => "list.bullet",
+            Self::List => "tablecells",
             Self::Columns => "square.grid.2x2",
             Self::Calendar => "calendar",
         }
