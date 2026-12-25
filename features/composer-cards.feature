@@ -471,3 +471,27 @@ Feature: The open card in the composer
     When I press "2" with ""
     Then the composer says "2"
     And the box shows no picked answers
+
+  # The card slides on 300 ms after a pick. A number pressed before that is for
+  # the next open question (decision_keys.rs `in_front`).
+  @card.keys @card.answers @windows-pending @linux-pending
+  Scenario: Two quick numbers answer two questions in a row
+    When I open the thread "Morning brief"
+    And the next turn asks two questions with answers to pick
+    And I press the number keys "13" quickly
+    Then ask 1 on the card is answered "Ship it"
+    And ask 2 on the card is answered "Next week"
+    And the composer is empty
+
+  # With no question left, the second press would take the answer back.
+  @card.keys @card.answers @windows-pending @linux-pending
+  Scenario: A quick second press leaves the last answer picked
+    When I open the thread "Morning brief"
+    And the next turn asks two questions with answers to pick
+    And I press the number keys "1" quickly
+    And the card has had a moment to move on
+    And I press the number keys "33" quickly
+    Then the app beeps
+    And ask 1 on the card is answered "Ship it"
+    And ask 2 on the card is answered "Next week"
+    And the composer is empty

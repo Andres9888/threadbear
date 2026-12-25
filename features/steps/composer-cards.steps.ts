@@ -343,6 +343,27 @@ When('the card has had a moment to move on', async function () {
   await new Promise((done) => setTimeout(done, 900));
 });
 
+When('the next turn asks two questions with answers to pick', async function (this: ThreadbearWorld) {
+  const d = await this.app.dump();
+  const asks = [
+    { action: 'Ship the depth cutout prototype?', options: ['Ship it', 'Keep testing', 'Leave it here'] },
+    { action: 'When should it go out?', options: ['Today', 'Tomorrow', 'Next week'] },
+  ];
+  await this.app.do({ cmd: 'mock', method: 'stream', params: { threadId: d.selection?.id, text: 'Two questions.', hz: 60, completed: { needs: 'you', asks } } });
+  await this.until('both questions on the card', (now) => now.selection?.status === 'idle' && decisions(now).some((l) => l.includes('2. When should it go out?')), 20_000);
+});
+
+// Real key codes through AppKit, one straight after the other: `native-keys`
+// knows only letters and spaces.
+When('I press the number keys {string} quickly', async function (this: ThreadbearWorld, digits: string) {
+  const codes: Record<string, number> = { 1: 18, 2: 19, 3: 20 };
+  for (const digit of digits) {
+    const code = codes[digit];
+    assert.ok(code, `no key code here for "${digit}"`);
+    await this.app.do({ cmd: 'native-shortcut', code, text: digit });
+  }
+});
+
 Then('the app beeps', async function (this: ThreadbearWorld) {
   for (let tries = 0; tries < 30; tries += 1) {
     const out = await this.app.do({ cmd: 'beeps' });

@@ -153,8 +153,8 @@ impl Composer {
         };
         match effect {
             CardEffect::Pick { .. } if held => {}
-            // The card's moving on from this ask: the key could be meant for
-            // either, so it picks neither.
+            // Just answered, with no ask left to move on to: a quick second
+            // press would take the answer back.
             CardEffect::Pick { ask, .. } if self.card.leaving == Some(ask) => {
                 crate::composer_answers::beep();
             }
