@@ -2705,25 +2705,25 @@ impl Composer {
             // Then the open card's, with the box empty (composer_keys.rs).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.palette_key(PaletteKey::Up, window, cx)
-                    || this.card_key(CardKey::Up, window, cx)
+                    || this.card_key(CardKey::Up, false, window, cx)
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if this.palette_key(PaletteKey::Down, window, cx)
-                    || this.card_key(CardKey::Down, window, cx)
+                    || this.card_key(CardKey::Down, false, window, cx)
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
-                if this.card_key(CardKey::Left, window, cx) {
+                if this.card_key(CardKey::Left, false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
-                if this.card_key(CardKey::Right, window, cx) {
+                if this.card_key(CardKey::Right, false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -2739,7 +2739,7 @@ impl Composer {
                 else {
                     return;
                 };
-                if this.card_key(key, window, cx) {
+                if this.card_key(key, ev.is_held, window, cx) {
                     cx.stop_propagation();
                 }
             }))

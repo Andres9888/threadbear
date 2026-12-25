@@ -76,6 +76,9 @@ pub(crate) struct CardState {
     /// box: the press itself takes the cursor before the click turns the
     /// page (`turn_page`).
     arrow_from_box: bool,
+    /// The page just answered, until the card moves on from it: a key
+    /// pressed meanwhile could be meant for either ask, so it picks nothing.
+    pub(crate) leaving: Option<usize>,
     /// The slide between two pages while it's going (CardDeck).
     slide: Option<PageSlide>,
     slide_serial: u64,
@@ -533,11 +536,13 @@ impl Composer {
         }
         if !picked && option != OWN_ANSWER && is_paged(&card) {
             let page = self.card.page;
+            self.card.leaving = Some(page);
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(300))
                     .await;
                 this.update_in(cx, |this, _window, cx| {
+                    this.card.leaving = None;
                     if this.card.page != page {
                         return;
                     }

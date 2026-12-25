@@ -99,9 +99,12 @@ impl Composer {
 
     /// A key with no modifier, from the message box while it's empty. True
     /// when the card (or its review) took it, so the box doesn't type it.
+    /// `held`: the key repeating. A repeat picks nothing, as a second pick
+    /// takes the first back.
     pub(crate) fn card_key(
         &mut self,
         key: CardKey,
+        held: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -125,12 +128,16 @@ impl Composer {
                 }
             }
         }
+        // Scrolled away, he can't see what a key would pick.
+        if self.card.offscreen {
+            return false;
+        }
         let Some(card) = self.open_card(cx) else {
             return false;
         };
         self.sync_card(&card, cx);
         if card.is_done() {
-            return self.follow_up_card_key(&card, key, window, cx);
+            return self.follow_up_card_key(&card, key, held, window, cx);
         }
         let (choices, answerable) = asks_shape(&card);
         let effect = AsksView {
@@ -145,6 +152,12 @@ impl Composer {
             return false;
         };
         match effect {
+            CardEffect::Pick { .. } if held => {}
+            // The card's moving on from this ask: the key could be meant for
+            // either, so it picks neither.
+            CardEffect::Pick { ask, .. } if self.card.leaving == Some(ask) => {
+                crate::composer_answers::beep();
+            }
             CardEffect::Pick { ask, answer, keep } => {
                 if !keep {
                     self.card.highlight = None;
@@ -168,6 +181,7 @@ impl Composer {
         &mut self,
         card: &AsksCard,
         key: CardKey,
+        held: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -175,6 +189,7 @@ impl Composer {
             return false;
         };
         match effect {
+            ListEffect::Toggle(_) if held => {}
             ListEffect::Toggle(index) => self.toggle_follow_up(index, window, cx),
             ListEffect::Highlight(index) => {
                 self.card.follow_highlight = Some(index);
