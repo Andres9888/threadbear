@@ -502,6 +502,22 @@ test('a reply written again after a stop replaces the first; one that only adds 
   assert.deepEqual(replaces(added, 'c', `${REPLY} No picture of the button: this machine has no screen.`), ['a', 'b']);
 });
 
+// One written again with a sentence reworded kept 78% (25 Dec 2026) and showed
+// twice; replies that only share a subject kept 47% at most.
+test('a reply written again with one sentence reworded still replaces the first', () => {
+  const kept = 'The button is blue now, and the label beside it still fits on one line. All nine tests pass.';
+  const first = `${kept} The drawing is in the thread folder.`;
+  for (const [second, gone] of [
+    [`${kept} Here is the drawing, before and after.`, true],
+    ['The button is blue now, and the label beside it wraps on a small window. I am fixing that next.', false],
+  ] as const) {
+    const t = STATES.replying();
+    replaces(t, 'a', first);
+    go(t, { kind: 'stop' });
+    assert.deepEqual(replaces(t, 'b', second), gone ? ['a'] : undefined, second);
+  }
+});
+
 // From Fable's and Astra's reviews: a few words turn up in an addition by chance.
 test('a very short reply is replaced only when it is there as written', () => {
   for (const [first, second, gone] of [

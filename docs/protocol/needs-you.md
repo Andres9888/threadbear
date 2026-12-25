@@ -866,7 +866,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   what another answers, so the adapter tells the runner of every stop
   (`stopped`), and a final text that comes after one in the same turn, with
   no message or background notice in between, can only be the agent sent
-  back. If it says an earlier final again (80% of its runs of three words,
+  back. If it says an earlier final again (60% of its runs of three words,
   counting all the blocks written since the stop; one under eight words has
   to be there as written) it carries
   `replaces: [itemId]`, and the Mac folds that one into the work, where it

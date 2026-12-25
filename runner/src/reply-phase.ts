@@ -490,10 +490,10 @@ export function replyTurn(turn: Turn, e: ReplyEvent): ReplyMove {
 // ---- Helpers ----
 
 // How much of a final's wording a later text must repeat to take its place.
-// In the four doubled replies this was made for (24 Dec 2026) it was 97% or
-// more. Under it both stay on show: a reply shown twice is a smaller fault
-// than one whose words are folded away.
-const WRITTEN_AGAIN = 0.8;
+// Of 66 pairs of finals in one turn (to 25 Dec 2026), the 25 written again
+// repeat 78% or more and the rest 47% or less. Under it both stay on show: a
+// reply shown twice is a smaller fault than one whose words are folded away.
+const WRITTEN_AGAIN = 0.6;
 // A reply shorter than this in words has too few runs to go by ("Tests
 // passed." is in "Tests passed locally only."): it has to be there as written.
 const SHORT_WORDS = 8;
