@@ -682,7 +682,7 @@ pub(crate) struct Cover {
     /// Where the app's own menus are open: one reaching a view's column
     /// covers it.
     pub menus: Vec<Point<Pixels>>,
-    /// A GPUI overlay, such as the temporary Threads list.
+    /// A GPUI overlay, such as the left bar or Threads list out on hover.
     pub overlay: Option<Bounds<Pixels>>,
 }
 

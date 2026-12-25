@@ -28,7 +28,8 @@ pub(crate) use threadbear_core::thread_panels::{panel as thread_panel, pinned_th
 /// What the app keeps for these panels (`Threadbear::thread_panels`).
 #[derive(Default)]
 pub(crate) struct ThreadPanels {
-    /// The temporary overlay is window state, separate from the saved dock.
+    /// What waits at the left edge is out (`render_edge_hover`): window state,
+    /// separate from the saved dock.
     hover_revealed: bool,
     /// Each thread open in a panel of its own, by thread: its transcript and
     /// box, made the first time the panel draws, and let go when it closes.
@@ -105,9 +106,40 @@ impl Threadbear {
 
     pub(crate) fn set_threads_hover_reveal(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.saved.threads_hover_reveal = on.then_some(true);
-        self.dismiss_threads_hover(cx);
+        self.dismiss_edge_hover(cx);
         self.save_settings_soon(cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_left_bar_hover_reveal(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.saved.left_bar_hover_reveal = on.then_some(true);
+        self.dismiss_edge_hover(cx);
+        self.save_settings_soon(cx);
+        // The panels' bars make room for the traffic lights the left bar had.
+        self.refresh_dock_options(cx);
+        cx.notify();
+    }
+
+    /// The left bar takes no room and waits for the pointer at the left edge.
+    /// A tour points at its buttons, so it's back in its place for one.
+    pub(crate) fn left_bar_hides(&self) -> bool {
+        self.settings.saved.left_bar_hover_reveal == Some(true)
+            && !self.tour.tour.is_on()
+            && !self.updates_panel.tour.is_open()
+            && self.hello.at.is_none()
+    }
+
+    /// Something opened from the left bar, or a button being dragged along
+    /// it: it stays out until that's done, wherever the pointer goes.
+    fn left_bar_held(&self) -> bool {
+        self.left_bar.popover.is_some()
+            || self.updates_panel.popover
+            || self.left_bar.drag.under_way()
+    }
+
+    /// The left bar is on screen, in its place or out on hover.
+    pub(crate) fn left_bar_showing(&self) -> bool {
+        !self.left_bar_hides() || self.thread_panels.hover_revealed || self.left_bar_held()
     }
 
     fn can_reveal_threads_on_hover(&self, cx: &App) -> bool {
@@ -118,7 +150,7 @@ impl Threadbear {
         self.thread_panels.hover_revealed && self.can_reveal_threads_on_hover(cx)
     }
 
-    pub(crate) fn dismiss_threads_hover(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_edge_hover(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.thread_panels.hover_revealed) {
             cx.notify();
         }
@@ -131,32 +163,50 @@ impl Threadbear {
         Bounds {
             origin: point(left, top),
             size: size(
-                px(300.).min(viewport.width - left - px(40.)),
+                px(300.)
+                    .min(viewport.width - left - px(40.))
+                    .max(gpui_kit::px(0.)),
                 viewport.height - top,
             ),
         }
     }
 
-    pub(crate) fn threads_hover_cover(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
-        let bounds = Self::threads_hover_bounds(window);
-        (self.threads_hover_showing(cx) && bounds.size.width > gpui_kit::px(0.)).then_some(bounds)
+    /// What's out on hover and drawn over the panels, for the native views
+    /// under it to hide.
+    pub(crate) fn edge_hover_cover(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        let list = Self::threads_hover_bounds(window);
+        let bar_over = self.left_bar_hides() && self.left_bar_showing();
+        let list_over = self.threads_hover_showing(cx) && list.size.width > gpui_kit::px(0.);
+        let left = if bar_over {
+            gpui_kit::px(0.)
+        } else {
+            list.origin.x
+        };
+        let right = if list_over {
+            list.right()
+        } else {
+            list.origin.x
+        };
+        (bar_over || list_over)
+            .then(|| Bounds::from_corners(point(left, list.origin.y), point(right, list.bottom())))
     }
 
-    pub(crate) fn render_threads_hover(
+    /// The left bar and the folded Threads list, whichever of them wait at the
+    /// left edge: out together while the pointer's on them.
+    pub(crate) fn render_edge_hover(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.can_reveal_threads_on_hover(cx) {
-            return None;
-        }
-
+        let bar_hides = self.left_bar_hides();
         let bounds = Self::threads_hover_bounds(window);
         let (left, top, width) = (bounds.origin.x, bounds.origin.y, bounds.size.width);
-        let bottom = top + bounds.size.height;
-        if width <= gpui_kit::px(0.) {
+        let list_waits = self.can_reveal_threads_on_hover(cx) && width > gpui_kit::px(0.);
+        if !bar_hides && !list_waits {
             return None;
         }
+        let bottom = bounds.bottom();
+        let out = if list_waits { bounds.right() } else { left };
         let app = cx.entity().downgrade();
         let watcher = canvas(
             |_, _, _| {},
@@ -169,8 +219,8 @@ impl Threadbear {
                     moved
                         .update(cx, |this, cx| {
                             let at = event.position;
-                            let revealed = this.threads_hover_showing(cx);
-                            let edge = if revealed { left + width } else { px(6.) };
+                            let revealed = this.thread_panels.hover_revealed;
+                            let edge = if revealed { out } else { px(6.) };
                             let inside = at.x >= gpui_kit::px(0.)
                                 && at.x < edge
                                 && at.y >= top
@@ -183,27 +233,38 @@ impl Threadbear {
                                 && (window.is_window_active()
                                     || crate::thread::input_is_scripted());
                             if inside && (revealed || can_open) {
-                                if !revealed && this.can_reveal_threads_on_hover(cx) {
+                                if !revealed {
                                     this.thread_panels.hover_revealed = true;
                                     cx.notify();
                                 }
-                            } else {
-                                this.dismiss_threads_hover(cx);
+                            } else if this.open_menu_at().is_none() {
+                                // A menu opened from it keeps it out.
+                                this.dismiss_edge_hover(cx);
                             }
                         })
                         .ok();
                 });
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
-                        app.update(cx, |this, cx| this.dismiss_threads_hover(cx))
-                            .ok();
+                        app.update(cx, |this, cx| this.dismiss_edge_hover(cx)).ok();
                     }
                 });
             },
         )
         .absolute()
         .size_0();
-        let overlay = self.threads_hover_showing(cx).then(|| {
+        let bar = (bar_hides && self.left_bar_showing()).then(|| {
+            div()
+                .id("left-bar-hover-reveal")
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .bg(cx.theme().background)
+                .occlude()
+                .child(self.render_activity_bar(window, cx))
+        });
+        let list = (list_waits && self.threads_hover_showing(cx)).then(|| {
             div()
                 .id("threads-hover-reveal")
                 .absolute()
@@ -222,13 +283,14 @@ impl Threadbear {
                 .absolute()
                 .inset_0()
                 .child(watcher)
-                .children(overlay)
+                .children(list)
+                .children(bar)
                 .into_any_element(),
         )
     }
 
     pub(crate) fn set_threads_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        self.dismiss_threads_hover(cx);
+        self.dismiss_edge_hover(cx);
         if self.threads_collapsed() == collapsed {
             return;
         }

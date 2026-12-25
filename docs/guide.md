@@ -1601,7 +1601,10 @@ Librarian in that bar brings it back too). Turn on **Reveal Threads
 on hover** in **Settings → Appearance → Panels** to show the list
 temporarily after you hide or collapse it. Move the pointer to the
 window's left edge below the title bar. The list floats over the thread and closes
-when the pointer moves past it. The View menu also has
+when the pointer moves past it. **Hide the left bar until hover**, beside
+it, does the same for the bar of icons: it gives up its room, and slides out
+when the pointer is at the left edge, with the list if that's folded away
+too. While the bar is hidden you can't see its counts and dots. The View menu also has
 Show or Hide Sidebar Panels (⇧⌘B), which closes
 whichever of Updates, Usage or Setup are open and
 keeps the list, then brings the same ones back,

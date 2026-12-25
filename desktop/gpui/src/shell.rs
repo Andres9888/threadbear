@@ -226,7 +226,8 @@ pub(crate) fn make_layout(saved: Option<&Value>) -> DockLayout {
 
 /// The `DockOptions` for this window, as `RootView.options` makes them: the
 /// bars are the window's title bar, with room for the traffic lights in the
-/// top-left panel's bar (the activity bar has the first of them, its width).
+/// top-left panel's bar (the activity bar has the first of them, its width,
+/// unless it's hidden until hover).
 /// `settings` is the app's, for the switches in Settings that change the dock.
 pub(crate) fn dock_options(
     app: WeakEntity<Threadbear>,
@@ -234,7 +235,12 @@ pub(crate) fn dock_options(
     cx: &App,
 ) -> DockOptions {
     let traffic_lights = if cfg!(target_os = "macos") {
-        (78. - f32::from(px(crate::rails::BAR_WIDTH))).max(0.)
+        let bar = if settings.saved.left_bar_hover_reveal == Some(true) {
+            0.
+        } else {
+            f32::from(px(crate::rails::BAR_WIDTH))
+        };
+        (78. - bar).max(0.)
     } else {
         0.
     };
@@ -1255,7 +1261,7 @@ impl Threadbear {
 
     /// Gives the dock its options again, after the zoom or a setting it
     /// reads changed.
-    fn refresh_dock_options(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_dock_options(&mut self, cx: &mut Context<Self>) {
         let options = dock_options(cx.entity().downgrade(), &self.settings, cx);
         self.dock_view
             .update(cx, |d, cx| d.set_options(options, cx));
@@ -2965,7 +2971,11 @@ impl Threadbear {
             .child(self.row_press_watch(cx))
             .child(self.section_drag_watch(cx))
             .child(self.left_bar_drag_watch(cx))
-            .child(self.render_activity_bar(window, cx))
+            // Hidden until hover, it's drawn over the panels instead
+            // (`render_edge_hover`).
+            .when(!self.left_bar_hides(), |s| {
+                s.child(self.render_activity_bar(window, cx))
+            })
             .child(
                 div()
                     .relative()
@@ -2976,7 +2986,7 @@ impl Threadbear {
                     .child(crate::tour::dock_origin_mark()),
             )
             .when_some(rail, |s, r| s.child(r))
-            .children(self.render_threads_hover(window, cx))
+            .children(self.render_edge_hover(window, cx))
             // An archived or hibernated thread's page on its way to its
             // heading, over the sidebar and the panel alike (archive_flight.rs).
             // The sidebar's turning arcs, drawn here so a turn doesn't

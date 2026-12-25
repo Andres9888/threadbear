@@ -2244,6 +2244,21 @@ impl SettingsWindow {
                     .ok();
             },
         );
+        let bar_on = self
+            .app
+            .upgrade()
+            .is_some_and(|a| a.read(cx).settings.saved.left_bar_hover_reveal == Some(true));
+        let bar = self.switch(
+            "settings-left-bar-hover-reveal",
+            bar_on,
+            "Hide the left bar of icons until you hover at the left edge",
+            cx,
+            |this, on, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_left_bar_hover_reveal(on, cx))
+                    .ok();
+            },
+        );
         section_in(
             "settings-panels",
             "Panels",
@@ -2254,6 +2269,7 @@ impl SettingsWindow {
                 row("Move panels by their background", drag, cx),
                 row("Open pull requests in the pane", prs, cx),
                 row("Reveal Threads on hover", hover, cx),
+                row("Hide the left bar until hover", bar, cx),
             ],
             cx,
         )

@@ -45,6 +45,59 @@ Feature: The panels round the thread
     Then the Threads hover preview is showing
     And the Threads panel is folded away
 
+  @rail.hover
+  Scenario: The left bar hides until the pointer is at the left edge
+    Then the left bar is showing
+    When I hide the left bar until hover in Settings
+    And I move the pointer to 500, 150 in the window
+    Then the left bar is hidden
+    And the Threads panel is showing
+    When I move the pointer to 2, 150 in the window
+    Then the left bar is showing
+    When I move the pointer to 40, 300 in the window
+    Then the left bar is showing
+    When I move the pointer to 140, 150 in the window
+    Then the left bar is hidden
+    When the app is quit and opened again
+    Then the left bar is hidden
+
+  @rail.hover
+  Scenario: What's opened from the hidden left bar keeps it out
+    When I hide the left bar until hover in Settings
+    And I move the pointer to 2, 150 in the window
+    And I right-click "Recipes" in the activity bar
+    And I move the pointer to 500, 300 in the window
+    Then the left bar stays showing
+    When I choose "Hide" in the menu
+    And I move the pointer to 500, 310 in the window
+    Then the left bar is hidden
+    When I move the pointer to 2, 150 in the window
+    And I right-click "Threads" in the activity bar
+    And I move the pointer to 500, 300 in the window
+    Then the left bar stays showing
+    When I press the control "Always show Recipes"
+    And I press "escape" with ""
+    And I move the pointer to 500, 310 in the window
+    Then the left bar is hidden
+
+  @rail.hover
+  Scenario: A folded list and a hidden left bar come out together
+    When I press "/" with "cmd"
+    And I enable left-edge Threads hover in Settings
+    And I hide the left bar until hover in Settings
+    And I move the pointer to 500, 150 in the window
+    Then the left bar is hidden
+    And the Threads hover preview is hidden
+    When I move the pointer to 2, 150 in the window
+    Then the left bar is showing
+    And the Threads hover preview is showing
+    When I move the pointer to 200, 150 in the window
+    Then the left bar is showing
+    And the Threads hover preview is showing
+    When I move the pointer to 500, 150 in the window
+    Then the left bar is hidden
+    And the Threads hover preview is hidden
+
   # A scripted Swift app's menu items keep their titles from the last time
   # the menu was opened, so only the GPUI app can say them as they change.
   @menu.view

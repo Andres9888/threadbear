@@ -580,7 +580,7 @@ impl Threadbear {
         let looking = cx.observe_window_activation(window, |this, window, cx| {
             this.milestone.active = window.is_window_active();
             if !window.is_window_active() {
-                this.dismiss_threads_hover(cx);
+                this.dismiss_edge_hover(cx);
             }
             cx.notify();
             this.looking_changed(
@@ -2835,6 +2835,9 @@ impl Threadbear {
             "actions": self.side.read(cx).thread(cx).map(|t| crate::patches::actions_dump(self.side.read(cx), &t)).unwrap_or_else(|| json!([])),
             "terminal": crate::terminal::dump(self, cx),
         });
+        // The left bar in its place or out on hover (thread_panels.rs), outside
+        // the macro too.
+        dump["leftBarShowing"] = json!(self.left_bar_showing());
         // Whether the archived note is a hibernate's, outside the macro too.
         dump["archivedNoteHibernated"] = json!(self.archived_note.as_ref().map(|n| n.hibernated));
         // An archived session in the thread's place (archive_search.rs),
@@ -3407,7 +3410,7 @@ impl Render for Threadbear {
         // review, 19 Nov).
         let tour = self.updates_panel.tour.is_open();
         let intro = self.tour.tour.is_on() || self.hello.at.is_some() || self.quilt.is_open();
-        let threads_hover = self.threads_hover_cover(window, cx);
+        let edge_hover = self.edge_hover_cover(window, cx);
         let pages = {
             let side = self.side.read(cx);
             crate::web_panels::sweeper(
@@ -3418,7 +3421,7 @@ impl Render for Threadbear {
                     || side.viewer.is_open()
                     || tour
                     || intro,
-                threads_hover,
+                edge_hover,
             )
         };
         // Videos and PDFs in the system's views the same way (media_view.rs),
@@ -3440,7 +3443,7 @@ impl Render for Threadbear {
                     everything,
                     menus,
                     tour,
-                    overlay: threads_hover,
+                    overlay: edge_hover,
                 },
             )
         };
