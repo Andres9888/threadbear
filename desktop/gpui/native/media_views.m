@@ -1093,10 +1093,25 @@ bool tb_media_click_link(void *nativeView) {
       NSPoint onPage = NSMakePoint(NSMidX(box), NSMidY(box));
       NSPoint inWindow = [pdf convertPoint:[pdf convertPoint:onPage fromPage:page] toView:nil];
       NSInteger number = pdf.window.windowNumber;
-      for (NSNumber *type in @[ @(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp) ]) {
-        NSEvent *event = [NSEvent mouseEventWithType:(NSEventType)type.integerValue location:inWindow modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:number context:nil eventNumber:0 clickCount:1 pressure:1];
-        [NSApp postEvent:event atStart:NO];
-      }
+      const NSInteger ours = 28754; // marks these two: they arrive as copies
+      NSEvent * (^make)(NSEventType) = ^NSEvent *(NSEventType type) {
+        return [NSEvent mouseEventWithType:type location:inWindow modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:number context:nil eventNumber:ours clickCount:1 pressure:1];
+      };
+      // While the screen is locked macOS holds windows at 90% of their size,
+      // and moves a posted event's point to match, off the link. So each of
+      // these two gets its own point back as it arrives.
+      __block id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *event) {
+        if (event.eventNumber != ours || event.windowNumber != number) {
+          return event;
+        }
+        if (event.type == NSEventTypeLeftMouseUp) {
+          [NSEvent removeMonitor:monitor];
+          monitor = nil;
+        }
+        return make(event.type);
+      }];
+      [NSApp postEvent:make(NSEventTypeLeftMouseDown) atStart:NO];
+      [NSApp postEvent:make(NSEventTypeLeftMouseUp) atStart:NO];
       return true;
     }
   }
