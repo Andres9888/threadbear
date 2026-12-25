@@ -556,11 +556,13 @@ mod tests {
         );
         assert_eq!(titles(Group::Edit), ["Find in Thread"]);
         assert_eq!(
-            titles(Group::Go)[..4],
+            titles(Group::Go)[..6],
             [
                 "Back",
                 "Forward",
                 "Next Inbox Thread",
+                "Next Decision",
+                "Open Decision Link",
                 "Next Thread That Needs You"
             ]
         );
