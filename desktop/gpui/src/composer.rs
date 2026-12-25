@@ -2942,6 +2942,36 @@ fn watch_press(pressed: Rc<Cell<bool>>, this: WeakEntity<Composer>, window: &mut
     });
 }
 
+impl Composer {
+    /// The words, room beside them for the stacked Send buttons, and the
+    /// # picker. The picker hangs off the text, not the box's top: with a
+    /// card or chips over the text it sat a card's height away from the # it
+    /// was typed at (Mike, 24 Nov).
+    fn render_words(
+        &self,
+        stacked: bool,
+        locked: bool,
+        thread_picker: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .w_full()
+                    // The stack stands beside the words as well as the chips.
+                    .when(stacked, |s| s.pr(px(style::size::SEND_STACK_WIDTH + 10.)))
+                    .child(self.render_text_field(locked, cx)),
+            )
+            .children(self.easing(cx))
+            .children(thread_picker)
+            .into_any_element()
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The box as it was before an edit that's just gone, first: it
@@ -3081,25 +3111,7 @@ impl Render for Composer {
             .children(story_chip)
             .children(review_chips)
             .when_some(strip, |s, strip| s.child(strip))
-            // The # picker hangs off the text, not the box's top: with a
-            // card or chips over the text it sat a card's height away from
-            // the # it was typed at (Mike, 24 Nov).
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .w_full()
-                            // The stack stands beside the words as well as the chips.
-                            .when(stacked, |s| s.pr(px(style::size::SEND_STACK_WIDTH + 10.)))
-                            .child(self.render_text_field(locked, cx)),
-                    )
-                    .children(self.easing(cx))
-                    .children(thread_picker),
-            )
+            .child(self.render_words(stacked, locked, thread_picker, cx))
             .child(controls);
         // The transcript's reading column: 780 wide at most, centred, with
         // the same side insets once the window is narrower.
