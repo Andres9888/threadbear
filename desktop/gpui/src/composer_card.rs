@@ -695,8 +695,8 @@ impl Composer {
     /// three; the row says it's on its way, then links to the new thread, or
     /// the error bar says why the runner refused.
     ///
-    /// `text` and `source` are the row's words and the card's as the menu
-    /// opened: a card a newer turn has put up since, or whose row there
+    /// `text` and `source` are the row's words and the card's as the row
+    /// was drawn: a card a newer turn has put up since, or whose row there
     /// says something else, starts nothing rather than the wrong row.
     pub(crate) fn carry_on_follow_up(
         &mut self,
@@ -1909,8 +1909,8 @@ impl Composer {
         // took the click too and ticked itself.
         let buttons = h_flex()
             .flex_none()
-            .ml(px(4.))
-            .mr(px(6.))
+            .pl(px(4.))
+            .pr(px(6.))
             .h(px(style::size::BODY_LINE))
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());

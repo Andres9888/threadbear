@@ -880,6 +880,7 @@ Feature: Tasks across projects
     When I click Save task in the New task dialog
     Then the thread has 0 task controls named "Choose projects for this task"
     And the card in the composer says "Done"
+    And no follow-up on the card is ticked
     And the task "Turn on the lint rule that sorts imports" is todo with 0 linked threads
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"

@@ -85,23 +85,6 @@ pub(crate) fn is_open() -> bool {
     }
 }
 
-/// Whether the menu open in the floating popup is the one opened with
-/// `tag`, so its trigger can stay lit while the pointer's in the menu.
-pub(crate) fn is_open_for(tag: &str) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        ACTIVE_INFO
-            .lock()
-            .ok()
-            .is_some_and(|active| active.as_ref().is_some_and(|(_, t, _)| t == tag))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = tag;
-        false
-    }
-}
-
 /// The reusable popup window's id, if created, so `app_update` and `media_view`
 /// ignore it when checking for in-window menus or dialogs.
 pub(crate) fn window_id() -> Option<WindowId> {
@@ -666,8 +649,7 @@ fn close_inner(cx: &mut App) {
     unsafe {
         tb_popup_hide(panel_view.unwrap_or(std::ptr::null_mut()));
     }
-    // A trigger lit while its menu was open (`is_open_for`) goes back to
-    // rest now, not at the pointer's next move over its window.
+    // A trigger lit while its menu was open goes back to rest now, not at the pointer's next move over its window.
     cx.refresh_windows();
 }
 
