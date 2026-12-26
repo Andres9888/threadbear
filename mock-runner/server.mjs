@@ -1580,6 +1580,7 @@ let pendingRestart;
 // queued behind a running turn is. closingMs delays a tick so an archive
 // can finish before the tick arrives. All 0 by default.
 let slow = { ms: 0, queueMs: 0, closingMs: 0 };
+let heldTaskWrites;
 // A send to another runner whose confirmation Convex loses (mock.unconfirmed),
 // answered as relay.ts does: 'arrives' shows it in the thread first, 'lost' doesn't.
 let unconfirmed = '';
@@ -1688,7 +1689,10 @@ async function handle(client, { id, method, params = {} }) {
     const jitter = Number(process.env.THREADBEAR_MOCK_JITTER_MS ?? 0);
     // Not the specs' own mock.* calls: they set up a scenario in order, and a
     // real runner never sees them.
-    if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
+    // Hold in arrival order until the spec has made its second click.
+    if (heldTaskWrites && (method === 'tasks.create' || method === 'tasks.update')) {
+      await heldTaskWrites.promise;
+    } else if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
     if (slow.closingMs > 0 && method === 'tasks.update' && params?.closing === true) {
       await new Promise((resolve) => setTimeout(resolve, slow.closingMs));
     }
@@ -3899,6 +3903,14 @@ async function dispatch(client, method, p) {
     case 'mock.relist': {
       need(p.threadId);
       broadcastSummary(p.threadId);
+      return { ok: true };
+    }
+    case 'mock.holdTaskWrites': {
+      if (p.hold) heldTaskWrites ??= Promise.withResolvers();
+      else {
+        heldTaskWrites?.resolve();
+        heldTaskWrites = undefined;
+      }
       return { ok: true };
     }
     case 'mock.slow': {

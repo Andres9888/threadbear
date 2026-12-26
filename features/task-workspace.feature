@@ -1060,3 +1060,13 @@ Feature: Tasks across projects
     When I press "Delete" in the dialog
     Then the runner has no task "Relay keys"
     And the thread has 0 task controls named "Open task Relay keys"
+
+  @projects.tasks @task-workspace
+  Scenario: Changing status again before the first change saves keeps the last choice
+    Given the runner holds task changes
+    When I click "Tasks" in the activity bar
+    And I right-click the task "Relay keys" in Tasks and choose "Status > Up next"
+    And I press the control "Show Up next in Tasks"
+    And I right-click the task "Relay keys" in Tasks and choose "Status > Waiting"
+    And the runner saves the held changes
+    Then the task "Relay keys" is saved as waiting outside any list
