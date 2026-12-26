@@ -20,6 +20,9 @@ export type PeerDeps = {
   // be a job's label, like models:<account>).
   known: (threadId: string) => boolean;
   legacyDraining?: (threadId: string) => boolean;
+  // A thread that was `known` until this runner's own handover, while it
+  // still has the port. Only turns a ForeignPeer into a LeavingPeer.
+  leaving?: (threadId: string) => boolean;
   log: Logger;
   // Tests pass stand-ins: the processes holding this exact client socket.
   lsof?: (sock: PeerSocket) => Promise<number[]>;
@@ -100,6 +103,13 @@ export class AmbiguousPeer extends Error {}
 // failing, timing out or finding nobody holding a socket the runner has
 // just accepted, or ps failing. The server closes the connection.
 export class UnresolvedPeer extends Error {}
+
+// One under a thread this runner had until the handover it's in the middle
+// of (PeerDeps.leaving): refused as unresolved, so the client tries again
+// and finds the new runner, which can place it (THREADBEAR-3K).
+export class LeavingPeer extends UnresolvedPeer {}
+// The close reason it goes out with, which tb-connect.ts looks for.
+export const HANDING_OVER = 'handing over to a new runner';
 
 // Thrown when a connection this runner's registry finds under none of its
 // threads comes from under a thread of another runner on this machine (a
@@ -482,7 +492,8 @@ export async function threadOfSocket(sock: PeerSocket, deps: PeerDeps): Promise<
   const envOf = deps.envOf ?? (deps.lsof || deps.table || deps.snapshot ? undefined : realEnvsOf(platform, deps.procRoot, ms));
   if (envOf) {
     const keyed = await keyedThreads(placed, envOf, deps, ms).catch((e: unknown) => {
-      if (e instanceof UnresolvedPeer) deps.log.warn('could not tell which process connected to the RPC', { error: e.message });
+      if (e instanceof LeavingPeer) deps.log.info('an RPC client is under a thread this runner has just handed on; it can try again', { pids });
+      else if (e instanceof UnresolvedPeer) deps.log.warn('could not tell which process connected to the RPC', { error: e.message });
       throw e;
     });
     if (keyed === 'foreign') {
@@ -696,7 +707,9 @@ function lookedAt(start: number, table: ProcRow[], platform: NodeJS.Platform): n
 // draining runner; such an action is the user's, trusted to read the token
 // anyway). A CLI from before thread keys has no key variable at all, so
 // having its thread (a draining older runner's, a --clone-real copy's) is
-// no pass for it (Gemini's third review). So is an environment with more keys or ids than any CLI's. Throws
+// no pass for it (Gemini's third review). So is an environment with more keys or ids than any CLI's.
+// A key or action that would have passed but for this runner's handover
+// (deps.leaving) throws LeavingPeer, unless anything else there is foreign. Throws
 // UnresolvedPeer when it can't say: a process it has to look at has gone,
 // or the look fails or runs out of time.
 async function keyedThreads(placed: { pid: number; thread?: string; below: number[] }[], envOf: EnvsOf, deps: PeerDeps, ms: number): Promise<'foreign' | Set<string>> {
@@ -713,6 +726,7 @@ async function keyedThreads(placed: { pid: number; thread?: string; below: numbe
   const own = deps.own ?? { keys: new Set<string>(), ids: new Set<string>() };
   const keyOf = deps.keyOf;
   const self = deps.self ?? process.pid;
+  let leaving = false;
   for (const h of placed) {
     const underSelf = h.below.includes(self);
     for (const p of h.below) {
@@ -728,9 +742,11 @@ async function keyedThreads(placed: { pid: number; thread?: string; below: numbe
       }
       const mine = new Set<string>();
       for (const key of keys) {
-        const t = keyOf ? ids.find((id) => deps.known(id) && sameKey(keyOf(id), key)) : undefined;
-        if (t !== undefined) mine.add(t);
-        else if (!own.keys.has(key)) return 'foreign';
+        const t = keyOf ? ids.find((id) => (deps.known(id) || deps.leaving?.(id)) && sameKey(keyOf(id), key)) : undefined;
+        if (t !== undefined) {
+          mine.add(t);
+          if (!deps.known(t)) leaving = true;
+        } else if (!own.keys.has(key)) return 'foreign';
       }
       for (const t of mine) threads.add(t);
       // Beside a key, every id must be the key's thread's or one this runner
@@ -739,9 +755,14 @@ async function keyedThreads(placed: { pid: number; thread?: string; below: numbe
       // id, is no pass (Codex's second review).
       if (keys.length) {
         if (ids.some((id) => !mine.has(id) && !own.ids.has(id))) return 'foreign';
-      } else if (ids.some((id) => !own.ids.has(id) && !(emptyKey && (underSelf || deps.known(id))))) return 'foreign';
+      } else {
+        const others = ids.filter((id) => !own.ids.has(id) && !(emptyKey && (underSelf || deps.known(id))));
+        if (others.some((id) => !(emptyKey && deps.leaving?.(id)))) return 'foreign';
+        if (others.length) leaving = true;
+      }
     }
   }
+  if (leaving) throw new LeavingPeer('it is under a thread this runner has just handed on');
   return threads;
 }
 

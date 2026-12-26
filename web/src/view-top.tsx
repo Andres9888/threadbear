@@ -57,7 +57,7 @@ import {
 } from './task-view-edit';
 import { STATUS_LABELS, type ProjectTask } from './project-tasks';
 import { Mark } from './task-mark';
-import { GROUPS, SORTS, VIEW_DEFAULT, type Show, type View } from './task-view';
+import { GROUPS, VIEW_DEFAULT, type Show, type View } from './task-view';
 import { BADGE_COLORS, isDateOp, otherJoin, readClause, type BadgeColor, type Join, type ViewClause } from './task-views';
 import type { ViewParser } from './view-parse';
 
@@ -983,12 +983,11 @@ const SWITCHES: { key: keyof Show; label: string }[] = [
 // Sort, Group and Show, named as on the Mac: the dim name and what it's set
 // to, blue once it's off its default. In a saved view sort and grouping are
 // the view's own and saved on it; the Show switches are this browser's, and
-// one the view asks for is ticked and fixed.
-export function OrderTools({ shown, switches, forced, sort, group, setShow }: { shown: View; switches: Show; forced: Show; sort: (s: View['sort']) => void; group: (g: View['group']) => void; setShow: (s: Show) => void }) {
-  const sortMenu = useOpen();
+// one the view asks for is ticked and fixed. With no `sort` a table's headings
+// do it, and there's no Sort.
+export function OrderTools({ shown, switches, forced, group, setShow }: { shown: View; switches: Show; forced: Show; group: (g: View['group']) => void; setShow: (s: Show) => void }) {
   const groupMenu = useOpen();
   const showMenu = useOpen();
-  const sortLabel = SORTS.find((s) => s.sort === shown.sort)?.label ?? '';
   const groupLabel = shown.group === 'none' ? 'None' : (GROUPS.find((g) => g.group === shown.group)?.label ?? '');
   const showing = SWITCHES.some(({ key }) => switches[key] !== VIEW_DEFAULT.show[key]);
   const tool = (name: string, value: string | undefined, lit: boolean, tip: string, m: ReturnType<typeof useOpen>) => (
@@ -1000,11 +999,6 @@ export function OrderTools({ shown, switches, forced, sort, group, setShow }: { 
   );
   return (
     <div className="view-tools">
-      <Hung open={sortMenu.open} close={sortMenu.close} trigger={tool('Sort', sortLabel, shown.sort !== VIEW_DEFAULT.sort, 'Sort tasks', sortMenu)}>
-        {SORTS.map(({ sort: s, label }) => (
-          <MenuChoice key={s} icon={<Icon.Sort />} label={label} on={shown.sort === s} pick={() => { sort(s); sortMenu.close(); }} />
-        ))}
-      </Hung>
       <Hung open={groupMenu.open} close={groupMenu.close} trigger={tool('Group', groupLabel, shown.group !== VIEW_DEFAULT.group, 'Group tasks', groupMenu)}>
         {GROUPS.map(({ group: g, label }) => (
           <MenuChoice key={g} icon={<Icon.Stack />} label={label} on={shown.group === g} pick={() => { group(g); groupMenu.close(); }} />

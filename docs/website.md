@@ -18,8 +18,11 @@ Built 28 Oct 2026 (thread 66935d23).
   loaded only while open or while searching or filtering (`phone:counts`
   has their numbers until then). The Inbox heading sorts (needs you first,
   newest, oldest); the search looks through every section's titles, last
-  replies and places, with `phone:search` for archived threads past the
-  newest 100; the filter beside it picks needs you, unread, shared, or one
+  replies, places and the librarian's search words, and asks `phone:search`
+  once typing pauses (`web/src/search-once.ts`, not a live query) for threads
+  with the words in a message and archived ones past the newest 100, each put
+  in the section its own state gives (`placeFound`), and says so when it
+  couldn't ask; the filter beside it picks needs you, unread, shared, or one
   project or folder; and the arrow keys walk the rows. Folds, the sort and
   the width are kept in this browser's localStorage. Down the left edge
   is a rail, as on the Mac (`web/src/rail.tsx`): Threads, Scheduled and
@@ -75,9 +78,13 @@ Built 28 Oct 2026 (thread 66935d23).
   rail adds **Tasks** at `/tasks`. It lists that runner's work as the Mac's
   Tasks page does (`web/src/task-view.ts`, a port of
   `desktop/core/src/task_view.rs`): newest added first, done and dropped
-  hidden, subtasks folded under their parent with a count. Three menus
-  beside the add box sort it, group it and pick what shows, kept in the
-  browser's storage. Filter by project or tag, save a task
+  hidden, subtasks folded under their parent with a count. It's the Mac's
+  table (`web/src/task-table.ts`, `task-table-view.tsx`): a click on a heading
+  sorts by it, another turns that round, and the columns that don't fit go,
+  least missed first. With under 560 pixels for it, it's a list with the
+  headings in a row over it that slides sideways (`SlidingHeadings`), as in the
+  phone apps, and what it's sorted by in bold on each row. Menus beside the add box group it and pick what shows. All of
+  it is kept in the browser's storage. Filter by project or tag, save a task
   to Backlog with optional projects and tags, or select a row for its
   history and comments. These go directly to Convex even if the runner
   is asleep. Saving or commenting leaves threads alone.
@@ -91,7 +98,7 @@ Built 28 Oct 2026 (thread 66935d23).
   menu lists All tasks, the views, **＋ New view**, then the projects. A
   picked view gets the Mac's compact top (`web/src/view-top.tsx`): its
   name as the title (click to rename; Return saves, Escape cancels), a ⋯
-  menu (Rename, Duplicate, Delete), its counts and the Mac's named Sort,
+  menu (Rename, Duplicate, Delete), its counts and the Mac's named
   Group and Show tools, then its conditions as chips, edited as on the Mac
   (docs/protocol/task-workspace.md, "Saved views (desktop)", editing by hand): the op ▾ for the
   field's ops (is, is not, contains, is empty..., and for Due date is on,
@@ -285,6 +292,27 @@ bubbles, folded hammer work lines (including tool-only turns), left-aligned
 schedule and other-thread cards, and slim 38 px header bar. Public shared pages
 add the model and date in the header, a light/dark toggle, Copy link top right,
 and a quiet "Made with Threadbear" footer at the end.
+
+**A thread opened at a message.** `/t/<id>#m=<number>&q=<words>` opens a thread
+at one message, by its number, with the words searched for marked in it. They
+come after the `#` so they never go to the server with the page's address.
+Nothing on the site links to it yet: it's for search results.
+
+- `web/src/transcript.ts` reads older pages until the message is in, ten at
+  most (`findNext` in `web/src/open-at.ts`), with "Finding the message" at the
+  top. After ten it stays where it got to, with "This is further back" and
+  **Load older**, which reads ten more. A message that isn't in the thread
+  opens it as usual with "That message isn't here any more".
+- `web/src/found-message.tsx` goes to it, opens the folded work, box or edited draft it's in,
+  washes over it for a moment and leaves a thin bar beside it. The words are
+  marked with the browser's Highlight API, so nothing React drew changes; a
+  browser without it has the bar alone, as does a word that's split by
+  formatting.
+- New replies don't move the view until the reader is back at the end, by
+  scrolling, sending or with **Go to latest**, which shows while the end is out of view.
+
+`/inbox-fixture.html?at=2100&q=walnut` tries it on a long sample thread (the
+top of `web/src/inbox-fixture.tsx` lists the other cases).
 
 **Link previews.** Slack, X and Messages read a page's meta tags without
 running its script, so `/s/<slug>` is served by `convex/http.ts`: the

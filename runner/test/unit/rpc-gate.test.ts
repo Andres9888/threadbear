@@ -181,6 +181,7 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['quilt.get', { threads: 10_000 }, /quilt is the user's/],
   ['quilt.shown', { ids: [] }, /quilt is the user's/],
   ['quilt.seen', { ids: [] }, /quilt is the user's/],
+  ['threads.said', { query: 'walnut' }, /sidebar is the user's.*search_threads/],
   ['threads.warm', { cwd: '/tmp' }, /the app's to do/],
   // A follow-up's new thread is Mike's own (no startedBy): a thread asking would pass for him.
   ['threads.carryOn', { threadId: THEM.full, index: 0, text: 'Ship it' }, /new thread is the user's/],

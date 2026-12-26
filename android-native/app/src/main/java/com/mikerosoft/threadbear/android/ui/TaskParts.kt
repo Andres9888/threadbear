@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -59,13 +60,16 @@ import androidx.compose.ui.unit.sp
 import com.mikerosoft.threadbear.kit.DueTone
 import com.mikerosoft.threadbear.kit.PhoneTask
 import com.mikerosoft.threadbear.kit.SubtaskCount
+import com.mikerosoft.threadbear.kit.TaskColumn
 import com.mikerosoft.threadbear.kit.TaskDates
 import com.mikerosoft.threadbear.kit.TaskEdit
 import com.mikerosoft.threadbear.kit.TaskLine
+import com.mikerosoft.threadbear.kit.TaskSort
 import com.mikerosoft.threadbear.kit.TaskStatus
 import com.mikerosoft.threadbear.kit.TaskView
 import com.mikerosoft.threadbear.kit.TasksState
 import com.mikerosoft.threadbear.kit.TasksStore
+import java.time.Instant
 
 // What a task's row is made of, in every layout of the Tasks page (the
 // iPhone's TaskRowParts.swift): its tick button, its quiet line and its menu.
@@ -97,10 +101,11 @@ fun TickButton(task: PhoneTask, status: TaskStatus, store: TasksStore) {
     ) { TaskStatusMark(statusNow(task, status)) }
 }
 
-/** The Mac's priority bars: three for high, two medium, one low; urgent is an orange mark. */
+/** The Mac's priority bars: three for high, two medium, one low; urgent is an orange mark. `strong`: the list is sorted by it. */
 @Composable
-fun PriorityMark(priority: String?) {
+fun PriorityMark(priority: String?, strong: Boolean = false) {
     val grey = MaterialTheme.colorScheme.onSurfaceVariant
+    val filledColor = if (strong) MaterialTheme.colorScheme.onSurface else grey
     if (priority == "urgent") {
         Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(Orange), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(13.dp)) {
@@ -113,7 +118,7 @@ fun PriorityMark(priority: String?) {
     }
     val filled = mapOf("high" to 3, "medium" to 2, "low" to 1)[priority] ?: return
     Row(Modifier.height(11.dp), horizontalArrangement = Arrangement.spacedBy(1.5.dp), verticalAlignment = Alignment.Bottom) {
-        repeat(3) { i -> Box(Modifier.width(3.dp).height((5 + i * 3).dp).clip(RoundedCornerShape(1.dp)).background(if (i < filled) grey else grey.copy(alpha = 0.3f))) }
+        repeat(3) { i -> Box(Modifier.width(3.dp).height((5 + i * 3).dp).clip(RoundedCornerShape(1.dp)).background(if (i < filled) filledColor else grey.copy(alpha = 0.3f))) }
     }
 }
 
@@ -140,12 +145,14 @@ fun dueColor(tone: DueTone, closed: Boolean): Color = when {
  * so), the due date and the subtasks done. `showsProjects`: not under its
  * parent, where the project is the parent's. `showsDue`: not under a day's
  * heading, where the day says it. `showsStatus`: not on the Board, whose
- * column says it.
+ * column says it. `sort`: what the List is sorted by, shown in bold: the
+ * row's own word for it, or one it wouldn't have, in front.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskRowLabel(
     line: TaskLine, state: TasksState, modifier: Modifier = Modifier, showsProjects: Boolean = true, showsDue: Boolean = true, showsStatus: Boolean = true,
+    sort: TaskSort? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val signals = LocalSignals.current
@@ -153,13 +160,17 @@ fun TaskRowLabel(
     val due = if (showsDue) TaskDates.findDueDay(t.due)?.let { TaskDates.getDueLabel(it, state.today) } else null
     val dueTint = due?.let { dueColor(it.tone, t.isClosed) }
     val projects = TaskView.memberships(t).takeIf { showsProjects && it.isNotEmpty() }?.joinToString(", ", transform = state::projectTitle)
+    val by = sort?.column
+    val note = sort?.let { TaskView.sortedNote(t, it, Instant.now()) }
     val parts = listOfNotNull(
         when {
             t.id in state.finished -> tinted("● Agent finished", signals.done)
+            // Needs you, in its badge, is the status that sorted it.
+            by == TaskColumn.STATUS && !line.needsYou -> strong(line.status.title, colors.onSurface)
             showsStatus -> line.status.rowTitle?.let(::AnnotatedString)
             else -> null
         },
-        due?.let { tinted(it.text, dueTint!!) },
+        due?.let { if (by == TaskColumn.DUE) strong(it.text, if (it.tone == DueTone.UPCOMING) colors.onSurface else dueTint!!) else tinted(it.text, dueTint!!) },
     )
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -167,24 +178,29 @@ fun TaskRowLabel(
             color = if (t.isClosed) colors.onSurfaceVariant else colors.onSurface,
             textDecoration = if (t.state == PhoneTask.State.DONE) TextDecoration.LineThrough else null,
         )
-        val hasDetails = t.priority != null || projects != null || parts.isNotEmpty() || line.subtasks != null
+        val hasDetails = t.priority != null || projects != null || note != null || parts.isNotEmpty() || line.subtasks != null
         val needsYou = line.needsYou && !t.isClosed
         // The rest goes on a line of its own rather than being cut short beside the badge.
         if (hasDetails || needsYou) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (needsYou) NeedsYouBadge(Modifier.align(Alignment.CenterVertically))
             if (hasDetails) Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                PriorityMark(t.priority)
-                // Short of room, the project's name gives way before the due date does.
-                if (projects != null) {
+                PriorityMark(t.priority, strong = by == TaskColumn.PRIORITY)
+                // Short of room, the project's name gives way before the due date and what it's sorted by do.
+                if (note != null || projects != null) {
                     Text(
-                        projects, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                        buildAnnotatedString {
+                            if (note != null) append(strong(note, colors.onSurface))
+                            if (note != null && projects != null) withStyle(SpanStyle(signals.faint)) { append("  ·  ") }
+                            if (projects != null) append(if (by == TaskColumn.PROJECT) strong(projects, colors.onSurface) else AnnotatedString(projects))
+                        },
+                        Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (parts.isNotEmpty()) {
                     Text(
                         buildAnnotatedString {
-                            parts.forEachIndexed { i, p -> if (i > 0 || projects != null) withStyle(SpanStyle(signals.faint)) { append(if (i > 0) "  ·  " else "·  ") }; append(p) }
+                            parts.forEachIndexed { i, p -> if (i > 0 || projects != null || note != null) withStyle(SpanStyle(signals.faint)) { append(if (i > 0) "  ·  " else "·  ") }; append(p) }
                         },
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1,
                     )
@@ -196,12 +212,13 @@ fun TaskRowLabel(
 }
 
 private fun tinted(text: String, color: Color) = buildAnnotatedString { withStyle(SpanStyle(color)) { append(text) } }
+private fun strong(text: String, color: Color) = buildAnnotatedString { withStyle(SpanStyle(color, fontWeight = FontWeight.SemiBold)) { append(text) } }
 
 /** One thing to TalkBack: the title, then its line in words, with what a tap, a hold and a swipe do as actions. */
-fun Modifier.taskSemantics(line: TaskLine, state: TasksState, actions: TaskActions, menu: () -> Unit): Modifier = clearAndSetSemantics {
+fun Modifier.taskSemantics(line: TaskLine, state: TasksState, actions: TaskActions, sort: TaskSort? = null, menu: () -> Unit): Modifier = clearAndSetSemantics {
     val t = line.task
     contentDescription = t.title
-    stateDescription = spoken(line, state)
+    stateDescription = spoken(line, state, sort)
     role = Role.Button
     onClick("open the task") { actions.open(t); true }
     customActions = listOfNotNull(
@@ -211,10 +228,11 @@ fun Modifier.taskSemantics(line: TaskLine, state: TasksState, actions: TaskActio
     )
 }
 
-private fun spoken(line: TaskLine, state: TasksState): String {
+private fun spoken(line: TaskLine, state: TasksState, sort: TaskSort?): String {
     val t = line.task
     val due = TaskDates.findDueDay(t.due)?.let { TaskDates.getDueLabel(it, state.today) }
     return listOfNotNull(
+        sort?.let { TaskView.sortedNote(t, it, Instant.now()) },
         t.priority?.let { "$it priority" },
         TaskView.memberships(t).takeIf { it.isNotEmpty() }?.joinToString(", ", transform = state::projectTitle),
         statusNow(t, line.status).title,

@@ -18,7 +18,7 @@ import { MAX_BYLINE } from './needs.ts';
 import { isMoved, mergeSummaries, type Bucket } from './handover.ts';
 import { AUTH_VERSION, authProof, isNonce, isThreadId, newNonce, proofMatches, threadKey, type AuthChannel } from './rpc-auth.ts';
 import type { CallerGate } from './rpc-gate.ts';
-import { ForeignPeer, type PeerCaller, type PeerSocket } from './peer.ts';
+import { ForeignPeer, HANDING_OVER, LeavingPeer, type PeerCaller, type PeerSocket } from './peer.ts';
 import { cutSafely } from './safe-cut.ts';
 import { releaseAsked, type BringIn } from './bring-in.ts';
 import { wellFormedJson } from './well-formed-json.ts';
@@ -475,6 +475,9 @@ export class RpcServer {
           // Under another runner's thread (Daybreak finding 177): no use
           // trying again, so 4403, not 4503.
           if (e instanceof ForeignPeer) return this.dropConn(conn, 4403, "under another runner's thread");
+          // Under a thread this runner has just handed on: the new runner
+          // can place it, and peer.ts has logged it.
+          if (e instanceof LeavingPeer) return this.dropConn(conn, 4503, HANDING_OVER);
           this.opts.log.warn('could not tell which thread an RPC client is; closing it', { conn: conn.id, error: String(e) });
           this.dropConn(conn, 4503, 'could not tell which process connected');
         })
@@ -750,6 +753,9 @@ export class RpcServer {
           const drain = conn.drainLink || conn.ownerPids?.some((pid) => this.opts.isDrainingPid?.(pid));
           if (drain) conn.drainLink = true;
           if (drain && !conn.drainMutationGuard) throw new RpcError(ErrorCode.notAllowed, 'This older runner cannot change or stop other threads safely. Wait for its turn to finish and move to the new runner.');
+          // Only a kept turn's agent calls over this link, never the user, so
+          // it can't lift an email's hold or change another machine's thread.
+          if (drain && method === 'threads.update' && p.permissionMode !== undefined) return { ...p, byAgent: true };
         }
         if (['schedules.update', 'schedules.delete', 'schedules.run'].includes(method)) {
           const drain = conn.drainLink || conn.ownerPids?.some((pid) => this.opts.isDrainingPid?.(pid));
@@ -840,7 +846,11 @@ export class RpcServer {
     // edit that would reach another is refused rather than passed on
     // (Daybreak 113). Only here on the primary: a draining runner answers
     // -32030 for one it let go, which the primary acts on.
-    if (tid !== undefined && SHOWN_ON_METHODS.has(method) && !this.opts.onlyOwn) this.mustReachShown(tid, p.runnerId);
+    // An access change too: a thread that moved here since it was drawn would
+    // take a pick made for the other machine as one for here, which can lift
+    // an email's hold that the app never showed.
+    const mustBeShown = SHOWN_ON_METHODS.has(method) || (method === 'threads.update' && p.permissionMode !== undefined);
+    if (tid !== undefined && mustBeShown && !this.opts.onlyOwn) this.mustReachShown(tid, p.runnerId);
     if (tid !== undefined && THREAD_METHODS.has(method) && !r.has(tid)) {
       // A send passed on from here (to a draining runner or another Mac) is
       // checked against its sender first: neither of those knows this
@@ -1415,7 +1425,7 @@ export class RpcServer {
           return this.opts.relay.logins(reqString(p, 'runnerId'));
         }
         const methods = this.opts.methods;
-        if (methods && Object.hasOwn(methods, method)) return methods[method](p, { user: conn.caller === undefined && conn.owner === true && !conn.ownJob });
+        if (methods && Object.hasOwn(methods, method)) return methods[method](p, { user: conn.caller === undefined && conn.owner === true && !conn.ownJob, conn: conn.id });
         throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
       }
     }

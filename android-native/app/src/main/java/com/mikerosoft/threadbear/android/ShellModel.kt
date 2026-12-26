@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.retryWhen
@@ -154,14 +155,16 @@ class ShellModel(private val app: AppModel, context: Context, private val scope:
     // Search
 
     /**
-     * Archived threads past the den's newest 100 with these words in (API
-     * 16). Empty from an older backend, or when the call fails: the search
-     * still shows what the phone has, so a failure isn't worth a note.
+     * What Convex finds for these words: threads by a word said in a message
+     * (API 74), and archived ones past the den's newest 100 (API 16). Empty
+     * from an older backend. Waits for phone:me first, as until it answers no
+     * version is known. Throws when the call fails, for the search to say so.
      */
-    suspend fun searchOlderArchived(text: String): List<PhoneThread> {
+    suspend fun searchConvex(text: String): List<PhoneThread> {
         val b = app.backend.value ?: return emptyList()
-        if (app.apiVersion < BackendApi.SEARCH) return emptyList()
-        return try { b.search(text) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        val api = app.identity.filterNotNull().first().apiVersion ?: 0
+        if (api < BackendApi.SEARCH) return emptyList()
+        return b.search(text, everywhere = api >= BackendApi.SEARCH_EVERYWHERE)
     }
 
     /** The put-away lists a search looks through too, only while one's on. */

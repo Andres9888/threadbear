@@ -70,9 +70,21 @@ export type NoteButtonPress = { press: (id: NoteButtonId) => void; busy: boolean
 // only once the box has been opened, so a closed pill lays out no Markdown.
 // link: the thread the note names (a follow-up started in a new thread). Its
 // pill opens that thread in place of a box, as on the Mac.
-export function NoteRow({ view, time, link, body, buttons = [], actions }: { view: NoteView; time?: string; link?: { href: string; open: () => void }; body?: () => ReactNode; buttons?: NoteButton[]; actions?: NoteButtonPress }) {
-  const [open, setOpen] = useState(false);
-  const [seen, setSeen] = useState(false);
+// show: opens its box, for a thread opened at this message.
+export function NoteRow({ view, time, link, body, buttons = [], actions, show = false }: { show?: boolean; view: NoteView; time?: string; link?: { href: string; open: () => void }; body?: () => ReactNode; buttons?: NoteButton[]; actions?: NoteButtonPress }) {
+  const [open, setOpen] = useState(show);
+  const [seen, setSeen] = useState(show);
+  const [showed, setShowed] = useState(show);
+  // Open at its full height straight away, as the page is scrolled by it.
+  const [atOnce, setAtOnce] = useState(show);
+  if (show !== showed) {
+    setShowed(show);
+    if (show) {
+      setOpen(true);
+      setSeen(true);
+      setAtOnce(true);
+    }
+  }
   // The button last pressed, for its spinner while the command is on its way.
   const [pressed, setPressed] = useState<NoteButtonId>();
   const boxId = useId();
@@ -80,7 +92,7 @@ export function NoteRow({ view, time, link, body, buttons = [], actions }: { vie
   const shown = opens && open;
   const acts = actions ? buttons : [];
   return (
-    <div className={rowClass(view, shown)}>
+    <div className={rowClass(view, shown) + (atOnce ? ' at-once' : '')}>
       <div className="note-seam">
         <div className="note-lg">
           {link ? (
@@ -107,6 +119,7 @@ export function NoteRow({ view, time, link, body, buttons = [], actions }: { vie
               title={shown ? 'Hide the details' : 'Show the details'}
               onClick={() => {
                 setSeen(true);
+                setAtOnce(false);
                 setOpen((was) => !was);
               }}
             >

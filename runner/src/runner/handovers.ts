@@ -144,6 +144,11 @@ export const handoversPart = {
     return this.threads.has(threadId);
   },
 
+  // Whether this draining runner had the thread and has let it go.
+  handedOn(this: Runner, threadId: string): boolean {
+    return this.draining?.gone.has(threadId) ?? false;
+  },
+
   recheckHandovers(this: Runner): void {
     this.queueHandoverCheck();
   },

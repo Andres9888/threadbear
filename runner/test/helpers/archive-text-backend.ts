@@ -1,6 +1,6 @@
 // The archive's text backend (archive-upload.ts, ArchiveTextBackend) behaving
 // as convex/archive.ts does, in memory: archive-upload.test.ts's, and the
-// schedule's tests' (archive-schedule.test.ts).
+// schedule's tests' (archive-schedule*.test.ts).
 import assert from 'node:assert/strict';
 import { blockText, readHeader } from '../../src/archive-format.ts';
 import type { AddText, AddTextAnswer, ArchiveTextBackend, DropAnswer, TextMark, TextThreadAnswer } from '../../src/archive-upload.ts';

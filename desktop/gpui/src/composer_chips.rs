@@ -214,14 +214,17 @@ impl Composer {
         }
     }
 
+    #[cfg(feature = "automation")]
     pub(crate) fn set_permission(&mut self, mode: &'static str, cx: &mut App) {
-        self.set_permission_lifting(mode, None, cx);
+        let shown_on = self.chip_data(cx).summary.and_then(|t| t.runner_id);
+        self.set_permission_lifting(mode, None, shown_on, cx);
     }
 
     fn set_permission_lifting(
         &mut self,
         mode: &'static str,
         lift_outside_since: Option<String>,
+        shown_on: Option<String>,
         cx: &mut App,
     ) {
         let mut params = json!({ "permissionMode": mode });
@@ -234,6 +237,11 @@ impl Composer {
         );
         if let Some(since) = lift_outside_since.filter(|s| !s.is_empty()) {
             params["liftOutsideSince"] = json!(since);
+        }
+        // The machine it was on when the menu was drawn, so a thread that has
+        // moved since isn't changed on the one it moved to (rpc.ts, mustReachShown).
+        if self.thread_id.is_some() {
+            params["runnerId"] = json!(shown_on);
         }
         self.change_thread(
             move |t| {
@@ -253,7 +261,13 @@ impl Composer {
     /// hold while a turn is active (`starting`, `running`, `waiting`) asks first
     /// via a cross-platform dialog and sends `liftOutsideSince` scoped to that
     /// hold's `since` timestamp only on confirm.
-    fn pick_permission(&mut self, mode: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_permission(
+        &mut self,
+        mode: &'static str,
+        shown_on: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if mode == "full" {
             let data = self.chip_data(cx);
             if let Some(summary) = data.summary.as_ref() {
@@ -272,7 +286,8 @@ impl Composer {
                             .unwrap_or_else(|| outside.since.clone());
                         let entity = cx.entity().downgrade();
                         window.open_alert_dialog(cx, move |alert, _, _| {
-                            let (entity, since) = (entity.clone(), since.clone());
+                            let (entity, since, shown_on) =
+                                (entity.clone(), since.clone(), shown_on.clone());
                             alert
                                 .title(title)
                                 .description(detail)
@@ -282,10 +297,15 @@ impl Composer {
                                         .show_cancel(true),
                                 )
                                 .on_ok(move |_, _, cx| {
-                                    let since = since.clone();
+                                    let (since, shown_on) = (since.clone(), shown_on.clone());
                                     entity
                                         .update(cx, move |this, cx| {
-                                            this.set_permission_lifting("full", Some(since), cx)
+                                            this.set_permission_lifting(
+                                                "full",
+                                                Some(since),
+                                                shown_on,
+                                                cx,
+                                            )
                                         })
                                         .ok();
                                     true
@@ -296,7 +316,7 @@ impl Composer {
                 }
             }
         }
-        self.set_permission(mode, cx);
+        self.set_permission_lifting(mode, None, shown_on, cx);
     }
 
     #[cfg(feature = "automation")]
@@ -837,13 +857,11 @@ impl Composer {
             Some(o) => outside_permission_chip_help(o),
             None => help,
         };
-        // Another runner's thread: what it really has (its row's
-        // permissionMode), with no menu, as a mode can't be changed from
-        // here (relay.ts refuses it): a pick would only fail.
-        if let (false, Some(away)) = (data.is_new, data.away.as_ref()) {
+        // Another runner's thread that doesn't say what it has: its runner is
+        // too old to be changed from here, so there's no menu.
+        if let (false, Some(away), "unknown") = (data.is_new, data.away.as_ref(), mode.as_str()) {
             let tip = format!(
-                "{}. Its access can only be changed in the Threadbear app on {}",
-                chip_tip.trim_end_matches('.'),
+                "Update Threadbear on {} to see and change its access here",
                 away.name
             );
             return ChipTrigger {
@@ -859,6 +877,8 @@ impl Composer {
             }
             .into_any_element();
         }
+        let elsewhere = !data.is_new && data.away.is_some();
+        let shown_on = data.summary.as_ref().and_then(|t| t.runner_id.clone());
         style::menu::popover(Popover::new("composer-permission"), cx)
             // Its chip's title may shrink to fit a narrow box.
             .trigger_style(StyleRefinement::default().min_w_0())
@@ -876,16 +896,13 @@ impl Composer {
             })
             .content(move |_, window, cx| {
                 let popover = cx.entity();
-                let modes: &[&str] = if has_auto || mode == "auto" {
-                    &["full", "auto", "ask", "plan"]
-                } else {
-                    &["full", "ask", "plan"]
-                };
+                let modes = permission_choices(has_auto || mode == "auto", elsewhere);
                 v_flex()
                     .w(gpui_kit::px(332.))
                     .children(modes.iter().map(|m| {
                         let m = *m;
                         let (popover, composer) = (popover.clone(), composer.clone());
+                        let shown_on = shown_on.clone();
                         let subtitle = match (m, outside.as_ref()) {
                             ("full", Some(o)) => outside_full_help(o),
                             _ => permission_help(m),
@@ -908,7 +925,9 @@ impl Composer {
                             move |window, cx| {
                                 popover.update(cx, |s, cx| s.dismiss(window, cx));
                                 if let Some(c) = composer.upgrade() {
-                                    c.update(cx, |c, cx| c.pick_permission(m, window, cx));
+                                    c.update(cx, |c, cx| {
+                                        c.pick_permission(m, shown_on.clone(), window, cx)
+                                    });
                                 }
                             },
                         )
@@ -4013,17 +4032,31 @@ pub(crate) fn model_chip_badge_text(data: &ChipData) -> Option<String> {
         .map(|b| badge_words(&b))
 }
 
-/// The modes the permission menu offers, in its order.
+/// The modes the permission menu offers, in its order. `elsewhere`: a thread
+/// on another machine, which can't be put on Plan first from here (relay.ts,
+/// setAccess).
+fn permission_choices(has_auto: bool, elsewhere: bool) -> &'static [&'static str] {
+    match (has_auto, elsewhere) {
+        (true, false) => &["full", "auto", "ask", "plan"],
+        (false, false) => &["full", "ask", "plan"],
+        (true, true) => &["full", "auto", "ask"],
+        (false, true) => &["full", "ask"],
+    }
+}
+
+/// A thread's own menu, for Automation.
 #[cfg(feature = "automation")]
 pub(crate) fn permission_modes(
     summary: &ThreadSummary,
     logins: &RunnerLogins,
-) -> Vec<&'static str> {
-    if logins.has_auto_mode(&summary.provider) || summary.permission_mode == "auto" {
-        vec!["full", "auto", "ask", "plan"]
-    } else {
-        vec!["full", "ask", "plan"]
+) -> &'static [&'static str] {
+    if summary.is_remote() && summary.permission_mode == "unknown" {
+        return &[];
     }
+    permission_choices(
+        logins.has_auto_mode(&summary.provider) || summary.permission_mode == "auto",
+        summary.is_remote(),
+    )
 }
 
 /// The permission menu as text (Automation's describe(menu)).
@@ -4035,8 +4068,8 @@ pub(crate) fn permission_lines(summary: &ThreadSummary, logins: &RunnerLogins) -
         summary.permission_mode.as_str()
     };
     permission_modes(summary, logins)
-        .into_iter()
-        .map(|m| {
+        .iter()
+        .map(|&m| {
             let help = match (m, summary.outside.as_ref()) {
                 ("full", Some(o)) => outside_full_help(o),
                 _ => permission_help(m),

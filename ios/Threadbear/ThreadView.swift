@@ -52,6 +52,7 @@ struct ThreadView: View {
     /// the meantime ends the wait, or its height would be taken for theirs.
     @State private var prependedUntil: Date?
     @State private var scrollPosition = ScrollPosition()
+    @State private var composerRoom = ComposerRoom()
     /// New messages scroll the thread to them only while it's at the bottom.
     @State private var newest = NewestFollower()
     /// One came while a finger was on the list, which may be starting to
@@ -467,9 +468,6 @@ struct ThreadView: View {
                         }
                         .transition(Juice.cardGoes)
                     }
-                    if let council = thread.council, thread.archivedAt == nil {
-                        CouncilBarView(council: council) { await sendCouncil($0, to: thread) }
-                    }
                     if let note = sentNote {
                         Text(note).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -579,7 +577,10 @@ struct ThreadView: View {
                          onTapModel: { modelPickerShown = true },
                          threadId: thread.id, provider: shownThread.provider,
                          running: thread.isBusy, stopping: model.isStopping(thread.threadId),
-                         onStop: model.canStop ? { model.stop(threadId: thread.threadId) } : nil) { text, photos in
+                         onStop: model.canStop ? { model.stop(threadId: thread.threadId) } : nil,
+                         council: thread.archivedAt == nil ? thread.council : nil,
+                         onCouncil: { await sendCouncil($0, to: thread) },
+                         room: composerRoom) { text, photos in
                     await send(text, photos: photos, to: thread)
                 }
                 // The turn is over (stopped, or finished first): Stop's spinner goes.
@@ -587,6 +588,7 @@ struct ThreadView: View {
                     if !busy { model.stopped(thread.threadId) }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerRoom.height = $0 }
         }
     }
 
@@ -1017,7 +1019,7 @@ struct ThreadView: View {
         }
     }
 
-    /// Finish now or Stop on the council's stage bar: its message, as typing it would send.
+    /// Finish now or Stop on the council's strip: its message, as typing it would send.
     private func sendCouncil(_ press: PhoneCouncil.Press, to thread: PhoneThread) async -> Bool {
         let pairingEpoch = model.currentPairingEpoch
         guard let backend = model.liveBackend(forPairing: pairingEpoch) else { return false }

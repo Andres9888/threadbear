@@ -13,7 +13,7 @@ import { untrustedGit } from '../safe-git.ts';
 import { isMainVouched } from '../main-vouch.ts';
 import { landRefusal } from '../follow-origin.ts';
 import { atomicWriteFileSync, isDirectory } from '../fsutil.ts';
-import { CLICKS_ONLY_NOTE } from '../platform.ts';
+import { providerName } from '../providers.ts';
 import { dotDirOf, folderHolding, isWorktreeJson, WORKTREE_JSON_ID } from '../worktree-json.ts';
 import { sweepBorrows } from '../borrows.ts';
 import { openThreadFolders, runnerHomes } from '../lived-in.ts';
@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ThreadState } from '../runner.ts';
-import { movedNotice } from './mail.ts';
+import { movedNotice, setupNotice } from './mail.ts';
 
 export const worktreesPart = {
   // ------------------------------------------------------------ worktrees
@@ -195,18 +195,17 @@ export const worktreesPart = {
   // Whether the setup ran and passed: undefined when it didn't run.
   async setUpWorktree(this: Runner, st: ThreadState, made: { worktree: WorktreeRecord; patchFile: string }, patch: WorktreePatch, turnId?: string): Promise<boolean | undefined> {
     const { rec, rt } = st;
-    if (patch.heldSetup && !patch.setup) {
-      this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${patch.heldSetup}): ${CLICKS_ONLY_NOTE}` }, turnId);
-      return;
-    }
-    if (!patch.setup) return;
+    delete rec.setupAsked; // an earlier worktree's
+    const asked = patch.setup ?? patch.heldSetup;
+    if (!asked) return;
     const copy = await this.worktreeCopy(made.patchFile, patch.patch, 'setup');
     if (rt.deleted) return;
     if ('skip' in copy) {
       this.log.warn("didn't run a worktree's setup", { threadId: rec.id, patch: made.patchFile, reason: copy.skip });
-      this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${patch.setup}): ${copy.skip}` }, turnId);
+      this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${asked}): ${copy.skip}` }, turnId);
       return;
     }
+    if (copy.patch?.heldSetup) return this.askAgentToSetUp(st, made, copy.patch.heldSetup, copy.patch.heldProblem, copy.hash, turnId);
     // Trusted, but asking for no setup there: nothing to run.
     const setup = { command: copy.patch?.setup, run: copy.patch?.setupRun };
     if (!setup.command) return;
@@ -248,6 +247,31 @@ export const worktreesPart = {
     return outcome.ok;
   },
 
+  // On Windows the runner runs no setup (platform.ts, clicksOnly), so the
+  // thread's agent does, first thing, with the access the thread has: in Ask
+  // it's an ordinary approval (Mike, 25 Dec 2026). Told with its next message
+  // (agentNotice), so only once, and saved, so a restart doesn't lose it.
+  // The patch it's from was trusted as it is here (worktreeCopy); one line,
+  // so it can't pass for more of what Threadbear says.
+  askAgentToSetUp(this: Runner, st: ThreadState, made: { worktree: WorktreeRecord; patchFile: string }, command: string, problem: string | undefined, hash: string | undefined, turnId?: string): undefined {
+    const { rec } = st;
+    // Moved to another folder while the copy was checked.
+    if (!isInside(rec.cwd, made.worktree.path)) return;
+    if (command.length > 500 || /[\p{Cc}\u2028\u2029]/u.test(command)) {
+      this.emit(st, { type: 'system.note', text: "Didn't run the worktree's setup (from its patch): it has to be one short line. Put the steps in a script." }, turnId);
+      return;
+    }
+    if (problem) {
+      this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${command}): ${problem}` }, turnId);
+      return;
+    }
+    this.emit(st, { type: 'system.note', text: `On Windows, ${providerName(rec.provider)} runs the project's setup itself, with this thread's access: ${command}` }, turnId);
+    const notice = setupNotice(command, folderHolding(made.patchFile));
+    rec.agentNotice = rec.agentNotice ? `${rec.agentNotice}\n\n${notice}` : notice;
+    if (hash) rec.setupAsked = { notice, file: made.patchFile, hash };
+    this.markDirty(st);
+  },
+
   // The worktree's own copy of the patch, for its setup or teardown. The
   // patch trusted in the main checkout isn't what runs there: the worktree
   // is main's commit, which can differ from the main checkout's files (an
@@ -257,7 +281,7 @@ export const worktreesPart = {
   // with the scripts it names as they are in the worktree, must be a version
   // Mike trusted (Daybreak, 5 Nov). Threadbear's own worktrees count as its
   // checkout, so stay trusted. `patch` is absent when it has no `worktree`.
-  async worktreeCopy(this: Runner, copy: string, id: string, what: 'setup' | 'teardown'): Promise<{ patch?: WorktreePatch } | { skip: string }> {
+  async worktreeCopy(this: Runner, copy: string, id: string, what: 'setup' | 'teardown'): Promise<{ patch?: WorktreePatch; hash?: string } | { skip: string }> {
     const its = isWorktreeJson(copy) ? 'its copy of .threadbear/worktree.json' : `its copy of the ${id} patch`;
     let verdict;
     try {
@@ -277,7 +301,7 @@ export const worktreesPart = {
     }
     // Refused as it loaded: a setup that isn't one hashed script, say.
     if (again && 'error' in again) return { skip: `${its} didn't load. ${again.error}` };
-    return again ? { patch: again } : {};
+    return again ? { patch: again, ...(verdict.hash ? { hash: verdict.hash } : {}) } : {};
   },
 
   // The teardown to run as a worktree is cleaned up, from the worktree's own
@@ -833,7 +857,7 @@ export const worktreesPart = {
         ];
       }
       const check = trustedPatch?.check;
-      const setup = trustedPatch?.setup;
+      const setup = trustedPatch?.setup ?? trustedPatch?.heldSetup;
       // Also inspect changes brought in from main when rebasing (mergeBase..mainSha)
       // so edits committed to mainCheckout's check/setup scripts cannot hide behind
       // the branch's three-dot diff (#15).

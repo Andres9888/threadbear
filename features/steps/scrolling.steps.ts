@@ -74,3 +74,30 @@ Then('what I was reading is still on screen', async function (this: ThreadbearWo
     return ids.some((id) => shown.has(id));
   });
 });
+
+// The long thread's calls are seven events apart, each with its result after it
+// (desktop/scripts/make-long-thread.mjs).
+When('the thread {string} is opened at the result of call {string}', async function (this: ThreadbearWorld, title: string, call: string) {
+  const t = await this.until(`a thread called "${title}"`, (d) => this.thread(d, title));
+  await this.app.do({ cmd: 'open', id: t.id, at: Number(call.slice(1)) * 7 + 5 });
+});
+
+Then('the work around call {string} is open and it\'s lit and on screen', async function (this: ThreadbearWorld, call: string) {
+  await this.until(`${call}'s row lit and on screen`, (d) => d.transcript.lit === `t:${call}` && d.transcript.rows.some((r) => r.id === `t:${call}` && r.onScreen));
+  const { rows } = (await this.app.dump()).transcript;
+  const group = rows.slice(0, rows.findIndex((r) => r.id === `t:${call}`)).findLast((r) => r.kind === 'group');
+  assert.equal(group?.expanded, true, 'the group over it is open');
+});
+
+When('the older pages have had time to come in', async function (this: ThreadbearWorld) {
+  await new Promise((done) => setTimeout(done, 4000));
+});
+
+Then('the view stays at the thread\'s newest rows, with nothing lit', async function (this: ThreadbearWorld) {
+  for (let i = 0; i < 10; i += 1) {
+    const { transcript } = await this.app.dump();
+    assert.equal(transcript.atBottom, true, `not at the bottom after ${i} looks`);
+    assert.deepEqual([transcript.lit ?? null, transcript.seek ?? null], [null, null]);
+    await new Promise((done) => setTimeout(done, 200));
+  }
+});

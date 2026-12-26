@@ -4,15 +4,16 @@
 // rows. Which rows go where is sections.ts. On top of the Mac's: a filter
 // beside the search, and every heading shows its number, folded or not (Mike
 // asked for numbers on them, 5 Nov; the Mac only shows it folded).
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { useQuery } from 'convex/react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useConvex, useQuery } from 'convex/react';
 import { useLiveQuery } from './live';
 import { useInbox } from './inbox';
+import { SearchOnce, TROUBLE, unlisted, type Found } from './search-once';
 import { api } from '../../convex/_generated/api';
 import { go, threadPath } from './route';
 import { ago } from './format';
 import { MenuChoice, Pop } from './menu';
-import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, isFiltering, neighbour, NO_FILTER, passes, placeChoices, placesOf, readFolded, readOrder, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
+import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, isFiltering, neighbour, NO_FILTER, placeChoices, placeFound, placesOf, readFolded, readOrder, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
 import { InboxTaskRows, ThreadTaskTag, useInboxTaskCount } from './inbox-tasks-view';
 import * as Icon from './icons';
 
@@ -56,9 +57,10 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   const narrowing = !!q || isFiltering(filter);
   const snoozed = useLiveQuery(api.phone.threads, narrowing || !folded.has('hibernating') ? { token, view: 'hibernating' } : 'skip');
   const den = useLiveQuery(api.phone.threads, narrowing || !folded.has('archived') ? { token, view: 'den' } : 'skip');
-  // The den list stops at the newest 100; this finds the older ones.
-  const sought = useDebounced(q, 250);
-  const older = useLiveQuery(api.phone.search, sought ? { token, text: sought } : 'skip');
+  // Threads by a word said in a message, and archived ones past the newest
+  // 100, which is all the den list has.
+  const listed = useMemo(() => new Set([...(inbox ?? []), ...(snoozed ?? []), ...(den ?? [])].map((r) => r.threadId)), [inbox, snoozed, den]);
+  const { found, fresher } = useFound(token, q, listed);
 
   // Keeps the open thread in view when the arrow keys or a link change it.
   useEffect(() => {
@@ -80,18 +82,24 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   const ready = inbox && schedules;
   const now = Date.now();
   const wakes = wakesOf(schedules ?? []);
-  const split = build(inbox ?? [], now, wakes, order);
+  const foundIds = new Set(found?.rows?.map((r) => r.threadId));
+  // The one open beside this: its page follows the same query, so asking here costs nothing more.
+  const open = useLiveQuery(api.phone.threadRow, selected && foundIds.has(selected) ? { token, threadId: selected } : 'skip');
+  useEffect(() => {
+    if (open) fresher(open);
+  }, [open, found, fresher]);
+  const more = placeFound(unlisted(found, listed).map((r) => (r.threadId === open?.threadId ? open : r)), now);
+  const split = build([...(inbox ?? []), ...more.live], now, wakes, order);
   // A thread can sit in two lists for a moment while the runner moves it, so
   // the first one drawn has it.
   const seen = new Set<string>();
-  const keep = (rows: Row[]) => rows.filter((r) => shows(r, q, filter, selected) && !seen.has(r.threadId) && seen.add(r.threadId));
+  const keep = (rows: Row[]) => rows.filter((r) => shows(r, q, filter, selected, foundIds) && !seen.has(r.threadId) && seen.add(r.threadId));
   const starred = keep(split.starred);
   const inInbox = keep(split.inbox);
   const running = keep(split.running);
-  const asleep = hibernating(keep(split.scheduled), keep(snoozed ?? []), wakes);
-  const put = keep(archived(den ?? []));
-  // Convex matched these on whole words, so they aren't searched again.
-  const allArchived = [...put, ...(older ?? []).filter((r) => passes(r, filter) && !seen.has(r.threadId) && seen.add(r.threadId))];
+  const asleep = hibernating(keep(split.scheduled), keep([...(snoozed ?? []), ...more.snoozed]), wakes);
+  // The search's after the newest, best match first, as it gave them.
+  const allArchived = keep([...archived(den ?? []), ...more.archived]);
   const archive = archiveShown(allArchived, archiveLimit, narrowing, selected);
 
   const count: Record<SectionKey, number> = {
@@ -107,8 +115,9 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   const rows: Record<SectionKey, Row[]> = { starred, inbox: inInbox, running, hibernating: asleep, archived: archive.rows };
   const isOpen = (s: SectionKey) => narrowing || !folded.has(s);
   const drawn = (['starred', 'inbox', 'running', 'hibernating', 'archived'] as SectionKey[]).filter(isOpen).flatMap((s) => rows[s].map((r) => r.threadId));
-  const settling = narrowing && (!snoozed || !den || (!!q && (q !== sought || !older)));
-  const nothing = narrowing && !settling && drawn.length === 0;
+  const trouble = q ? found?.trouble : undefined;
+  const settling = narrowing && !trouble && (!snoozed || !den || (!!q && (!found || found.asking)));
+  const nothing = narrowing && !settling && !trouble && drawn.length === 0;
 
   // Up and down move through the rows, as on the Mac, from the search box or
   // the list, but not while a menu is open under the focus.
@@ -178,6 +187,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
               )
             : null}
           {settling && drawn.length === 0 ? <div className="list note">Searching…</div> : null}
+          {trouble ? <div className="list note">{TROUBLE[trouble]}</div> : null}
         </nav>
       )}
     </div>
@@ -424,14 +434,30 @@ export function ResizeHandle({ shell, width, setWidth }: { shell: RefObject<HTML
 
 // ------------------------------------------------------------ bits
 
-function useDebounced(value: string, ms: number): string {
-  const [settled, setSettled] = useState(value);
+// What phone:search finds for these words that the lists don't have (SearchOnce).
+function useFound(token: string, text: string, listed: ReadonlySet<string>) {
+  const convex = useConvex();
+  // Whose answer it is too: another deployment's or sign-in's is never shown.
+  const [found, setFound] = useState<Found<Row> & { convex: typeof convex; token: string }>();
+  const search = useRef<SearchOnce<Row>>(undefined);
   useEffect(() => {
-    const t = setTimeout(() => setSettled(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  // Clearing takes effect at once, so no search runs for text that's gone.
-  return value ? settled : '';
+    const once = new SearchOnce<Row>((words) => convex.query(api.phone.search, { token, text: words, everywhere: true }), (f) => setFound({ ...f, convex, token }));
+    search.current = once;
+    once.connected(convex.connectionState().isWebSocketConnected);
+    const deaf = convex.subscribeToConnectionState((c) => once.connected(c.isWebSocketConnected));
+    return () => {
+      deaf();
+      once.stop();
+    };
+  }, [convex, token]);
+  useEffect(() => {
+    search.current?.want(text);
+  }, [convex, token, text]);
+  useEffect(() => {
+    search.current?.lists(listed);
+  }, [convex, token, listed]);
+  const fresher = useCallback((row: Row) => search.current?.fresher(row), []);
+  return { found: text && found?.text === text && found.convex === convex && found.token === token ? found : undefined, fresher };
 }
 
 // Re-renders every half minute so "5m" stays honest between query updates.

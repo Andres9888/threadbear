@@ -1,6 +1,6 @@
 // A runner opts in on its heartbeat. Everything here talks to Convex, even
 // while the runner is asleep. Saving a thought never queues an agent turn.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
@@ -11,7 +11,9 @@ import { errorText } from './command';
 import { useTicks } from './project-tasks-view';
 import { Mark, NeedsYou, StatusWord } from './task-mark';
 import { cleanTitle, isClosed, memberships, projectLabel, shownOf, STATUS_LABELS, threadLive, withTicks, TASK_TITLE_MAX, type ProjectTask, type Shown } from './project-tasks';
-import { counts, GROUPS, lines, loadView, quietKey, rows, saveView, sections, SORTS, VIEW_DEFAULT, when, type Line, type Section, type Show, type View } from './task-view';
+import { counts, GROUPS, lines, loadView, quietKey, rows, saveView, sections, VIEW_DEFAULT, when, type Line, type Section, type Show, type View } from './task-view';
+import { columnOf, fitColumns, TABLE_MIN } from './task-table';
+import { Priority, SlidingHeadings, TaskCells, TaskHeadings } from './task-table-view';
 import { MenuChoice, Pop } from './menu';
 import { useClock } from './clock';
 import { go, threadPath, viewPath } from './route';
@@ -85,6 +87,22 @@ function RunnerTasks({ token, runner, open }: { token: string; runner: ReaderRun
 }
 
 const NEW_VIEW = 'new-view';
+// How wide the list's rows are, for the table's columns; 0 until it's measured.
+function useRowsWidth() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const measure = () => setWidth(el.clientWidth);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  return { ref, width };
+}
+
 let seeds = 0;
 const makeSeed = () => Date.now() * 31 + (seeds += 1);
 
@@ -116,6 +134,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
   // The open view's ⋯ menu, which a right-click on its name opens too.
   const more = useOpen();
   const editing = useViewEditing(source);
+  const { ref: rowsRef, width } = useRowsWidth();
   const now = useClock();
   const setView = (v: View) => {
     keepView(v);
@@ -208,6 +227,7 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
     </p>
   ) : null;
   const applied = applySavedView(view, saved);
+  const sortBy = (sort: View['sort']) => (saved && raw ? changeOpen(setOrder(raw, { sort })) : setView({ ...view, sort }));
   // What the view asks for, which the Show switches can't turn off here.
   const forced = saved ? applySavedView({ ...view, show: { closed: false, subtaskRows: false, agentAdded: false } }, saved).show : VIEW_DEFAULT.show;
   const pressing = saved?.builtin === 'pressing';
@@ -275,7 +295,6 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
                 switches={view.show}
                 forced={forced}
                 setShow={(show) => setView({ ...view, show })}
-                sort={(sort) => changeOpen(setOrder(raw, { sort }))}
                 group={(group) => changeOpen(setOrder(raw, { group }))}
               />
               <div className="view-top-find">{picker}{finder}</div>
@@ -309,12 +328,12 @@ export function TasksPage({ token, runnerId, live, names, threads, saved: source
             {problem}
           </>
         )}
-        <div className="task-capture-row">
+        <div ref={rowsRef} className="task-capture-row">
           <Capture token={token} runnerId={runnerId} projects={names} saved={(id) => { setFilter(''); setSearch(''); select(id); }} />
           {saved ? null : <ViewMenus view={view} setView={setView} />}
         </div>
         {shown.length ? (
-          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} show={show} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
+          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} show={show} view={applied} width={width} sortBy={sortBy} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
         ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
       </section>
       {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} librarian={librarian} tasks={{ list: live, show, open: select }} close={() => select(undefined)} /> : null}
@@ -383,9 +402,9 @@ const SWITCHES: { key: keyof Show; label: string }[] = [
   { key: 'agentAdded', label: 'Tasks agents added' },
 ];
 
-// The three small menus beside the add box: which tasks show, their order,
-// and their headings. Each is blue while it's off its default. A saved view
-// has the Mac's named ones in its top instead (view-top.tsx).
+// The two small menus beside the add box: which tasks show, and their groups.
+// Each is blue while it's off its default. A saved view has the Mac's named
+// ones in its top instead (view-top.tsx).
 function ViewMenus({ view, setView }: { view: View; setView: (v: View) => void }) {
   const showing = SWITCHES.some(({ key }) => view.show[key] !== VIEW_DEFAULT.show[key]);
   return (
@@ -394,13 +413,6 @@ function ViewMenus({ view, setView }: { view: View; setView: (v: View) => void }
         {() =>
           SWITCHES.map(({ key, label }) => (
             <MenuChoice key={key} toggle icon={<Icon.Check />} label={label} on={view.show[key]} pick={() => setView({ ...view, show: { ...view.show, [key]: !view.show[key] } })} />
-          ))
-        }
-      </Pop>
-      <Pop title={`Sort tasks: ${SORTS.find((s) => s.sort === view.sort)?.label}`} icon={<Icon.Sort />} lit={view.sort !== VIEW_DEFAULT.sort}>
-        {(close) =>
-          SORTS.map(({ sort, label }) => (
-            <MenuChoice key={sort} icon={<Icon.Sort />} label={label} on={view.sort === sort} pick={() => { setView({ ...view, sort }); close(); }} />
           ))
         }
       </Pop>
@@ -421,6 +433,8 @@ type ListProps = Runner & {
   shown: ProjectTask[];
   show: (t: ProjectTask) => Shown;
   view: View;
+  width: number;
+  sortBy: (sort: View['sort']) => void;
   showClosed: () => void;
   projects: Projects;
   selected?: string;
@@ -428,10 +442,12 @@ type ListProps = Runner & {
   finished: ReadonlySet<string>;
 };
 
-// The one list: newest added first with no headings, until the menus say
-// otherwise. A row with subtasks folds them, with a count, and opens them in
-// place; agent subtasks nobody has touched for two weeks sink into one dim line.
-function WorkspaceList({ token, runnerId, now, all, shown, show, view, showClosed, projects, selected, select, finished }: ListProps) {
+// The tasks, newest added first and in no groups until told otherwise: a table
+// whose headings sort it, or with no room for one, a list of two-line rows
+// under headings that slide, with what it's sorted by in bold on each. A row
+// with subtasks folds them, with a count, and opens them in place; agent
+// subtasks nobody has touched for two weeks sink into one dim line.
+function WorkspaceList({ token, runnerId, now, all, shown, show, view, width, sortBy, showClosed, projects, selected, select, finished }: ListProps) {
   const { ticks, sending, problem, setProblem, tick } = useTicks(token, runnerId);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -444,7 +460,8 @@ function WorkspaceList({ token, runnerId, now, all, shown, show, view, showClose
   const allPairs = withTicks(all, ticks).map(pair);
   const shownIds = new Set(shown.map((t) => t.id));
   const matching = allPairs.filter(([t]) => shownIds.has(t.id));
-  const list = lines(matching, allPairs, view.show, view.sort);
+  const list = lines(matching, allPairs, view.show, view.sort, projects);
+  const columns = width >= TABLE_MIN ? fitColumns(width, view.sort) : undefined;
   const hidden = view.show.closed ? 0 : matching.filter(([, s]) => isClosed(s.status)).length;
   const byStatus = view.group === 'status';
   const parentOf = (t: ProjectTask) => (t.parentId ? all.find((p) => p.id === t.parentId && p.projectId === t.projectId) : undefined);
@@ -453,11 +470,16 @@ function WorkspaceList({ token, runnerId, now, all, shown, show, view, showClose
     const t = line.task;
     const busy = sending.has(t.id);
     const note = t.details?.trim().split('\n')[0];
+    const by = columnOf(view.sort);
+    // What it's sorted by leads, in bold, when it's one of these.
+    const names = memberships(t).length ? projectLabel(t, projects) : '';
+    const tagged = t.tags?.join(', ');
+    const lead = by === 'project' ? names : by === 'tags' ? tagged : undefined;
     const secondary: string[] = [];
     if (depth > 0) {
       if (note) secondary.push(t.by && t.by !== 'you' ? `Why: ${note.replace(/^Why:\s*/, '')}` : note);
     } else {
-      secondary.push(labels(t, projects));
+      secondary.push(lead ? (by === 'tags' ? names : (t.tags ?? []).join(' · ')) : labels(t, projects));
       const parent = parentOf(t);
       if (parent) secondary.push(`Subtask of ${parent.title}`);
       else if (note) secondary.push(note);
@@ -480,24 +502,35 @@ function WorkspaceList({ token, runnerId, now, all, shown, show, view, showClose
         >
           {busy ? <span className="spinner" /> : <Mark status={line.status} question={t.type === 'question'} />}
         </button>
-        <button className="task-body" onClick={() => select(t.id)} title={`Open task ${t.title}`}>
-          <span className="task-text">
-            <span className={`task-title ${isClosed(t.state) ? 'closed' : ''}`}>{t.title}</span>
-            <span className="task-labels">{secondary.filter(Boolean).join(' · ')}</span>
-          </span>
-          {line.needsYou ? <NeedsYou /> : null}
-          <StatusWord label={STATUS_LABELS[line.status]} heading={byStatus ? section.title : undefined} />
-          {line.subtasks ? <span className="task-chip" title={`${line.subtasks[0]} of ${line.subtasks[1]} subtasks done`}><Icon.TurnDownRight />{line.subtasks[0]} of {line.subtasks[1]}</span> : null}
-          {t.threadIds.length ? <span className="task-chip" title={`${t.threadIds.length} linked ${t.threadIds.length === 1 ? 'thread' : 'threads'}`}><Icon.Bubbles />{t.threadIds.length}</span> : null}
-          {finished.has(t.id) && !isClosed(t.state) ? <span className="task-agent-finished" title="An agent says this is finished. Tick it to mark it done">Agent finished</span> : null}
-          <span className="task-when">{when(t, view.sort, now)}</span>
-        </button>
+        {columns ? (
+          <button className="task-body" onClick={() => select(t.id)} title={`Open task ${t.title}`}>
+            <TaskCells line={line} columns={columns} now={now} projects={projects} finished={finished.has(t.id) && !isClosed(t.state)} />
+          </button>
+        ) : (
+          <button className="task-body" onClick={() => select(t.id)} title={`Open task ${t.title}`}>
+            <span className="task-text">
+              <span className={`task-title ${isClosed(t.state) ? 'closed' : ''}`}>{t.title}</span>
+              <span className="task-labels">
+                {by === 'priority' ? <Priority priority={t.priority} /> : null}
+                {lead ? <b className="task-sorted">{lead}</b> : null}
+                {(lead && secondary.some(Boolean) ? ' · ' : '') + secondary.filter(Boolean).join(' · ')}
+              </span>
+            </span>
+            {line.needsYou ? <NeedsYou /> : null}
+            <StatusWord label={STATUS_LABELS[line.status]} heading={byStatus ? section.title : undefined} strong={by === 'status' && !line.needsYou} />
+            {line.subtasks ? <span className="task-chip" title={`${line.subtasks[0]} of ${line.subtasks[1]} subtasks done`}><Icon.TurnDownRight />{line.subtasks[0]} of {line.subtasks[1]}</span> : null}
+            {t.threadIds.length ? <span className={`task-chip ${by === 'threads' ? 'task-sorted' : ''}`} title={`${t.threadIds.length} linked ${t.threadIds.length === 1 ? 'thread' : 'threads'}`}><Icon.Bubbles />{t.threadIds.length}</span> : null}
+            {finished.has(t.id) && !isClosed(t.state) ? <span className="task-agent-finished" title="An agent says this is finished. Tick it to mark it done">Agent finished</span> : null}
+            <span className={`task-when ${by === 'added' || by === 'changed' || (by === 'due' && t.due) ? 'task-sorted' : ''}`}>{when(t, view.sort, now)}</span>
+          </button>
+        )}
       </li>
     );
   };
 
   return (
-    <div className="task-sections">
+    <div className={`task-sections ${columns ? 'task-table' : ''}`}>
+      {columns ? <TaskHeadings columns={columns} sort={view.sort} sortBy={sortBy} /> : <SlidingHeadings sort={view.sort} sortBy={sortBy} />}
       {problem ? (
         <div className="tasks-problem" role="alert">
           {problem}
@@ -506,7 +539,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, show, view, showClose
           </button>
         </div>
       ) : null}
-      {sections(list, view.group, [...projects]).map((section) => {
+      {sections(list, view.group, [...projects], view.sort).map((section) => {
         const folded = collapsed.has(section.key);
         return (
           <div key={section.key} className="task-group">

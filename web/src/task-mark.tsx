@@ -40,6 +40,7 @@ export function NeedsYou() {
 
 // A row's status in words: seen when its heading doesn't already say it, and
 // always there for a screen reader, as the mark is only a drawing.
-export function StatusWord({ label, heading }: { label: string; heading?: string }) {
-  return <span className={label === heading ? 'sr-only' : 'task-status'}>{label}</span>;
+// `strong`: the list is sorted by it.
+export function StatusWord({ label, heading, strong }: { label: string; heading?: string; strong?: boolean }) {
+  return <span className={label === heading ? 'sr-only' : `task-status ${strong ? 'task-sorted' : ''}`}>{label}</span>;
 }

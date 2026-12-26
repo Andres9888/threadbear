@@ -361,9 +361,16 @@ class PhoneBackend(
         transport.mutation("phone:discardImage", args("storageId" to JsonPrimitive(storageId)))
     }
 
-    /** Archived threads past the den's newest 100 with these words in (backend API 16). */
-    suspend fun search(text: String): List<PhoneThread> =
-        parseJson(transport.query("phone:search", args("text" to JsonPrimitive(text)))).lossyList(PhoneThread::read)
+    /**
+     * Archived threads past the den's newest 100 with these words in (backend
+     * API 16). `everywhere` (API 74): threads in any list, and by a word said
+     * in any of their messages. Asked only when it's true, as an older backend
+     * refuses the argument.
+     */
+    suspend fun search(text: String, everywhere: Boolean = false): List<PhoneThread> {
+        val fields = listOfNotNull("text" to JsonPrimitive(text), if (everywhere) "everywhere" to JsonPrimitive(true) else null)
+        return parseJson(transport.query("phone:search", args(*fields.toTypedArray()))).lossyList(PhoneThread::read)
+    }
 
     /** When this phone is notified (backend API 3), by its push token. */
     suspend fun setNotifications(pushToken: String, notify: NotifyMode) {

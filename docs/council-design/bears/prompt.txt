@@ -1,0 +1,17 @@
+Generate one image with your image generation tool and save it as sheet.png in the current directory, then print its absolute path. Do not write code or any other files.
+
+The attached picture is our mascot style: a friendly cartoon teddy bear with thick clean dark outlines, flat cel shading and little stitches. Draw a NEW simpler teddy bear in exactly that drawing style: no metal parts, no robot eye, no thread, both eyes are simple shiny black dots. Plain bright green fur (like the attached), pale mint muzzle and inner ears. On the middle of his forehead is a blank round cream-coloured fabric badge sewn on with small stitches, about a third of the head's width, completely empty (a logo gets added later).
+
+Landscape image, a character sprite sheet: the SAME bear in 8 poses in a tidy grid of 4 columns by 2 rows, all the same size and same front-facing camera, seen from the waist up as if sitting behind a table (cut off flat at the waist, no table drawn, no legs). Leave clear empty space between poses so none touch or overlap. Head size, badge size and badge position match in every pose, and the head stays upright and facing us so the badge is always fully visible and never covered.
+Row 1:
+1. writing with a yellow pencil on a sheet of white paper in front of him, eyes looking down, concentrating
+2. sitting calmly, both paws resting in front of him, listening, small smile
+3. talking, mouth open, one paw raised making a point
+4. arms folded, stubborn but good-humoured expression, standing his ground
+Row 2:
+5. holding up a wooden ruler in one paw and a stopwatch in the other, curious expression
+6. wearing a short curly white judge's wig (wig sits on top and at the sides, badge on forehead still fully visible) and holding a wooden gavel up in one paw
+7. fast asleep, eyes closed, head upright, resting on his folded arms
+8. delighted, both paws up in the air, big smile
+
+Background: one perfectly flat solid magenta (#FF00FF) with no shadows, gradients, lines, numbers or text anywhere.

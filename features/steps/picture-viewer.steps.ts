@@ -22,11 +22,15 @@ When('a reply with two screenshots on back-to-back lines streams in', async func
   await streamScreenshots(this, '\n');
 });
 
-async function clickTip(world: ThreadbearWorld, tip: string) {
+async function waitForTip(world: ThreadbearWorld, tip: string) {
   await world.until(`"${tip}" on screen`, async () => {
     const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as { label: string }[];
     return labels.some(l => l.label === tip);
   });
+}
+
+async function clickTip(world: ThreadbearWorld, tip: string) {
+  await waitForTip(world, tip);
   await world.app.do({ cmd: 'click', tip });
 }
 
@@ -38,8 +42,14 @@ When('I click the picture {string} in the reply', async function (this: Threadbe
   await clickTip(this, `Enlarge ${file}`);
 });
 
+const retryPictureTip = 'Files on another runner are kept there for now. Click to try again.';
+
+Then('the reply offers to retry the picture', async function (this: ThreadbearWorld) {
+  await waitForTip(this, retryPictureTip);
+});
+
 When("I click the reply's picture that couldn't be got", async function (this: ThreadbearWorld) {
-  await clickTip(this, 'Files on another runner are kept there for now. Click to try again.');
+  await clickTip(this, retryPictureTip);
 });
 
 When('I click picture {int} of the row of {int} pictures', async function (this: ThreadbearWorld, number: number, count: number) {

@@ -111,6 +111,9 @@ fresh PC), which is what you want gone.
    gaps (a JS subprocess's cwd and package commands, a variable named by
    an expansion, which this repo's own scripts use, a DLL beside a repo
    program), so clicks-only stays on for now.*
+   *25 Dec: a new worktree's setup is run by the thread's agent, as its
+   first step (Mike's pick over a Run setup button, alone or with a switch
+   per repo). The runner still runs nothing by itself.*
 6. **Polish.** Codex on Windows, pictures, stuck-job detection, a Windows
    check host, client path display (`C:\Users\...` shown as `~`).
    *19 Nov: pictures are converted with Windows' own imaging

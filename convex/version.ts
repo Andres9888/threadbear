@@ -960,4 +960,15 @@
 // 184: archive:liveSegments takes `newest`: of more than it gives at once,
 //    the newest rather than the oldest, and says so in its answer. A runner
 //    asks for it only of 184 or later.
-export const API_VERSION = 184;
+// 185: phone:search takes `why`, with `everywhere`: a thread with the words in
+//    a message comes with `hit`, the message's seq, a line of it, who said it
+//    and when (docs/protocol/threads.md, "Search"). Without it the answer is as
+//    before. An app sends it only to 185 or later.
+// 186: a council's models on a thread row (157) each carry `pose`, what its
+//    bear over the message box is doing. A runner sends it only to 186 or later.
+// 187: relay:queueCommand's `update` takes `permissionMode` ("full", "auto" or
+//    "ask"), alone and never with `by: "agent"`: the user changing another
+//    runner's thread's access in the main Mac's app. One not taken
+//    within ACCESS_TAKE_MS (sync.ts) fails, so none applies late. The command's `result` is { permissionMode }, what that runner
+//    applied. Sent only to 187 or later.
+export const API_VERSION = 187;

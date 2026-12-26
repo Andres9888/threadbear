@@ -39,8 +39,8 @@ Run these and fix what's missing before going on:
 Windows 10 or 11, as the person who'll use it, in PowerShell. Setup itself
 needs no admin rights. It's native, with no WSL, and newer than the
 Mac, so expect rough edges: a project's patches run only when clicked, its
-hooks and worktree setup don't run by themselves, and the Mac-only tools are
-off.
+hooks don't run, a new worktree's setup is run by the thread's agent, and the
+Mac-only tools are off.
 
 - **Git for Windows** (`winget install Git.Git`). Its bash runs patch buttons
   and checks, and Claude Code uses it too. Git on its own isn't enough.

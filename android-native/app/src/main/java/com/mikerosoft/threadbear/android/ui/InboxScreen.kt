@@ -50,6 +50,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -85,8 +87,10 @@ import com.mikerosoft.threadbear.kit.RelativeTime
 import com.mikerosoft.threadbear.kit.RowStatus
 import com.mikerosoft.threadbear.kit.RunnerOrder
 import com.mikerosoft.threadbear.kit.ScheduleWake
+import com.mikerosoft.threadbear.kit.SearchMove
 import com.mikerosoft.threadbear.kit.StartingThread
 import com.mikerosoft.threadbear.kit.TasksButton
+import com.mikerosoft.threadbear.kit.ThreadAsk
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadSearch
 import com.mikerosoft.threadbear.kit.changedHeadings
@@ -238,7 +242,7 @@ fun InboxScreen(
         }
         val padding = PaddingValues(top = inner.calculateTopPadding(), bottom = inner.calculateBottomPadding() + 24.dp)
         if (searching) {
-            SearchResults(query, sections, wakeMap, rows, padding, back)
+            SearchResults(query, inbox ?: emptyList(), sections, wakeMap, rows, padding, back)
             return@Scaffold
         }
         val offline = RunnerOrder.offlineText(runners, now)
@@ -334,7 +338,7 @@ fun InboxScreen(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchResults(
-    query: String, sections: InboxSections, wakes: Map<String, ScheduleWake>, rows: RowContext,
+    query: String, inbox: List<PhoneThread>, sections: InboxSections, wakes: Map<String, ScheduleWake>, rows: RowContext,
     padding: PaddingValues, back: Set<String>,
 ) {
     val model = LocalModel.current
@@ -343,24 +347,43 @@ private fun SearchResults(
     val asleep by shell.searchHibernating.collectAsStateWithLifecycle()
     val archived by shell.searchArchived.collectAsStateWithLifecycle()
     val text = query.trim()
-    // The phone has only the newest 100 archived threads, so Convex looks
-    // through the rest, once typing pauses.
-    var older by remember { mutableStateOf<List<PhoneThread>>(emptyList()) }
-    // Again once the backend's version is known: before, it can't tell
-    // whether Convex can look (Codex's review, 16 Nov).
-    LaunchedEffect(text, model.apiVersion) {
-        older = emptyList()
-        delay(300)
-        older = shell.searchOlderArchived(text)
-    }
-    // Put-away ones less those brought back from here, with the changes tapped here on top.
+    // The phone has no thread's messages here, and only the newest 100 archived
+    // threads, so Convex looks through the rest, once typing pauses (ThreadAsk).
+    // Afresh for another backend, whose answers are never the last one's.
+    val backend by model.backend.collectAsStateWithLifecycle()
+    val connected by model.connected.collectAsStateWithLifecycle()
     val pending by model.commands.entries.collectAsStateWithLifecycle()
-    fun searchable(list: List<PhoneThread>) = list.filter { it.threadId !in back }.map { model.shown(it, pending) }
-    val search = remember(text, sections, asleep, archived, older, wakes, back, pending) {
-        ThreadSearch.of(text, sections, searchable(asleep), searchable(archived), searchable(older), wakes)
+    val listed = remember(inbox, asleep, archived) { (inbox + asleep + archived).mapTo(HashSet()) { it.threadId } }
+    val held = remember(pending) { SearchMove.held(pending) }
+    val scope = rememberCoroutineScope()
+    val ask = remember(backend) { ThreadAsk(scope, shell::searchConvex) }
+    DisposableEffect(ask) { onDispose { ask.stop() } }
+    LaunchedEffect(ask, connected) { ask.connected(connected) }
+    LaunchedEffect(ask, listed) { ask.lists(listed) }
+    LaunchedEffect(ask, pending) { ask.moves(pending) }
+    LaunchedEffect(ask, text) { ask.want(text) }
+    val asked by ask.found.collectAsStateWithLifecycle()
+    // Until it's been told these words, what it has is for others.
+    val found = asked.takeIf { it.text == text }
+    // With the changes tapped here on top.
+    fun shown(list: List<PhoneThread>) = list.map { model.shown(it, pending) }
+    val search = remember(text, sections, asleep, archived, listed, found, wakes, back, pending) {
+        val now = Instant.now()
+        ThreadSearch.of(
+            text, sections, shown(asleep), shown(archived), shown(found?.rows ?: emptyList()), wakes, now,
+            without = found?.without(listed, held, now) ?: emptySet(), back = back,
+        )
     }
+    val trouble = found?.trouble
+    @Composable
+    fun Said(words: String) = Text(
+        words, Modifier.fillMaxWidth().padding(vertical = if (search.isEmpty) 48.dp else 20.dp, horizontal = 32.dp), textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        if (search.isEmpty) {
+        if (search.isEmpty && trouble == null && found?.asking != false) {
+            item(key = "searching") { Said("Searching…") }
+        } else if (search.isEmpty && trouble == null) {
             item(key = "none") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Line.Search, null, Modifier.size(28.dp), tint = LocalSignals.current.faint)
@@ -380,6 +403,7 @@ private fun SearchResults(
         if (search.running.isNotEmpty()) { heading(PhoneSection.RUNNING); threadRows(search.running, PhoneSection.RUNNING, rows) }
         if (search.hibernating.isNotEmpty()) { heading(PhoneSection.HIBERNATING); hibernatingRows(search.hibernating, rows) }
         if (search.archived.isNotEmpty()) { heading(PhoneSection.ARCHIVED); putAwayRows(search.archived, PhoneSection.ARCHIVED, rows) }
+        if (trouble != null) item(key = "trouble") { Said(trouble.words) }
     }
 }
 

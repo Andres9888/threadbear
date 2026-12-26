@@ -2136,3 +2136,95 @@ fn testPart1AnswersAfterDroppedYieldText() {
         "Part 1 answer after tool result stays visible"
     );
 }
+
+/// Opening a thread at an event (`row_at`): what search found can be in the
+/// work a finished turn folds away, or be a call's answer.
+#[test]
+fn an_event_is_found_in_its_row_and_the_group_it_is_folded_into() {
+    let model = from_events(vec![
+        user(1, "Where do the shelves go"),
+        started(2),
+        call(3, "c1"),
+        call(4, "c2"),
+        result(5, "c1"),
+        result(6, "c2"),
+        text(7, "a1", "On the left wall"),
+        done(8),
+        user(9, "Thanks"),
+    ]);
+    let at = |seq| model.row_at(seq);
+    let own = |id: &str| Some((id.to_owned(), None));
+    let folded = |id: &str| Some((id.to_owned(), Some("g:t:c1".to_owned())));
+    assert_eq!(at(1), own("u:1"));
+    assert_eq!(at(4), folded("t:c2"));
+    // A result is its own call's, not the last call's before it.
+    assert_eq!(at(5), folded("t:c1"));
+    assert_eq!(at(7), own("a:a1"));
+    assert_eq!(at(9), own("u:9"));
+    // Nothing drawn for the turn's start: the row before it.
+    assert_eq!(at(2), own("u:1"));
+    // Past the end is the last row, and before the first there's none.
+    assert_eq!(at(99), own("u:9"));
+    assert_eq!(at(0), None);
+    assert_eq!(from_events(vec![]).row_at(1), None);
+    // Every group it names is a row in the list.
+    assert!(model.row("g:t:c1").is_some());
+}
+
+/// `row_at`'s group for every event is a row, and opening it shows the event's.
+fn every_event_is_reached(events: Vec<Event>) {
+    let seqs: Vec<i64> = events.iter().map(|e| e.seq).collect();
+    for seq in seqs {
+        let mut model = from_events(events.clone());
+        let Some((id, group)) = model.row_at(seq) else {
+            panic!("no row for {seq}");
+        };
+        if let Some(group) = group {
+            assert!(model.row(&group).is_some(), "{seq}: {group} is a row");
+            assert!(model.row(&id).is_none(), "{seq}: {id} is folded away");
+            let _ = model.set_expanded(&group, true);
+        }
+        assert!(model.row(&id).is_some(), "{seq}: {id} shows");
+    }
+}
+
+/// A card still waiting floats to the end, so the work's group starts after it.
+#[test]
+fn an_event_in_work_that_starts_with_a_waiting_card_is_found() {
+    let events = vec![
+        user(1, "Where do the shelves go"),
+        started(2),
+        asked(3, "ap1"),
+        call(4, "c1"),
+        result(5, "c1"),
+        text(6, "a1", "On the left wall"),
+        done(7),
+    ];
+    let model = from_events(events.clone());
+    assert_eq!(ids(&model).last().map(String::as_str), Some("ap:ap1"));
+    assert_eq!(
+        model.row_at(5),
+        Some(("t:c1".to_owned(), Some("g:t:c1".to_owned())))
+    );
+    every_event_is_reached(events);
+}
+
+/// The one message a summarized turn wrote folds away by itself.
+#[test]
+fn an_event_in_a_summarized_turns_one_message_is_found() {
+    let events = vec![
+        user(1, "Where do the shelves go"),
+        started(2),
+        text(3, "a1", "Looking at the walls"),
+        event(
+            4,
+            "assistant.text",
+            json!({"itemId": "e1.summary", "text": "- The left wall.", "summary": true}),
+        ),
+    ];
+    assert_eq!(
+        from_events(events.clone()).row_at(3),
+        Some(("a:a1".to_owned(), Some("g:a:a1".to_owned())))
+    );
+    every_event_is_reached(events);
+}

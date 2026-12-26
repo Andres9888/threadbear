@@ -6,17 +6,7 @@ import java.time.Instant
 // The Tasks page's one list (TaskView.swift; the Mac's
 // desktop/core/src/task_view.rs, the website's web/src/task-view.ts): which
 // tasks show, in what order, under which headings, and how subtasks fold
-// under their parent.
-
-enum class TaskSort(val wire: String, val title: String) {
-    ADDED("added", "Newest added"),
-    OLDEST("oldest", "Oldest added"),
-    CHANGED("changed", "Recently changed"),
-    PRIORITY("priority", "Priority"),
-    DUE("due", "Due date");
-
-    companion object { fun of(wire: String?) = entries.firstOrNull { it.wire == wire } }
-}
+// under their parent. The orders are TaskSort.kt's.
 
 enum class TaskGroup(val wire: String, val title: String) {
     NONE("none", "No grouping"),
@@ -105,19 +95,76 @@ object TaskView {
         else -> 2
     }
 
-    private fun comparator(sort: TaskSort): Comparator<TaskLine> {
-        // Each date read once, not again for every comparison.
-        val times = HashMap<String, Instant>()
-        fun time(key: String, read: () -> Instant?) = times.getOrPut(key) { read() ?: Instant.MIN }
-        val newest = compareByDescending<TaskLine> { time("a:${it.task.id}") { added(it.task) } }
-            .thenByDescending { it.task.number }.thenBy { it.task.id }
-        return when (sort) {
-            TaskSort.ADDED -> newest
-            TaskSort.OLDEST -> newest.reversed()
-            TaskSort.CHANGED -> compareByDescending<TaskLine> { time("c:${it.task.id}") { changed(it.task) } }.then(newest)
-            TaskSort.PRIORITY -> compareBy<TaskLine> { priorityRank(it.task.priority) }.then(newest)
-            // Dates are ISO, so they order as text. Undated tasks come after.
-            TaskSort.DUE -> compareBy<TaskLine, String?>(nullsLast(naturalOrder())) { it.task.due }.then(newest)
+    private val newestFirst = compareByDescending<Pair<TaskLine, Instant>> { it.second }.thenByDescending { it.first.task.number }.thenBy { it.first.task.id }
+    private val statusOrder = TaskStatusGroup.listOrder.flatMap { it.statuses }
+
+    /**
+     * A line's place in a column, smaller first on the heading's first tap;
+     * null when it has nothing there. As the row shows it, so the order is the
+     * one on screen. Every line's is of one type in any one column.
+     */
+    private fun sortKey(line: TaskLine, column: TaskColumn, projects: Map<String, String>): Comparable<*>? {
+        fun text(s: String?) = s?.lowercase()?.takeIf { it.isNotEmpty() }
+        fun newest(at: Instant?) = -(at ?: Instant.EPOCH).toEpochMilli()
+        val t = line.task
+        return when (column) {
+            TaskColumn.TITLE -> text(t.title)
+            TaskColumn.PRIORITY -> t.priority?.let(::priorityRank)
+            // Needs you is what the row shows for one that does, so it leads.
+            TaskColumn.STATUS -> if (line.needsYou) -1 else statusOrder.indexOf(line.status)
+            TaskColumn.TAGS -> text(t.tags?.joinToString(" "))
+            TaskColumn.PROJECT -> text(memberships(t).firstOrNull()?.let { projects[it] ?: it })
+            // Dates are ISO, so they order as text.
+            TaskColumn.DUE -> text(t.due)
+            TaskColumn.THREADS -> t.threadIds.size.takeIf { it > 0 }?.let { -it }
+            TaskColumn.ADDED -> newest(added(t))
+            TaskColumn.CHANGED -> newest(changed(t))
+        }
+    }
+
+    /**
+     * The lines in order: ties newest added first, and a line with nothing in
+     * the column last, whichever way the column goes.
+     */
+    private fun sorted(lines: List<TaskLine>, sort: TaskSort, projects: Map<String, String>): List<TaskLine> {
+        // Each date and key read once, not again for every comparison.
+        val dated = lines.map { it to (added(it.task) ?: Instant.MIN) }
+        if (sort == TaskSort.ADDED) return dated.sortedWith(newestFirst).map { it.first }
+        if (sort == TaskSort.OLDEST) return dated.sortedWith(newestFirst.reversed()).map { it.first }
+        val keys = lines.associateWith { sortKey(it, sort.column, projects) }
+        val byKey = Comparator<Pair<TaskLine, Instant>> { a, b ->
+            val x = keys[a.first]
+            val y = keys[b.first]
+            if (x == null || y == null) compareValues(x == null, y == null)
+            else compareValues(x, y).let { if (sort.isReversed) -it else it }
+        }
+        return dated.sortedWith(byKey.then(newestFirst)).map { it.first }
+    }
+
+    /** "now", "5m", "3h", "2d", "3w", as the Mac's rows have it. */
+    private fun since(then: Instant, now: Instant): String {
+        val s = Duration.between(then, now).seconds.coerceAtLeast(0)
+        return when {
+            s < 60 -> "now"
+            s < 3600 -> "${s / 60}m"
+            s < 86400 -> "${s / 3600}h"
+            s < 86400 * 7 -> "${s / 86400}d"
+            else -> "${s / (86400 * 7)}w"
+        }
+    }
+
+    /**
+     * What a row says of the order it's in when it has no word for it
+     * otherwise: its tags, its threads, or how long ago it was added or changed.
+     */
+    fun sortedNote(t: PhoneTask, sort: TaskSort, now: Instant): String? {
+        fun ago(word: String, then: Instant?) = then?.let { since(it, now) }?.let { if (it == "now") "$word just now" else "$word $it ago" }
+        return when (sort.column) {
+            TaskColumn.TAGS -> t.tags?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+            TaskColumn.THREADS -> t.threadIds.size.takeIf { it > 0 }?.let { if (it == 1) "1 thread" else "$it threads" }
+            TaskColumn.ADDED -> ago("Added", added(t))
+            TaskColumn.CHANGED -> ago("Changed", changed(t))
+            TaskColumn.DUE, TaskColumn.PRIORITY, TaskColumn.STATUS, TaskColumn.TITLE, TaskColumn.PROJECT -> null
         }
     }
 
@@ -150,29 +197,31 @@ object TaskView {
      * The list's rows in order. `matching` is what the page's filter lets
      * through and `kids` knows every task, so a folded parent counts subtasks
      * the switches hide. A subtask that needs you keeps its own row: folded
-     * away, nothing on the page would say so.
+     * away, nothing on the page would say so. `projects` names them for the
+     * order by project.
      */
-    fun lines(matching: List<TaskPair>, kids: Kids, show: TaskShow, sort: TaskSort): List<TaskLine> {
+    fun lines(matching: List<TaskPair>, kids: Kids, show: TaskShow, sort: TaskSort, projects: List<ProjectName> = emptyList()): List<TaskLine> {
         val visible = matching.filter { (show.closed || !it.status.isClosed) && (show.agentAdded || it.task.by == null || it.task.by == "you") }
         val shown = visible.mapTo(HashSet()) { it.task.projectId to it.task.id }
-        return visible
+        val lines = visible
             .filter { (t, _, needsYou) ->
                 show.subtaskRows || needsYou || t.parentId == null || (t.projectId to t.parentId) !in shown
             }
             .map { TaskLine(it.task, it.status, it.needsYou, if (show.subtaskRows) null else kids.count(it.task)) }
-            .sortedWith(comparator(sort))
+        return sorted(lines, sort, projects.associate { it.id to it.title })
     }
 
     /**
      * The lines under their headings. `projects` gives each project's name,
      * in the order the headings take; a task in two projects shows under both.
-     * By status is a heading per group, its rows by status inside it.
+     * By status is a heading per group, its rows by status inside it, but for
+     * a sort by status, which already has them the way it was asked for.
      */
-    fun sections(lines: List<TaskLine>, group: TaskGroup, projects: List<ProjectName>): List<TaskSection> {
+    fun sections(lines: List<TaskLine>, group: TaskGroup, projects: List<ProjectName>, sort: TaskSort = TaskSort.ADDED): List<TaskSection> {
         val out = when (group) {
             TaskGroup.NONE -> return listOf(TaskSection("", "", lines))
             TaskGroup.STATUS -> TaskStatusGroup.listOrder.map { g ->
-                TaskSection("status:${g.word}", g.title, g.statuses.flatMap { s -> lines.filter { it.status == s } })
+                TaskSection("status:${g.word}", g.title, if (sort.column == TaskColumn.STATUS) lines.filter { it.status in g.statuses } else g.statuses.flatMap { s -> lines.filter { it.status == s } })
             }
             TaskGroup.PRIORITY -> priorityTitles.mapIndexed { rank, title ->
                 TaskSection("priority:$title", title, lines.filter { priorityRank(it.task.priority) == rank })

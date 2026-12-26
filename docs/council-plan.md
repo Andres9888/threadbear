@@ -132,6 +132,11 @@ later that day.
   those are passed over, not to be offered again as new. The chat then
   has one short line when it starts, saying a message written meanwhile
   goes to the models as a fact, and no note per stage.
+  Since 25 Dec the bar is part of the message box: a bear per model, its
+  lab's logo on its head, sits behind the box, writing, arguing or asleep
+  as its model is, and the stages and buttons are the box's top. Mike
+  asked for bears round a table and picked this over a round table in a
+  card and a small table seen from above (docs/council-design/bears/).
   `/council stop`, or Stop, ends one at any stage and deletes every
   copy, the measurement's too.
 - **Finish now and Stop** are on the bar, and send `/council finish` and

@@ -1,33 +1,11 @@
 import Foundation
 
-/// The Tasks page's one list, as the Mac's Tasks page has it
-/// (desktop/core/src/task_view.rs, and web/src/task-view.ts for the website):
-/// which tasks show, in what order, under which headings, and how subtasks
-/// fold under their parent. Newest added first with no headings until the
-/// sort or group menu says otherwise.
-public enum TaskSort: String, CaseIterable, Sendable {
-    case added, oldest, changed, priority, due
-
-    public var title: String {
-        switch self {
-        case .added: "Newest added"
-        case .oldest: "Oldest added"
-        case .changed: "Recently changed"
-        case .priority: "Priority"
-        case .due: "Due date"
-        }
-    }
-
-    public var symbol: String {
-        switch self {
-        case .added: "arrow.down"
-        case .oldest: "arrow.up"
-        case .changed: "clock"
-        case .priority: "flag"
-        case .due: "calendar"
-        }
-    }
-}
+// The Tasks page's one list, as the Mac's Tasks page has it
+// (desktop/core/src/task_view.rs, and web/src/task-view.ts for the website):
+// which tasks show, in what order, under which headings, and how subtasks
+// fold under their parent. Newest added first with no headings until the
+// sort or group menu says otherwise.
+// The orders are TaskSort.swift's.
 
 public enum TaskGroup: String, CaseIterable, Sendable {
     case none, status, project, priority
@@ -157,29 +135,54 @@ public enum TaskView {
         return a.id < b.id
     }
 
-    static func before(_ sort: TaskSort, _ a: PhoneTask, _ b: PhoneTask) -> Bool {
-        switch sort {
-        case .added:
-            return newestFirst(a, b)
-        case .oldest:
-            return newestFirst(b, a)
-        case .changed:
-            let x = changed(a) ?? .distantPast
-            let y = changed(b) ?? .distantPast
-            return x != y ? x > y : newestFirst(a, b)
-        case .priority:
-            let x = priorityRank(a.priority)
-            let y = priorityRank(b.priority)
-            return x != y ? x < y : newestFirst(a, b)
-        case .due:
-            // Dates are ISO, so they order as text. Undated tasks come after.
-            switch (a.due, b.due) {
-            case let (x?, y?): return x != y ? x < y : newestFirst(a, b)
-            case (.some, nil): return true
-            case (nil, .some): return false
-            case (nil, nil): return newestFirst(a, b)
-            }
+    /// A line's place in a column, smaller first on the heading's first tap;
+    /// nil when it has nothing there. As the row shows it, so the order is the
+    /// one on screen.
+    private enum SortKey: Comparable {
+        case number(Double)
+        case text(String)
+    }
+
+    private static func sortKey(_ line: TaskLine, _ column: TaskColumn, projects: [String: String]) -> SortKey? {
+        func text(_ s: String?) -> SortKey? { s.flatMap { $0.isEmpty ? nil : .text($0.lowercased()) } }
+        func newest(_ date: Date?) -> SortKey { .number(-(date ?? .distantPast).timeIntervalSinceReferenceDate) }
+        let t = line.task
+        switch column {
+        case .title: return text(t.title)
+        case .priority: return t.priority.map { .number(Double(priorityRank($0))) }
+        // Needs you is what the row shows for one that does, so it leads.
+        case .status: return .number(line.needsYou ? -1 : Double(statusOrder.firstIndex(of: line.status) ?? statusOrder.count))
+        case .tags: return text(t.tags?.joined(separator: " "))
+        case .project: return text(memberships(t).first.map { projects[$0] ?? $0 })
+        // Dates are ISO, so they order as text.
+        case .due: return text(t.due)
+        case .threads: return t.threadIds.isEmpty ? nil : .number(-Double(t.threadIds.count))
+        case .added: return newest(added(t))
+        case .changed: return newest(changed(t))
         }
+    }
+
+    private static let statusOrder = TaskStatusGroup.listOrder.flatMap(\.statuses)
+
+    /// The lines in order: ties newest added first, and a line with nothing in
+    /// the column last, whichever way the column goes.
+    static func sorted(_ lines: [TaskLine], by sort: TaskSort, projects: [String: String]) -> [TaskLine] {
+        switch sort {
+        case .added: return lines.sorted { newestFirst($0.task, $1.task) }
+        case .oldest: return lines.sorted { newestFirst($1.task, $0.task) }
+        default: break
+        }
+        // Each key made once, not again for every comparison.
+        return lines.map { (line: $0, key: sortKey($0, sort.column, projects: projects)) }
+            .sorted { a, b in
+                switch (a.key, b.key) {
+                case let (x?, y?): x != y ? (x < y) != sort.isReversed : newestFirst(a.line.task, b.line.task)
+                case (.some, nil): true
+                case (nil, .some): false
+                case (nil, nil): newestFirst(a.line.task, b.line.task)
+                }
+            }
+            .map(\.line)
     }
 
     public static func memberships(_ t: PhoneTask) -> [String] {
@@ -214,23 +217,25 @@ public enum TaskView {
     /// The list's rows in order. `matching` is what the sheet's filter lets
     /// through and `all` is every task, so a folded parent counts subtasks the
     /// switches hide. A subtask that needs you keeps its own row: folded
-    /// away, nothing on the sheet would say so.
-    public static func lines(_ matching: [Pair], all: [Pair], show: TaskShow, sort: TaskSort) -> [TaskLine] {
+    /// away, nothing on the sheet would say so. `projects` gives each
+    /// project's name by id, for the order by project.
+    public static func lines(_ matching: [Pair], all: [Pair], show: TaskShow, sort: TaskSort, projects: [String: String] = [:]) -> [TaskLine] {
         let visible = matching.filter { (show.closed || !$0.status.isClosed) && (show.agentAdded || $0.task.by == nil || $0.task.by == "you") }
         let shown = Set(visible.map { "\($0.task.projectId)\n\($0.task.id)" })
-        return visible
+        let lines = visible
             .filter { pair in
                 show.subtaskRows || pair.needsYou
                     || pair.task.parentId.map { !shown.contains("\(pair.task.projectId)\n\($0)") } ?? true
             }
             .map { TaskLine(task: $0.task, status: $0.status, needsYou: $0.needsYou, subtasks: show.subtaskRows ? nil : folded($0.task, all)) }
-            .sorted { before(sort, $0.task, $1.task) }
+        return sorted(lines, by: sort, projects: projects)
     }
 
     /// The lines under their headings. `projects` gives each project's name,
     /// in the order the headings take; a task in two projects shows under both.
-    /// By status is a heading per group, its rows by status inside it.
-    public static func sections(_ lines: [TaskLine], group: TaskGroup, projects: [(id: String, title: String)]) -> [TaskSection] {
+    /// By status is a heading per group, its rows by status inside it, but for
+    /// a sort by status, which already has them the way it was asked for.
+    public static func sections(_ lines: [TaskLine], group: TaskGroup, projects: [(id: String, title: String)], sort: TaskSort = .added) -> [TaskSection] {
         var out: [TaskSection]
         switch group {
         case .none:
@@ -238,7 +243,9 @@ public enum TaskView {
         case .status:
             out = TaskStatusGroup.listOrder.map { group in
                 TaskSection(key: "status:\(group.rawValue)", title: group.title,
-                            lines: group.statuses.flatMap { s in lines.filter { $0.status == s } })
+                            lines: sort.column == .status
+                                ? lines.filter { group.statuses.contains($0.status) }
+                                : group.statuses.flatMap { s in lines.filter { $0.status == s } })
             }
         case .priority:
             out = priorityTitles.enumerated().map { rank, title in
@@ -312,22 +319,19 @@ public enum TaskView {
         }
     }
 
-    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-    /// The time on a row, following the sort: when it changed, its due day,
-    /// or when it was added.
-    public static func when(_ t: PhoneTask, sort: TaskSort, now: Date) -> String {
-        switch sort {
-        case .changed:
-            return since(changed(t), now: now)
-        case .due:
-            if let due = t.due, due.count >= 10,
-               let month = Int(due.dropFirst(5).prefix(2)), let day = Int(due.dropFirst(8).prefix(2)), (1...12).contains(month) {
-                return "\(day) \(months[month - 1])"
-            }
-            return since(added(t), now: now)
-        default:
-            return since(added(t), now: now)
+    /// What a row says of the order it's in when it has no word for it
+    /// otherwise: its tags, its threads, or how long ago it was added or changed.
+    public static func sortedNote(_ t: PhoneTask, sort: TaskSort, now: Date) -> String? {
+        func ago(_ word: String, _ then: Date?) -> String? {
+            let since = since(then, now: now)
+            return since.isEmpty ? nil : since == "now" ? "\(word) just now" : "\(word) \(since) ago"
+        }
+        switch sort.column {
+        case .tags: return t.tags.flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") }
+        case .threads: return t.threadIds.isEmpty ? nil : t.threadIds.count == 1 ? "1 thread" : "\(t.threadIds.count) threads"
+        case .added: return ago("Added", added(t))
+        case .changed: return ago("Changed", changed(t))
+        case .due, .priority, .status, .title, .project: return nil
         }
     }
 }

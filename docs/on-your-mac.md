@@ -1200,7 +1200,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   archiveSearch, off unless you turn it on): two worker threads in the
   runner keep a SQLite full-text index of this runner's own threads in
   `archive-search/index.db` in the data folder, one writing it and one
-  answering searches. It reads each thread's `events.ndjson` and the cut
+  answering searches, and a third for the app's own search (`threads.said`),
+  up only while you use it. It reads each thread's `events.ndjson` and the cut
   tool results in its `blobs/`, scrubs each event's text whole with the
   same secret scrubbing as the Convex mirror (your `.env` values and the
   shape rules), and keeps the scrubbed text, compressed, beside its words:

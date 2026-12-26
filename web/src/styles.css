@@ -520,6 +520,34 @@ button.fold:hover > svg:last-child, button.fold:focus-visible > svg:last-child {
   margin-inline: auto;
 }
 .earlier { align-self: center; width: auto !important; margin-bottom: 16px; }
+
+/* A thread opened at a message (found-message.tsx): a wash that fades over it,
+   a thin bar that stays beside it, and the words searched for marked. */
+.found { position: relative; }
+.found::before { content: ''; position: absolute; left: -10px; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: hsl(42, 90%, 50%); }
+.found::after { content: ''; position: absolute; inset: 0 -10px 0 -7px; border-radius: 0 6px 6px 0; background: hsla(42, 90%, 50%, 0.14); pointer-events: none; opacity: 0; }
+.msg.user.found::before, .msg.user.found::after { top: 20px; bottom: 16px; }
+.messages > .msg.user.found:first-child::before, .messages > .msg.user.found:first-child::after { top: 8px; }
+.messages > .msg.assistant.found::before { left: max(-10px, calc((100% - 780px) / 2 - 10px)); }
+.messages > .msg.assistant.found::after { left: max(-7px, calc((100% - 780px) / 2 - 7px)); right: max(-10px, calc((100% - 780px) / 2 - 10px)); }
+.found.flash::after { animation: found-wash 4s ease-out; }
+@keyframes found-wash { 0%, 45% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .found.flash::after { animation: none; } }
+.found > .tool-line { height: auto; min-height: 28px; }
+.found > .tool-line .tool-text { white-space: normal; overflow-wrap: anywhere; }
+::highlight(found-words) { background-color: hsla(42, 90%, 50%, 0.4); }
+
+/* Over the thread, taking no room in it. */
+.find-slot, .latest-slot { position: relative; flex: none; height: 0; z-index: 4; }
+.find-pill, .latest { position: absolute; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; border-radius: 99px; border: 1px solid var(--line-strong); background: var(--raised); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); font-size: 13px; white-space: nowrap; }
+.find-pill { top: 12px; min-height: 30px; padding: 0 13px; color: var(--muted); }
+.find-pill button { display: grid; place-items: center; width: 22px; height: 22px; margin-right: -7px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--faint); cursor: pointer; }
+.find-pill button:hover { background: var(--hover); color: var(--text); }
+.find-pill button svg { width: 12px; height: 12px; }
+.latest { bottom: 10px; height: 32px; padding: 0 13px; font-family: inherit; font-weight: 500; color: var(--text); cursor: pointer; }
+.latest:hover { background: color-mix(in srgb, var(--text) 8%, var(--raised)); }
+.latest svg { width: 13px; height: 13px; }
+.further { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 16px; font-size: 13px; color: var(--muted); }
 /* Desktop user bubble: USER_TOP 26px, USER_BOTTOM 22px, BUBBLE_RADIUS 18px,
    BUBBLE_PAD 10px 14px, BUBBLE_SHARE 80%. */
 .msg.user { display: flex; flex-direction: column; align-items: flex-end; padding-top: 26px; padding-bottom: 22px; }
@@ -625,6 +653,7 @@ button.note-pill:hover, a.note-pill:hover { background: var(--fill); }
 .note-row.open .note-body { grid-template-rows: 1fr; }
 .note-body > div { min-height: 0; overflow: hidden; padding: 0 20px; transition: padding 0.38s cubic-bezier(0.2, 0.9, 0.3, 1.05); }
 .note-row.open .note-body > div { padding: 23px 20px 14px; }
+.note-row.at-once, .note-row.at-once .note-body, .note-row.at-once .note-body > div { transition: none; }
 .note-in { text-align: left; }
 .note-in > * { opacity: 0; transform: translateY(-4px); transition: opacity 0.2s, transform 0.3s; }
 .note-row.open .note-in > * { opacity: 1; transform: none; }
@@ -790,9 +819,43 @@ a.task-body:hover { text-decoration: none; }
 .dock > * { max-width: 780px; margin-left: auto; margin-right: auto; }
 .box { background: var(--composer-bg); border: 1px solid var(--card-border); border-radius: 20px; overflow: hidden; }
 .box.asking { border-color: var(--accent); }
-/* A running council's stage bar, over the box (council-bar.ts). */
-.council-bar { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; padding: 12px 16px; margin-bottom: 8px; font-size: 13px; }
-.council-steps { display: flex; align-items: center; color: var(--faint); }
+/* A running council (council-bar.ts): its bears stand on the box's edge, and
+   the stages are the box's top. Sizes: docs/council-design/bears/README.md. */
+.council-bears { container: council / inline-size; position: relative; display: flex; align-items: flex-end; padding: 0 6px; font-size: 13px; line-height: 17px; pointer-events: none; }
+.council-seat { container: seat / inline-size; flex: 1 1 0; min-width: 0; }
+.council-seat > div { display: flex; align-items: flex-end; }
+.council-bear { position: relative; flex: none; width: var(--bear); aspect-ratio: 240 / 236; margin-bottom: -1.5px; }
+.council-bear-art { will-change: transform; }
+.council-bear img { display: block; width: 100%; height: auto; user-select: none; }
+.council-bear .mouth { position: absolute; inset: 0; visibility: hidden; }
+.council-bear-art.open img { visibility: hidden; }
+.council-bear-art.open .mouth { visibility: visible; }
+.council-bubble { position: absolute; left: 76%; top: -6px; z-index: 1; visibility: hidden; }
+.council-bear.talking .council-bubble { visibility: visible; }
+.council-plane { position: absolute; left: 0; top: 0; z-index: 2; visibility: hidden; overflow: visible; }
+.council-z { position: absolute; left: 78%; top: 10%; opacity: 0; font-size: 11px; line-height: 1; font-weight: 700; color: #9aa6bd; animation: council-z 2.6s linear infinite; }
+.council-z.late { font-size: 14px; animation-delay: 1.1s; }
+@keyframes council-z { 25% { opacity: 0.9; } to { opacity: 0; transform: translate(14px, -26px); } }
+.council-words { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 0 8px 4px; }
+.council-name { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
+.council-name > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.council-doing { color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+@container seat (width < 180px) {
+  .council-seat > div { flex-direction: column-reverse; align-items: center; }
+  .council-bear { width: min(var(--over, 96px), 100%); }
+  .council-words { flex: none; width: 100%; align-items: center; padding: 0 3px 4px; font-size: 11px; line-height: 14px; text-align: center; }
+  .council-name { max-width: 100%; }
+  .council-doing { -webkit-line-clamp: 2; }
+  .council-bubble { display: none; }
+}
+/* A box under 560, less the row's own padding. */
+@container council (width < 548px) {
+  .council-seat { --over: 76px; }
+}
+@media (max-height: 440px) { .council-bears { display: none; } }
+.council-bar { container-type: inline-size; border-bottom: 1px solid var(--line); padding: 9px 12px; font-size: 13px; }
+.council-row { display: flex; align-items: center; gap: 16px; }
+.council-steps { flex: 1; min-width: 0; display: flex; align-items: center; color: var(--faint); }
 .council-step { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; min-width: 0; }
 .council-label { overflow: hidden; text-overflow: ellipsis; }
 .council-step.done { color: var(--muted); }
@@ -802,15 +865,17 @@ a.task-body:hover { text-decoration: none; }
 .council-step.now .council-dot { background: var(--orange); border-color: var(--orange); }
 .council-line { flex: 1 1 0; min-width: 6px; height: 2px; margin: 0 8px; background: var(--line-strong); }
 .council-line.lit { background: var(--added-text); }
-.council-meta { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-.council-who { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; color: var(--muted); }
-.council-model { display: inline-flex; align-items: center; gap: 6px; }
+.council-meta { display: flex; align-items: center; gap: 8px; }
 .council-mark { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--added-text); }
 .council-mark.run { background: var(--orange); }
 .council-mark.off { background: var(--red); }
-.council-when { flex: 1; min-width: 0; color: var(--faint); }
+.council-when { flex: 1; min-width: 0; color: var(--faint); white-space: nowrap; }
 .council-btn { padding: 3px 10px; }
-@media (max-width: 640px) { .council-step { font-size: 12px; } .council-line { margin: 0 5px; min-width: 8px; } }
+@container (width < 536px) {
+  .council-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .council-step { font-size: 12px; }
+  .council-line { margin: 0 5px; min-width: 8px; }
+}
 .card { padding: 14px 16px 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow-y: auto; }
 .card h2 { display: flex; align-items: center; gap: 7px; font-size: 14px; margin: 0; }
 .card h2 .of { margin-left: auto; font-weight: 400; color: var(--faint); font-size: 12.5px; }
@@ -1195,7 +1260,7 @@ a.lab-review-head:hover { color: var(--muted); }
 .workspace header, .capture-task > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .workspace-list > header .muted, .task-history header .muted { margin-right: auto; }
 .workspace-list > header input { width: clamp(110px, 15vw, 230px); }
-.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .day-cal-day, .day-cal-turn, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-joiner, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example, .librarian-task, .librarian-send) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
+.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .task-heading, .clear, .menu-choice, .day-cal-day, .day-cal-turn, .task-fold button, .task-quiet, .task-more, .btn, .view-chip-part, .view-joiner, .view-add, .view-edit, .view-undo, .view-title, .view-icon, .view-tool, .view-link, .view-example, .librarian-task, .librarian-send) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
 .workspace select { max-width: 45%; }
 .workspace button:not(:disabled, .btn.primary, .menu-choice, .day-cal-day):hover { color: var(--link); }
 .workspace button.save-task:not(:disabled), .workspace button[aria-pressed=true] { color: var(--link); background: var(--accent-soft); border-color: transparent; }
@@ -1301,6 +1366,42 @@ a.lab-review-head:hover { color: var(--muted); }
   .workspace .task-title { white-space: normal; }
   .workspace .task-owner { display: none; }
 }
+
+/* The table (task-table-view.tsx): after the narrow list's rules above, as a
+   window that narrow can still have room for it. */
+.task-headings { position: sticky; top: -1px; z-index: 1; display: flex; align-items: center; gap: 10px; height: 31px; padding: 0 6px; background: var(--bg); }
+.task-cell { flex: none; min-width: 0; display: flex; align-items: center; overflow: hidden; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+.task-cell.title { flex: 1; gap: 9px; color: var(--text); }
+.task-headings .task-cell { overflow: visible; }
+.task-heading { display: inline-flex; align-items: center; gap: 3px; height: 23px; margin: 0 -6px; padding: 0 6px; border: 0; border-radius: 5px; background: none; color: var(--muted); font: inherit; }
+.workspace button.task-heading:hover { background: var(--hover); color: var(--text); }
+.task-heading.on { color: var(--text); font-weight: 600; }
+.task-arrow { font-size: 11px; opacity: 0; }
+.task-heading:hover .task-arrow, .task-heading:focus-visible .task-arrow { opacity: 1; }
+.task-heading.on .task-arrow { color: var(--accent); opacity: 1; }
+/* Over the narrow list they slide sideways, out to the page's edges. */
+.task-headings.sliding { gap: 0; height: auto; margin: 0 calc(-1 * clamp(14px, 2vw, 32px)); padding: 0 clamp(4px, calc(2vw - 10px), 22px); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.task-headings.sliding .task-heading { flex: none; height: 40px; margin: 0; padding: 0 10px; border-radius: 0; font-size: 13px; }
+.task-headings.sliding .task-heading:not(.on) .task-arrow { display: none; }
+.task-headings.sliding::-webkit-scrollbar { display: none; }
+.workspace .task-sorted { color: var(--text); font-weight: 600; }
+.task-labels .task-priority { margin-right: 6px; vertical-align: -1px; }
+.workspace .task-table .task-body { flex-wrap: nowrap; gap: 10px; min-height: 42px; padding: 0; }
+.workspace .task-table .task-title { flex: 0 1 auto; white-space: nowrap; }
+.task-table .task-group-head { padding-top: 13px; }
+.task-cell-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.task-done-of { flex: none; font-size: 12px; color: var(--muted); }
+.task-cell .today { color: var(--orange); }
+.task-cell .late { color: var(--removed-text); }
+.task-priority { flex: none; display: inline-flex; align-items: flex-end; gap: 2px; width: 13px; height: 13px; }
+.task-priority i { width: 3px; border-radius: 1px; background: var(--text); opacity: 0.2; }
+.task-priority i.on { opacity: 0.82; }
+.task-priority i:nth-child(1) { height: 5px; }
+.task-priority i:nth-child(2) { height: 9px; }
+.task-priority i:nth-child(3) { height: 13px; }
+.task-priority.urgent { justify-content: center; align-items: center; border-radius: 3px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; }
+.task-tags { min-width: 0; display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.task-tags .task-tag { min-width: 0; max-width: 84px; padding: 0 7px; border: 1px solid var(--line); border-radius: 9px; line-height: 17px; overflow: hidden; text-overflow: ellipsis; }
 
 /* A saved view's top (view-top.tsx), as the Mac's compact top: name, ⋯,
    counts and the named tools, then the chips, ＋, Edit and Undo. */

@@ -1511,12 +1511,12 @@ test('council: the stage bar says where it is and what each model is doing', () 
     startedAt: c.startedAt,
     round: 3,
     canFinish: true,
-    models: [{ name: 'Codex', status: 'Codex changed position' }, { name: 'Grok', status: 'Grok reading the others', active: true }],
+    models: [{ name: 'Codex', status: 'Codex changed position', pose: 'sitting' }, { name: 'Grok', status: 'Grok reading the others', pose: 'arguing', active: true }],
   });
   c.phase = 'pick';
   c.picker = { who: 'Claude (claude-main)', threadId: 't-p', state: 'working' };
   assert.equal(councilProgress(c)?.stage, 'measuring');
-  assert.deepEqual(councilProgress(c)?.models.at(-1), { name: 'Claude', status: 'Claude picking what to measure', active: true });
+  assert.deepEqual(councilProgress(c)?.models.at(-1), { name: 'Claude', status: 'Claude picking what to measure', pose: 'measuring', active: true });
   c.phase = 'stopped';
   assert.equal(councilProgress(c), undefined);
 });

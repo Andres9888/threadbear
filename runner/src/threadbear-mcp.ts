@@ -6,7 +6,7 @@
 import { wakeNote } from './wake-note.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { picturesOfPages, type ReviewInput } from './reviews.ts';
+import { pagesBlankWithoutScripts, picturesOfPages, type ReviewInput } from './reviews.ts';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -1077,6 +1077,7 @@ export function buildThreadbearTools(
     ink: said(z.enum(['yellow', 'green', 'rose']), 'yellow points something out (default), green is what solves it, rose is a cost.', teach).optional(),
   })).max(6).optional().describe(teach ? 'Hand-drawn marks on path\u2019s picture, for what to notice. Only where they help, not on every picture.' : 'Marks on this picture, as an option\u2019s.');
   const pagePicturesAsked = new Set<string>();
+  const blankPagesAsked = new Set<string>();
   const reviewTools = [
     tool(
       'show_options',
@@ -1091,7 +1092,7 @@ export function buildThreadbearTools(
           suggested: z.boolean().optional(),
           id: z.string().min(1).max(200).describe('Stable option ID, such as A or B.'),
           title: z.string().min(1).max(200),
-          path: z.string().min(1).optional().describe('Image, video (MP4, MOV), sound (MP3, M4A, WAV) or HTML page path, absolute or relative to this thread\u2019s folder; videos and sounds play. HTML runs live, so give the page, never a screenshot of it: one self-contained offline file whose controls work, its size in <meta name="viewport" content="width=1280, height=800">; no network, dialogs, navigation, popups or printing. Or give shots.'),
+          path: z.string().min(1).optional().describe('Image, video (MP4, MOV), sound (MP3, M4A, WAV) or HTML page path, absolute or relative to this thread\u2019s folder; videos and sounds play. HTML runs live, so give the page, never a screenshot of it: one self-contained offline file whose controls work, its first state in the HTML and not drawn by a script (stills run none), its size in <meta name="viewport" content="width=1280, height=800">; no network, dialogs, navigation, popups or printing. Or give shots.'),
           shots: z.array(z.object({
             path: z.string().min(1),
             title: z.string().max(200).optional().describe('What it shows: "Mid-drag". The same across options.'),
@@ -1111,6 +1112,11 @@ export function buildThreadbearTools(
         if (shots.length) {
           for (const { picture } of shots) pagePicturesAsked.add(picture);
           throw new Error(`Not shown yet: ${shots.map(({ picture, page }) => `${picture} has ${path.basename(page)} beside it`).join(', ')}. Give the .html instead, which the user can click and try, with its size in <meta name="viewport" content="width=1280, height=800">. If the picture isn't of that page, call show_options again as it was.`);
+        }
+        const blank = pagesBlankWithoutScripts(input as ReviewInput, await folder('.'), blankPagesAsked);
+        if (blank.length) {
+          for (const page of blank) blankPagesAsked.add(page);
+          throw new Error(`Not shown yet: ${blank.join(', ')} ${blank.length === 1 ? 'has' : 'have'} nothing to see until a script runs, and thumbnails and phones show a still made without scripts, so the user would see a blank. Write what it first shows into the HTML itself (the script can draw over it), then call show_options again. If it can only be drawn by a script, call it again as it was.`);
         }
         // Marks are checked by the runner (reviews.ts agentMarks).
         const { review } = await control.createReview(selfId, input as Parameters<Runner['createReview']>[1]);

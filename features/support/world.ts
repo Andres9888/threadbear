@@ -99,6 +99,14 @@ Before(() => {
   ]) if (process.env[from]) process.env[to] = process.env[from];
 });
 
+// Older pages slow enough to leave a thread while they come in.
+Before({ tags: '@slow-pages' }, () => {
+  process.env.THREADBEAR_MOCK_EVENTS_DELAY_MS = '700';
+});
+After({ tags: '@slow-pages' }, () => {
+  delete process.env.THREADBEAR_MOCK_EVENTS_DELAY_MS;
+});
+
 // A pin request must survive other pane updates while its highlights arrive.
 Before({ tags: '@panel.requests and @highlights.pinned' }, () => {
   process.env.THREADBEAR_MOCK_HIGHLIGHTS_DELAY_MS = '5000';

@@ -799,7 +799,7 @@ impl Threadbear {
         }
         for (id, panel) in &self.thread_panels.panes {
             let behind = !self.dock.read(cx).is_showing(&thread_panel(id));
-            panel.pane.update(cx, |p, _| p.behind = behind);
+            panel.pane.update(cx, |p, _| p.set_behind(behind));
         }
         self.mark_thread_panels_seen(cx);
     }

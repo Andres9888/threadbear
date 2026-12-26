@@ -136,6 +136,9 @@ struct LiveWebView: UIViewRepresentable {
     /// picker, share sheet or printing, put beyond the page's reach
     /// (non-configurable), so a page can't fill the clipboard, ask to paste,
     /// read a file Mike picks or put up a sheet that looks like the app's.
+    /// `print` alone is replaced and not locked: a page with a `let print`
+    /// of its own wouldn't run at all, and deleting the stand-in leaves
+    /// none, not WebKit's (canvas_webkit.m has the same for the Mac).
     static let guardScript = """
     (() => {
       const lock = (o, k, v) => { try { Object.defineProperty(o, k, { value: v, writable: false, configurable: false }); } catch (e) {} };
@@ -143,7 +146,7 @@ struct LiveWebView: UIViewRepresentable {
       if (navigator.clipboard) { lock(navigator.clipboard, 'readText', no); lock(navigator.clipboard, 'read', no); lock(navigator.clipboard, 'writeText', no); lock(navigator.clipboard, 'write', no); }
       lock(Navigator.prototype, 'share', no);
       lock(Navigator.prototype, 'canShare', () => false);
-      lock(window, 'print', () => {});
+      try { Object.defineProperty(window, 'print', { value: () => {}, writable: true, configurable: true }); } catch (e) {}
       const exec = Document.prototype.execCommand;
       lock(Document.prototype, 'execCommand', function (c, ...rest) { return /^(copy|cut|paste)$/i.test(String(c)) ? false : exec.call(this, c, ...rest); });
       lock(HTMLInputElement.prototype, 'showPicker', () => {});

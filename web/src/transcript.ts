@@ -10,6 +10,7 @@ import { useConvex } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
+import { findNext, type At, type FindState } from './open-at';
 import { mergeOlder, mergeTail, type Held } from './transcript-merge';
 
 const TAIL = 30;
@@ -20,9 +21,10 @@ const FIRST_OLDER = 50;
 type Row = FunctionReturnType<typeof api.phone.messages>['messages'][number];
 type Picture = FunctionReturnType<typeof api.phone.images>[number];
 
-export type Transcript = { messages: Row[]; images: Picture[]; hasMore: boolean; loadingMore: boolean; loadMore: () => void };
+export type Transcript = { messages: Row[]; images: Picture[]; hasMore: boolean; loadingMore: boolean; loadMore: () => void; finding?: FindState; findMore: () => void };
 
-export function useTranscript(token: string, threadId: string): Transcript | undefined {
+// at: the message it was opened at, which older pages are read for.
+export function useTranscript(token: string, threadId: string, at?: At): Transcript | undefined {
   const convex = useConvex();
   // notes: the lines a thread writes when its login runs out (API 79).
   const tail = useLiveQuery(api.phone.messages, { token, threadId, limit: TAIL, tools: true, noImages: true, notes: true });
@@ -36,11 +38,11 @@ export function useTranscript(token: string, threadId: string): Transcript | und
   const busy = useRef(false);
 
   const older = useCallback(
-    async (limit: number) => {
+    async (limit: number): Promise<boolean> => {
       const from = heldRef.current;
       if (busy.current || !from?.hasMore || !from.rows.size) {
         setHeld(heldRef.current);
-        return;
+        return true;
       }
       const mine = ++reading.current;
       busy.current = true;
@@ -49,9 +51,12 @@ export function useTranscript(token: string, threadId: string): Transcript | und
         const beforeSeq = Math.min(...from.rows.keys());
         const page = await convex.query(api.phone.messages, { token, threadId, beforeSeq, limit, tools: true, noImages: true, notes: true });
         if (mine === reading.current) heldRef.current = mergeOlder(heldRef.current ?? from, page);
+        return true;
       } catch (e) {
         // What's held still shows; "Load earlier messages" can try again.
         console.warn('could not load earlier messages', e);
+        // One already started over, for a gap, isn't missed.
+        return mine !== reading.current;
       } finally {
         if (mine === reading.current) {
           busy.current = false;
@@ -78,6 +83,30 @@ export function useTranscript(token: string, threadId: string): Transcript | und
     else setHeld(next);
   }, [tail, older]);
 
+  // How the message it was opened at is coming along, for that visit alone.
+  const [looked, setLooked] = useState<{ at: At; state: FindState }>();
+  const pages = useRef<{ at?: At; read: number }>({ read: 0 });
+  const finding = !at ? undefined : looked?.at === at ? looked.state : 'finding';
+  useEffect(() => {
+    if (!at || finding !== 'finding' || !held || loadingMore) return;
+    if (pages.current.at !== at) pages.current = { at, read: 0 };
+    const next = findNext(held.rows, held.hasMore, at.seq, pages.current.read);
+    if (next !== 'page') {
+      setLooked({ at, state: next });
+      return;
+    }
+    pages.current.read++;
+    // One that failed stops where it got to, with a button to go on.
+    void older(OLDER_PAGE).then((ok) => {
+      if (!ok && pages.current.at === at) setLooked({ at, state: 'further' });
+    });
+  }, [at, finding, held, loadingMore, older]);
+  const findMore = useCallback(() => {
+    if (!at) return;
+    pages.current = { at, read: 0 };
+    setLooked({ at, state: 'finding' });
+  }, [at]);
+
   const loadMore = useCallback(() => void older(OLDER_PAGE), [older]);
   const oldest = held?.rows.size ? Math.min(...held.rows.keys()) : 0;
   const images = useLiveQuery(api.phone.images, held ? { token, threadId, from: held.hasMore ? oldest : 0 } : 'skip');
@@ -89,5 +118,5 @@ export function useTranscript(token: string, threadId: string): Transcript | und
   // one each render started both again.
   const messages = useMemo(() => (held ? [...held.rows.values()].sort((a, b) => a.seq - b.seq) : []), [held]);
   if (!held) return undefined;
-  return { messages, images: shown.current, hasMore: held.hasMore, loadingMore, loadMore };
+  return { messages, images: shown.current, hasMore: held.hasMore, loadingMore, loadMore, finding, findMore };
 }

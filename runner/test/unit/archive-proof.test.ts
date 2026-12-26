@@ -2,7 +2,7 @@
 // (archive-proof.ts, tb status), and of this computer's own index
 // (search_threads' answer). A test for each way text can be missing, on the
 // index alone; every one of them at random, with the runner, its worker and
-// Convex, is archive-schedule.test.ts's day at random.
+// Convex, is archive-schedule-today.test.ts's day at random.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,4 +1,4 @@
-// The stage bar over the message box while a council runs (council-bar.ts).
+// The stages in the message box's top while a council runs (council-bar.ts).
 import { useMutation } from 'convex/react';
 import { Fragment, useState } from 'react';
 import { api } from '../../convex/_generated/api';
@@ -21,35 +21,29 @@ export function CouncilStageBar({ token, threadId, bar }: { token: string; threa
   const m = marks(bar);
   return (
     <div className="council-bar" role="group" aria-label="Council progress">
-      <div className="council-steps">
-        {m.map((mark, i) => (
-          <Fragment key={i}>
-            {i > 0 ? <span className={`council-line ${mark === 'ahead' ? '' : 'lit'}`} /> : null}
-            <span className={`council-step ${mark}`}>
-              <span className="council-dot" />
-              <span className="council-label">{stageLabel(bar, i)}</span>
-            </span>
-          </Fragment>
-        ))}
-      </div>
-      <div className="council-who">
-          {bar.models.map((model, i) => (
-            <span key={i} className="council-model">
-              <span className={`council-mark ${model.active ? 'run' : model.out ? 'off' : 'ok'}`} />
-              {model.status}
-            </span>
+      <div className="council-row">
+        <div className="council-steps">
+          {m.map((mark, i) => (
+            <Fragment key={i}>
+              {i > 0 ? <span className={`council-line ${mark === 'ahead' ? '' : 'lit'}`} /> : null}
+              <span className={`council-step ${mark}`}>
+                <span className="council-dot" />
+                <span className="council-label">{stageLabel(bar, i)}</span>
+              </span>
+            </Fragment>
           ))}
-      </div>
-      <div className="council-meta">
-        <span className="council-when">{pendingWords(bar, standing) ?? soFar(bar, now)}</span>
-        {bar.canFinish || standing === 'finish' ? (
-          <button type="button" className="btn council-btn" disabled={locked} title={FINISH_TIP} aria-label={FINISH_TIP} onClick={() => press('finish')}>
-            Finish now
+        </div>
+        <div className="council-meta">
+          <span className="council-when">{pendingWords(bar, standing) ?? soFar(bar, now)}</span>
+          {bar.canFinish || standing === 'finish' ? (
+            <button type="button" className="btn council-btn" disabled={locked} title={FINISH_TIP} aria-label={FINISH_TIP} onClick={() => press('finish')}>
+              Finish now
+            </button>
+          ) : null}
+          <button type="button" className="btn council-btn" disabled={locked} title={STOP_TIP} aria-label={STOP_TIP} onClick={() => press('stop')}>
+            Stop
           </button>
-        ) : null}
-        <button type="button" className="btn council-btn" disabled={locked} title={STOP_TIP} aria-label={STOP_TIP} onClick={() => press('stop')}>
-          Stop
-        </button>
+        </div>
       </div>
       <CommandNote command={cmd} />
     </div>

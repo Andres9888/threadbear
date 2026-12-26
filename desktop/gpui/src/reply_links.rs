@@ -527,9 +527,7 @@ impl ThreadPane {
     ) {
         // A button: link is its pill's to press, so it goes on as any other.
         match rules::thread_link(url) {
-            Some(rules::ThreadLink::Step(words)) => {
-                return self.open_work_link(&words, row_id, window, cx)
-            }
+            Some(rules::ThreadLink::Step(words)) => return self.open_work_link(&words, row_id, cx),
             Some(rules::ThreadLink::Thread(id)) => return self.open_thread_link(&id, window, cx),
             Some(rules::ThreadLink::Review(id)) => return self.open_review_link(&id, window, cx),
             Some(rules::ThreadLink::Button(_)) | None => {}

@@ -141,6 +141,9 @@ pub struct Composer {
     pub(crate) emoji_picker: crate::emoji_palette::EmojiPicker,
     /// The box's width at the last paint, for the palette's columns.
     pub(crate) card_width: Rc<Cell<f32>>,
+    /// Where the folder's action chips on the box's edge were last drawn,
+    /// for a council's bears, which sit behind them (council_bar.rs).
+    chips_place: Rc<Cell<Bounds<Pixels>>>,
     /// The chip row's right edge and the send button's, at the last paint:
     /// the button past the row would be chips running past the box.
     pub(crate) controls_fit: Rc<Cell<(f32, f32)>>,
@@ -447,6 +450,7 @@ impl Composer {
             thread_scroll: ScrollHandle::new(),
             emoji_picker: Default::default(),
             card_width: Rc::new(Cell::new(style::MAX_CONTENT_WIDTH)),
+            chips_place: Rc::default(),
             controls_fit: Rc::new(Cell::new((0., 0.))),
             box_top: Rc::new(Cell::new(f32::MAX)),
             spell: Default::default(),
@@ -3093,8 +3097,13 @@ impl Render for Composer {
             let room = (self.card_width.get() - style::zoomed(style::COMPOSER_RADIUS) * 2.).max(0.);
             crate::viewer::action_chips(&summary, room, &icons, window, cx)
         });
-        // A running council's stage bar, with Finish now and Stop (council_bar.rs).
-        let council_bar = self.render_council_bar(cx);
+        // A running council: its bears behind the box, and its stages with
+        // Finish now and Stop in the box's top (council_bar.rs).
+        let covered = palette.is_some() || thread_picker.is_some();
+        let chips_place = shelves.is_some().then(|| self.chips_place.clone());
+        let (council_bears, council_strip) = self
+            .render_council(covered, chips_place.clone(), cx)
+            .unzip();
         // Claude refused the last turn: the offer to carry on with Codex,
         // just above the box (RefusalOffer).
         let refusal = match (&self.thread_id, self.app.upgrade()) {
@@ -3134,24 +3143,9 @@ impl Render for Composer {
                 v_flex()
                     .w_full()
                     .max_w(px(style::MAX_CONTENT_WIDTH))
-                    .children(council_bar)
                     .children(refusal)
-                    // Overlapping the box's border, so the two read as one piece.
-                    // The chips themselves measured for the tour's Patches step.
-                    .when_some(shelves, |s, shelves| {
-                        s.child(
-                            div()
-                                .px(px(style::COMPOSER_RADIUS))
-                                .mb(gpui_kit::px(-0.5))
-                                .child(h_flex().child(
-                                    div().relative().flex_none().child(shelves).children(
-                                        crate::tour::mark(
-                                            threadbear_core::tour::Target::ActionChips,
-                                        ),
-                                    ),
-                                )),
-                        )
-                    })
+                    .children(council_bears)
+                    .children(shelves.map(|shelves| chips_on_edge(shelves, chips_place)))
                     .child(
                         div()
                             .relative()
@@ -3195,6 +3189,7 @@ impl Render for Composer {
                                     window.prevent_default();
                                 }),
                             )
+                            .children(council_strip)
                             .children(token_card)
                             .children(cloud_card)
                             .children(limit)
@@ -3234,6 +3229,40 @@ impl Render for Composer {
             )
             .children(self.render_peek(cx))
     }
+}
+
+/// The folder's action chips on the box's edge, overlapping its border, so the
+/// two read as one piece. Measured for the tour's Patches step, and into
+/// `place` for a council's bears.
+fn chips_on_edge(shelves: impl IntoElement, place: Option<Rc<Cell<Bounds<Pixels>>>>) -> Div {
+    let chips = div()
+        .relative()
+        .flex_none()
+        .child(shelves)
+        .children(crate::tour::mark(
+            threadbear_core::tour::Target::ActionChips,
+        ))
+        .children(place.map(measured));
+    div()
+        .px(px(style::COMPOSER_RADIUS))
+        .mb(gpui_kit::px(-0.5))
+        .child(h_flex().child(chips))
+}
+
+/// Keeps where its parent, which should be `relative()`, was drawn. One that
+/// moved draws again, for what was laid out by it.
+fn measured(place: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if place.replace(bounds) != bounds {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
 }
 
 /// A text box with no frame and none of the kit's padding inside it, so its

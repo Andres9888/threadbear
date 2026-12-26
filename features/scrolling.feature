@@ -48,6 +48,28 @@ Feature: The transcript's scrolling
     Then the view isn't at the bottom
     And what I was reading is still on screen
 
+  # What the search's rows for what was said will do. Nothing in the app does
+  # it yet, so the script opens the thread at the event itself.
+  @transcript.list @long-thread
+  Scenario: A thread opened at an old tool result goes back to it and lights it
+    When the thread "A very long thread" is opened at the result of call "c3"
+    Then the work around call "c3" is open and it's lit and on screen
+    And the view isn't at the bottom
+
+  @transcript.list @long-thread
+  Scenario: Going to an old event in the thread that's already open
+    When I open the thread "A very long thread"
+    And the thread "A very long thread" is opened at the result of call "c3"
+    Then the work around call "c3" is open and it's lit and on screen
+
+  @transcript.list @long-thread @slow-pages
+  Scenario: Leaving a thread on its way back to an old event drops the event
+    When the thread "A very long thread" is opened at the result of call "c3"
+    And I open the thread "Add dark mode to the dashboard"
+    And the older pages have had time to come in
+    And I open the thread "A very long thread"
+    Then the view stays at the thread's newest rows, with nothing lit
+
   # A real wheel's events come through the window server, which a script can't
   # stand in for. desktop/gpui/src/rows/list_wheel_tests.rs replays a notch as
   # Mike's wheel sent it, smoothed by his Mikey Mouse tool (27 Nov), through

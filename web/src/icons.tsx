@@ -121,6 +121,11 @@ export const ArrowUp = () => (
     <path d="M8 13.5v-11M3.5 7 8 2.5 12.5 7" />
   </svg>
 );
+export const ArrowDown = () => (
+  <svg {...base}>
+    <path d="M8 2.5v11M3.5 9 8 13.5 12.5 9" />
+  </svg>
+);
 export const ArrowUpRight = () => (
   <svg {...base}>
     <path d="M4 12 12 4M5.5 4H12v6.5" />

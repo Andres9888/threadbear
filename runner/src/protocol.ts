@@ -48,6 +48,13 @@ export function isPermissionMode(v: unknown): v is PermissionMode {
   return typeof v === 'string' && (PERMISSION_MODES as readonly string[]).includes(v);
 }
 
+// What the main Mac's app can switch another runner's thread to (backend API
+// 187). Not Plan first, whose plan is approved on a card of that thread's own.
+export const REMOTE_ACCESS_MODES = ['full', 'auto', 'ask'] as const satisfies readonly PermissionMode[];
+export function isRemoteAccessMode(v: unknown): v is (typeof REMOTE_ACCESS_MODES)[number] {
+  return typeof v === 'string' && (REMOTE_ACCESS_MODES as readonly string[]).includes(v);
+}
+
 // A new thread's mode in a `create` command another runner takes through
 // the backend (docs/protocol/runners.md, "Other runners' threads through the
 // backend"). Plan first goes as Ask with `plan: true`: a runner or backend
@@ -279,8 +286,12 @@ export type CouncilProgress = {
   round?: number;
   finishing?: true;
   canFinish?: true;
-  models: { name: string; status: string; active?: true; out?: true }[];
+  models: { name: string; status: string; pose?: CouncilPose; active?: true; out?: true }[];
 };
+// What a model's bear is doing over the message box (docs/protocol/threads.md,
+// "A council"): each names a picture in shared/art/council, but `arguing`,
+// which goes between `sitting` and `talking`.
+type CouncilPose = 'writing' | 'sitting' | 'arguing' | 'holding' | 'measuring' | 'judging' | 'asleep';
 
 export type CloudStartStep = 'setup' | 'starting' | 'github' | 'failed';
 export type ThreadSummary = {

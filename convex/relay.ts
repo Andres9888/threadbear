@@ -296,6 +296,8 @@ export const remoteThread = query({
 // so a message it sends isn't marked as the phone's (phone.ts never sets it).
 // The modes a new thread can start on (runner/src/protocol.ts, PERMISSION_MODES).
 const PERMISSION_MODES = ['full', 'ask', 'auto', 'plan'] as const;
+// The ones an `update` can switch a thread to (runner/src/protocol.ts, REMOTE_ACCESS_MODES).
+const REMOTE_ACCESS_MODES = ['full', 'auto', 'ask'] as const;
 // The effort levels a thread update may set (runner/src/protocol.ts, EFFORT_LEVELS).
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 // press and slashCommands (API 68): a reply button and the slash command
@@ -448,6 +450,15 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
       out = pick(a, ['approvalId', 'decision', 'message', 'answers', 'secret', 'sealed']);
       break;
     case 'update':
+      // Its access (API 187), the user's own pick in the app: alone, so
+      // nothing rides on it, and never an agent's.
+      if (a.permissionMode !== undefined) {
+        if (a.by !== undefined) throw bad("only the user changes the access of another machine's thread");
+        if (!REMOTE_ACCESS_MODES.includes(a.permissionMode as never)) throw bad(`permissionMode must be one of ${REMOTE_ACCESS_MODES.join(', ')}`);
+        if (Object.keys(a).some((k) => k !== 'permissionMode' && a[k] !== undefined)) throw bad('an update changes one thing');
+        out = { permissionMode: a.permissionMode };
+        break;
+      }
       // A login, model or effort change (API 77; effort from API 112): the
       // composer's pickers and the limit box's Continue now on, for a thread
       // on another runner. They go together, as one threads.update there,

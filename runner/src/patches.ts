@@ -54,7 +54,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { loginShell } from './system-tools.ts';
-import { CLICKS_ONLY_NOTE, clicksOnly, IS_WINDOWS, realPathSync } from './platform.ts';
+import { isDirectory } from './fsutil.ts';
+import { looksRunnable } from './script-trust.ts';
+import { CLICKS_ONLY_NOTE, clicksOnly, IS_WINDOWS, realPath, realPathSync } from './platform.ts';
 import type { Action, Hook, ImageRef, Panel, PanelItem, PatchInfo } from './protocol.ts';
 import { LIMITS } from './protocol.ts';
 import { imageRefFor } from './media.ts';
@@ -62,7 +64,7 @@ import { FolderCache } from './folder-cache.ts';
 import { hasLineBreak, stripEnvComment } from './linear-text.ts';
 import { automaticCommand, liveCommandProblem, patchFolderOf, TRUST_ALL, worktreeOf, type PatchGate } from './patch-trust.ts';
 import { folderHolding, isWorktreeJson, parseWorktreeJson, readWorktreeJsonBytes, WORKTREE_JSON_ID, worktreeJsonIn } from './worktree-json.ts';
-import { realpath, repoTop } from './module-scan.ts';
+import { realpath, repoTop, isFile } from './module-scan.ts';
 import { digestOf } from './trusted-fs.ts';
 import { patchUrl } from './patch-imports.ts';
 import { sealStartupEnv } from './startup-env.ts';
@@ -102,7 +104,9 @@ type LoadedPatch = { info: PatchInfo; panels: Panel[]; actions: Action[]; hooks:
 // branch landed by a squashed PR never counts as merged here.
 // `setupRun` and `teardownRun` are `setup` and `teardown` as they run, for
 // a patch trusted by its hash (bindAutomatic); absent, they run as written.
-type WorktreeConfig = { setup?: string; check?: string; teardown?: string; keep?: string[]; setupRun?: string; teardownRun?: string; heldSetup?: string };
+// `heldSetup` is a setup the runner doesn't run (platform.ts, clicksOnly): the
+// thread's agent is asked to, unless `heldProblem` says why not.
+type WorktreeConfig = { setup?: string; check?: string; teardown?: string; keep?: string[]; setupRun?: string; teardownRun?: string; heldSetup?: string; heldProblem?: string };
 
 // A folder of one of the thread's projects.
 export type ProjectFolder = { folder: string; projectId: string };
@@ -633,7 +637,7 @@ function bindAutomatic(loaded: LoadedPatch, file: string, files: string[], block
   // patch runs by itself. Its hooks, setup and teardown go, not just their
   // bound form: one without it runs as written (runner/patches.ts).
   const quiet = Boolean(hash) && clicksOnly();
-  const skipped = quiet && (loaded.hooks.length > 0 || Boolean(loaded.worktree?.setup || loaded.worktree?.teardown));
+  const skipped = quiet && (loaded.hooks.length > 0 || Boolean(loaded.worktree?.teardown));
   const hooks: Hook[] = [];
   for (const hook of quiet ? [] : loaded.hooks) {
     const bound = automaticCommand(hook.command, folder, files, blocked);
@@ -652,9 +656,14 @@ function bindAutomatic(loaded: LoadedPatch, file: string, files: string[], block
   });
   let worktree = loaded.worktree;
   if (quiet && worktree) {
-    // `heldSetup`, so a new worktree's thread is told its setup didn't run.
+    // Kept aside for the thread's agent to run (setUpWorktree). Not held to
+    // automaticCommand's rule, which is for what runs with nobody there: on
+    // Windows that refuses any script that runs npm. But a file it names has
+    // to be one that was approved: the look at what it runs stops at npm
+    // (Codex's review, 25 Dec 2026).
     const { setup, teardown: _teardown, ...rest } = worktree;
-    worktree = { ...rest, ...(setup ? { heldSetup: setup } : {}) };
+    const unseen = setup ? uncoveredFile(setup, folder, files) : undefined;
+    worktree = { ...rest, ...(setup ? { heldSetup: setup } : {}), ...(unseen ? { heldProblem: `trusting its patch doesn't cover ${unseen}. Write it as ./${unseen}, or put the steps in one script.` } : {}) };
   }
   if (worktree?.setup) {
     const bound = automaticCommand(worktree.setup, folder, files, blocked);
@@ -677,6 +686,30 @@ function bindAutomatic(loaded: LoadedPatch, file: string, files: string[], block
     tool: loaded.appliesTo !== undefined,
   });
   return { ...loaded, ...(skipped ? { info: { ...loaded.info, liveError: CLICKS_ONLY_NOTE } } : {}), actions, hooks, ...(worktree ? { worktree } : {}) };
+}
+
+// A script inside the repo that a command names and `files` (what was hashed)
+// doesn't have, as the command would write it from `folder`. Looked for from
+// each folder it names too (`cd web && node setup.mjs`), and as node finds
+// one (`node scripts/setup`). A data file (`cp .env.example .env`) is no
+// script, and never hashed.
+function uncoveredFile(command: string, folder: string, files: string[]): string | undefined {
+  const known = new Set(files.map((f) => realPath(f)));
+  const top = realPath(folder);
+  const quoted = [...command.matchAll(/"([^"]+)"|'([^']+)'/g)].map((m) => m[1] ?? m[2]!);
+  const words = [...new Set([...quoted, ...command.split(/[\s"'`;&|()<>=]+/)])].filter(Boolean);
+  const from = [folder, ...words.map((w) => path.resolve(folder, w)).filter((d) => isInside(d, folder) && isDirectory(d))];
+  for (const dir of from) {
+    for (const word of words) {
+      for (const ext of ['', '.js', '.mjs', '.cjs', '.ts']) {
+        const at = path.resolve(dir, word + ext);
+        if (!isFile(at) || !looksRunnable(at)) continue;
+        const real = realPath(at);
+        if (isInside(real, top) && !known.has(real)) return path.relative(folder, at).split(path.sep).join('/');
+      }
+    }
+  }
+  return undefined;
 }
 
 // Whether `key` is defined as an accessor (getter/setter) on `obj` or ANY

@@ -1,8 +1,10 @@
-// A running council's stage bar (protocol threads.md, "A council"), as the
-// Mac and the phones draw it: four dots on a line with the stage it's at
-// lit, a line per model, the minutes so far, and Finish now and Stop, which
-// send `/council finish` and `/council stop` as typing them would. Mike
-// picked it on 20 Dec 2026 over a live group chat and a note per stage.
+// A running council over the message box (protocol threads.md, "A council"),
+// as the Mac and the phones draw it: a bear for each model behind the box
+// (council-bears.ts), and in the box's top four dots on a line with the
+// stage it's at lit, the minutes so far, and Finish now and Stop, which send
+// `/council finish` and `/council stop` as typing them would. Mike picked
+// the stages on 20 Dec 2026 over a live group chat and a note per stage, and
+// the bears on 25 Dec over a round table and a small table from above.
 
 export type CouncilBar = {
   stage: string;
@@ -10,7 +12,7 @@ export type CouncilBar = {
   round?: number;
   finishing?: boolean;
   canFinish?: boolean;
-  models: { name: string; status: string; active?: boolean; out?: boolean }[];
+  models: { name: string; status: string; pose?: string; active?: boolean; out?: boolean }[];
 };
 
 export type CouncilPress = 'finish' | 'stop';

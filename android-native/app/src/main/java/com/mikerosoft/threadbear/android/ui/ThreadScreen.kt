@@ -213,6 +213,8 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
                         }
                     },
                     onStop = { model.stop(threadId) },
+                    council = thread.council?.takeIf { thread.archivedAt == null },
+                    onCouncil = { press, failed -> vm.send(press.command, onFailed = { failed() }) },
                 )
             }
         },
@@ -621,24 +623,9 @@ private fun Transcript(
     }
 }
 
-/**
- * Below the newest message: what the thread is doing, or the card waiting on
- * Mike, then a running council's stage bar, just above the message box as on
- * the Mac and the iPhone.
- */
+/** Below the newest message: what the thread is doing, or the card waiting on Mike. */
 @Composable
 private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<PhoneMessage>, nothingOnItsWay: Boolean, live: Boolean, leave: () -> Unit) {
-    Column {
-        StatusCardBody(vm, thread, messages, nothingOnItsWay, live, leave)
-        thread.council?.takeIf { thread.archivedAt == null }?.let { council ->
-            Spacer(Modifier.height(10.dp))
-            CouncilBar(council) { press, failed -> vm.send(press.command, onFailed = { failed() }) }
-        }
-    }
-}
-
-@Composable
-private fun StatusCardBody(vm: ThreadViewModel, thread: PhoneThread, messages: List<PhoneMessage>, nothingOnItsWay: Boolean, live: Boolean, leave: () -> Unit) {
     val model = LocalModel.current
     val signals = LocalSignals.current
     val colors = MaterialTheme.colorScheme

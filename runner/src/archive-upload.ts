@@ -178,8 +178,9 @@ export type TextSource = {
   // `named`: threads still to be sent again for a tool's name that isn't one
   // (ArchiveIndex.namedLeft), or that they aren't listed yet; none said while the index can't.
   // `owing`: threads still to be looked at for the values to be made sure of (ArchiveIndex.owing);
-  // `unread`: some of those are still being read.
-  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number; named?: number | 'unlisted'; owing?: number; unread?: boolean }>;
+  // `unread`: some of those are still being read;
+  // `uncut`: threads whose cuts couldn't be taken out of the index, asked while that's to be made sure of.
+  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number; named?: number | 'unlisted'; owing?: number; unread?: boolean; uncut?: string[] }>;
   findNamed(after: number): Promise<number | undefined>;
   takeNamed(most: number, not: string[]): Promise<{ id: string; redo: number }[]>;
   // Convex won't take the thread (remembered), or, undefined, it will.
@@ -549,7 +550,7 @@ export class ArchiveUploader {
     }
     for (const [id, until] of this.closedUntil) if (until <= now) this.closedUntil.delete(id);
     const { sweep } = this;
-    const { threads, excluded, uncleared, holdMs, named, owing, unread } = await this.deps.source.state();
+    const { threads, excluded, uncleared, holdMs, named, owing, unread, uncut } = await this.deps.source.state();
     const holdUntil = holdMs !== undefined ? now + holdMs : undefined;
     // Threads no longer in the index (deleted, private, moved away) aren't being worked on here.
     const inIndex = new Set(threads.map((t) => t.id));
@@ -587,6 +588,12 @@ export class ArchiveUploader {
         this.skip(t.id, (e as Error)?.message ?? String(e));
         left.add(t.id);
       }
+    }
+    // What the index has of one is what was cut: none of it goes either.
+    for (const id of uncut ?? []) {
+      if (!inIndex.has(id)) continue;
+      notReady.add(id);
+      left.add(id);
     }
     if (sweep) this.noteLeft(sweep, { threads, excluded, marks, left, part: part.size, values: unread === true, clean, recheck, owing, held: holdUntil !== undefined, now });
     // Only now, so that a thread's own drops (a secret learned while nothing was shared, say) come before a word of sharing too.

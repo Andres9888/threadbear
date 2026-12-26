@@ -37,6 +37,7 @@ use threadbear_core::reducer::{
     cost_text, duration, short_tokens, AgentHeader, Pending, PlanEntry, PlanStatus, PlanSummary,
     Row, RowContent, TextItem, TurnCompletion, TurnErrorKind, TurnOutcome, TurnTokens, UserMessage,
 };
+use threadbear_core::seek::{Seek, Stopped};
 
 /// A `thread:` link was clicked: the app opens that thread.
 pub struct OpenThreadRequest(pub String);
@@ -89,9 +90,14 @@ pub(crate) struct RowsState {
     /// Each message row that's lifted in this pane, so one drawn again
     /// doesn't lift twice.
     pub(crate) lifted: HashSet<String>,
-    /// Where to come back to once older pages have brought its row in: the
-    /// pane is new each time a thread opens, with only the newest page.
-    pub(crate) pending_restore: Option<ScrollMemory>,
+    /// Where to go once older pages have brought its row in: the pane is new
+    /// each time a thread opens, with only the newest page.
+    pub(crate) pending_place: Option<Place>,
+    /// It stopped short of the event it was going to, for the app to say.
+    pub(crate) seek_stopped: Option<Stopped>,
+    /// The row just put at the top of the view is to sit a third of the way
+    /// down it, a frame from now (`ThreadPane::show_step`).
+    pub(crate) lower_top_row: bool,
     /// Each gap row's words as last drawn, by row id, for `dump` (work.rs).
     #[cfg(feature = "automation")]
     pub(crate) gap_labels: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -107,6 +113,15 @@ pub struct ScrollMemory {
     pub pinned: bool,
     pub anchor_id: Option<String>,
     pub offset: f32,
+}
+
+/// A place in a thread that may be in an older page than the pane has.
+#[derive(Clone, Debug)]
+pub(crate) enum Place {
+    /// Where it was being read.
+    Read(ScrollMemory),
+    /// An event search found (`ThreadPane::open_at`).
+    Event(Seek),
 }
 
 static SCROLL_MEMORY: LazyLock<Mutex<HashMap<String, ScrollMemory>>> =

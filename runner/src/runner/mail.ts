@@ -63,6 +63,20 @@ export function splitNotice(notice: string | undefined): { notIt?: string; rest?
   return { ...(notIt ? { notIt } : {}), ...(rest ? { rest } : {}) };
 }
 
+// Asks a thread's agent to run its new worktree's setup, where the runner
+// doesn't (askAgentToSetUp, runner/worktrees.ts).
+const SET_UP = '[Threadbear] First, set up this new worktree: ';
+export function setupNotice(command: string, folder: string): string {
+  return `${SET_UP}Threadbear doesn't run a project's setup by itself on Windows, so run it before anything else. The folder to run it in: "${folder}". The command, exactly: \`${command}\` (a .sh script needs Git Bash). It's the project's own setup, from a patch the user has trusted. If you can't run commands yet (Plan first), do it as soon as you can. If a sandbox blocks it, ask for approval to run it outside the sandbox. If that's refused, or the setup fails, say so in a line of your reply and carry on with the message.`;
+}
+
+// What of a pending notice a slash command waits for: not a setup to run,
+// which goes with the next message and says nothing about where the thread is.
+export function holdsCommand(notice: string | undefined): string | undefined {
+  const rest = splitNotice(notice).rest?.split('\n\n').filter((p) => !p.startsWith(SET_UP)).join('\n\n');
+  return rest || undefined;
+}
+
 // The record's notice replaced by one about where it has moved to, with what
 // it was told to forget kept in front (runner/worktrees.ts).
 export function movedNotice(notice: string | undefined, moved?: string): string | undefined {

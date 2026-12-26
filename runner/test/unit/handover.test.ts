@@ -97,6 +97,7 @@ test('a thread a draining runner has let go is "handing over", not "not found", 
   h.adapter.last.result('completed');
   await h.runner.beginDrain([], { onHandedOver: () => {}, backgroundMs: 30 * MIN });
   assert.equal(h.runner.has(idle.id), false);
+  assert.deepEqual([h.runner.handedOn(idle.id), h.runner.handedOn('other')], [true, false]);
   const handingOver = (e: unknown) => e instanceof RpcError && e.code === ErrorCode.busy && e.message.startsWith('The runner is handing over to a new one');
   assert.throws(() => h.runner.update({ threadId: idle.id, effort: 'high' }), handingOver);
   assert.throws(() => h.runner.get(idle.id), handingOver);
@@ -1324,7 +1325,10 @@ test('Peers use the same connector with or without the drain auth marker', async
   await peers.connectAll();
   peers.startAdopting();
   assert.deepEqual(attempts, [[1, 't'], [2, 't']]);
+  // This runner's own handover: no longer its threads, but it still knows they were (THREADBEAR-3K).
+  assert.deepEqual([peers.owns('t-old'), peers.leftBehind('t-old')], [true, false]);
   peers.close();
+  assert.deepEqual([peers.owns('t-old'), peers.leftBehind('t-old'), peers.leftBehind('t-new'), peers.leftBehind('other')], [false, true, true, false]);
 });
 
 test('connectDrain authenticates a drain server and rejects a primary', async (t) => {

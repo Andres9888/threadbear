@@ -96,7 +96,7 @@ impl Composer {
         if key == PaletteKey::Escape {
             self.emoji_picker.dismissed = Some(typed.start);
         } else if let Some(emoji) =
-            mentions::handle_key(key, &found, &mut self.emoji_picker.picker, "")
+            mentions::handle_key(key, &found, &mut self.emoji_picker.picker, typed.start)
         {
             self.pick_emoji(emoji, window, cx);
         } else if let Some(index) = mentions::picked(&found, &self.emoji_picker.picker)

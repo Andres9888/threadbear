@@ -2509,6 +2509,14 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
     }
   };
+  // The sidebar's search in what was said (docs/protocol/threads.md, "Searching what was said").
+  methods['threads.said'] = (p, by) => {
+    if (!by?.user || by.conn === undefined) throw new RpcError(ErrorCode.notAllowed, "Searching from the sidebar is the user's, in Threadbear.");
+    const { query, limit } = (p ?? {}) as Record<string, unknown>;
+    if (typeof query !== 'string' || !query.trim() || query.length > 500) throw new RpcError(ErrorCode.badParams, 'query must be the words to look for, 500 characters at most');
+    if (limit !== undefined && (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > 50)) throw new RpcError(ErrorCode.badParams, 'limit must be a whole number from 1 to 50');
+    return archiveSearch ? archiveSearch.said(by.conn, query, limit as number | undefined) : { threads: [], off: 'experiment' };
+  };
   // tb archive search (docs/protocol/connection.md, "archive.compare"): the
   // search in Convex against this computer's own (API 178).
   methods['archive.compare'] = async (p) => {
@@ -3167,7 +3175,7 @@ async function main(): Promise<void> {
       return newCloudStart();
     },
     gate: new CallerGate({ runner, remote: peers, schedules: scheduler, images: runner.importQuota }),
-    callerOf: (sock) => threadOfSocket(sock, { registry, known: (id) => runner.has(id) || peers.owns(id), legacyDraining: (id) => !runner.has(id) && peers.legacyThread(id), log, own, keyOf: (id) => makeThreadKey(token, id), includeOwnerPids: true }),
+    callerOf: (sock) => threadOfSocket(sock, { registry, known: (id) => runner.has(id) || peers.owns(id), legacyDraining: (id) => !runner.has(id) && peers.legacyThread(id), leaving: (id) => peers.leftBehind(id) || runner.handedOn(id), log, own, keyOf: (id) => makeThreadKey(token, id), includeOwnerPids: true }),
     isDrainingPid: (pid) => peers.status().some((p) => p.pid === pid) || listDrainInfos(cfg.home).some((p) => p.pid === pid),
     updates: () => (draining ? undefined : runnerUpdates()),
     appHello: (build, app) => {

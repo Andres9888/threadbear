@@ -539,7 +539,7 @@ type TaskView = {
   builtin?: 'pressing';   // retired: only in lists from before badges came from views
   filter: Filter;
   sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
-  order?: Order;          // the Mac's: the exact order, when `sort` can't say it
+  order?: Order;          // the exact order, when `sort` can't say it
   group?: 'none' | 'status' | 'project' | 'priority';
   layout?: 'list' | 'columns' | 'calendar';  // the Mac's ('list' is its table); unset is the app's own
   badge?: 'red' | 'amber' | 'blue';  // the Tasks badge this view counts for
@@ -558,7 +558,7 @@ type AnyGroup = { any: Clause[] };     // holds when one of its 2 to 6 clauses d
 type AllGroup = { all: Clause[] };     // holds when all of its 2 to 6 clauses do
 ```
 
-`order` is one the desktop table's headings give that `sort` has no word
+`order` is one the Tasks list's headings give that `sort` has no word
 for: `title`, `status`, `tags`, `project` or `threads`, or one of those,
 `due`, `priority` or `changed` turned round (`titleReversed`, `dueReversed`). `sort` is
 then the nearest it has (`due` for `dueReversed`, else `added`), which is
@@ -568,7 +568,9 @@ it keeps the field as it is but may save another `sort`, which then wins.
 Tasks with nothing to sort by come last whichever way it goes, and ties are
 newest added first. `status` goes Needs you, then In progress, Waiting, Up
 next, To do, Backlog, Done, Dropped; `tags` and `project` go by the words the row
-shows. The website and the phones use `sort`.
+shows. shared/cases/task-table.json has every order.
+The phones read `order` too, but never change a view: sorting one there lasts
+until the app closes.
 
 `icon` is picked by hand in the desktop's left bar (Change icon). Unset, not
 a string or a name the app has no drawing of, the view shows its automatic

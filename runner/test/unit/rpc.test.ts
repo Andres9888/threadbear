@@ -11,7 +11,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import fs from 'node:fs';
-import { authProof, isNonce, newNonce } from '../../src/rpc-auth.ts';
+import { authProof, isNonce, newNonce, threadKey } from '../../src/rpc-auth.ts';
+import { CallerGate } from '../../src/rpc-gate.ts';
 import { scheduledSendMethods } from '../../src/handover.ts';
 
 test('the draining server queues scheduled messages with their origin and rejects a moved thread', async () => {
@@ -1097,4 +1098,48 @@ test('threads.send passed on to another Mac is refused here when its sender was 
     await assert.rejects(c.call('threads.send', { threadId: 'far-thread', text: 'lowered', sender: { threadId: sender.id, mode: 'auto' } }), /less access now/);
     assert.deepEqual(relayed, ['threads.send'], 'not passed on');
   } finally { c.close(); await server.close(); }
+});
+
+// The relay refuses an access change marked an agent's (relay.test.ts): here,
+// that every one a thread's own key sends is marked, whatever it claims, and
+// that the user's gets there as picked.
+test("an access change for another runner's thread is marked an agent's from any thread's key, and never from the app", async () => {
+  const relayed: Record<string, unknown>[] = [];
+  const relay = {
+    owns: (id: string) => id === 'far',
+    ownerOf: () => 'mini',
+    call: (_id: string, _method: string, p: Record<string, unknown>) => { relayed.push(p); return Promise.resolve({ thread: {} }); },
+    create: () => Promise.resolve({}),
+    listFolder: () => Promise.resolve({}),
+    logins: () => Promise.resolve({}),
+  };
+  const h = makeHarness();
+  const server = new RpcServer({ host: '127.0.0.1', port: 0, token: TOKEN, runner: h.runner, log: nullLogger, relay, gate: new CallerGate({ runner: h.runner }) });
+  const { port } = await server.listen();
+  const url = `ws://127.0.0.1:${port}/rpc`;
+  const app = await RunnerClient.connect(url, TOKEN);
+  try {
+    await app.call('threads.update', { threadId: 'far', permissionMode: 'full' });
+    assert.deepEqual(relayed.splice(0), [{ threadId: 'far', permissionMode: 'full' }]);
+    // Shown on another machine, but here by the time the pick lands: its email hold stays.
+    const moved = h.runner.create({ text: 'moved', accountId: 'claude-3', permissionMode: 'ask' }).thread;
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    await tick();
+    h.runner.threads.get(moved.id)!.rec.outside = { source: 'email', since: '2026-12-25T00:00:00.000Z' } as never;
+    await assert.rejects(app.call('threads.update', { threadId: moved.id, permissionMode: 'full', runnerId: 'mini' }), /isn't on the runner it shows/);
+    assert.ok(h.runner.get(moved.id).outside);
+    await app.call('threads.update', { threadId: moved.id, permissionMode: 'auto', runnerId: null });
+    assert.equal(h.runner.get(moved.id).permissionMode, 'auto');
+    for (const own of ['full', 'auto', 'ask'] as const) {
+      const me = h.runner.create({ text: own, accountId: 'claude-3', permissionMode: own }).thread;
+      const agent = await RunnerClient.connect(url, threadKey(TOKEN, me.id), { threadId: me.id });
+      try {
+        for (const permissionMode of ['full', 'ask']) await agent.call('threads.update', { threadId: 'far', permissionMode, byAgent: false }).catch(() => undefined);
+      } finally { agent.close(); }
+      const got = relayed.splice(0);
+      assert.ok(got.every((p) => p.byAgent === true), `${own}: ${JSON.stringify(got)}`);
+      if (own !== 'full') assert.deepEqual(got, [], 'below Full access it stops at the gate');
+    }
+  } finally { app.close(); await server.close(); }
 });

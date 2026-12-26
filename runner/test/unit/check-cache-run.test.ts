@@ -77,9 +77,9 @@ function checkout() {
   return { root, home, put, records, remove };
 }
 
-function run(c: { root: string, home: string }, flags: string[] = ['--quick'], extra: NodeJS.ProcessEnv = {}) {
+function run(c: { root: string, home: string }, flags: string[] = ['--quick'], extra: NodeJS.ProcessEnv = {}, changed = ['runner/src/one.ts']) {
   const list = path.join(c.root, '.changed');
-  fs.writeFileSync(list, 'runner/src/one.ts\n');
+  fs.writeFileSync(list, `${changed.join('\n')}\n`);
   const env: NodeJS.ProcessEnv = {
     ...process.env, PATH: `${path.join(c.root, 'bin')}:${process.env.PATH}`,
     THREADBEAR_CHECK_CHANGED_FILE: list, THREADBEAR_NODE: process.execPath, TMPDIR: c.home, HOME: c.home,
@@ -332,6 +332,60 @@ test('a broken shim on PATH falls through to the next answering cargo on PATH', 
     assert.match(line(r.out, 'desktop core tests'), /^ok/, r.out);
     assert.ok(fs.existsSync(used), 'the cargo further down PATH ran the desktop steps');
     assert.match(fs.readFileSync(used, 'utf8'), /--locked --no-fail-fast/);
+  } finally {
+    c.remove();
+  }
+});
+
+test("a RUSTUP_TOOLCHAIN the terminal has set doesn't replace the Rust main pins", () => {
+  const c = checkout();
+  try {
+    const used = path.join(c.home, 'toolchains-used');
+    c.put('bin/cargo', `#!/bin/bash\necho "\${RUSTUP_TOOLCHAIN-none}" >>${JSON.stringify(used)}\n`, 0o755);
+    c.put('bin/npm', '#!/bin/bash\n[ "$1" != --version ] || echo "10.9.4"\nexit 0\n', 0o755);
+    const r = run(c, ['--quick'], { PATH: pathWithoutCargo(path.join(c.root, 'bin')), RUSTUP_TOOLCHAIN: '1.100.1' });
+    assert.equal(r.status, 0, r.out);
+    assert.match(line(r.out, 'desktop core tests'), /^ok/, r.out);
+    assert.deepEqual([...new Set(fs.readFileSync(used, 'utf8').trim().split('\n'))], ['none']);
+  } finally {
+    c.remove();
+  }
+});
+
+test("another Rust's tools first on the PATH don't check desktop/ for the pinned cargo, and only its steps see the change", () => {
+  const c = checkout();
+  try {
+    const used = path.join(c.home, 'tools-used');
+    const paths = path.join(c.home, 'test-path');
+    const says = (what: string) => `#!/bin/bash\n[ "$1" = --version ] || echo "${what}" >>${JSON.stringify(used)}\n`;
+    c.put('rust-toolchain.toml', '[toolchain]\nchannel = "1.99.1"\n');
+    c.put('bin/npm', '#!/bin/bash\n[ "$1" != --version ] || echo "10.9.4"\nexit 0\n', 0o755);
+    c.put('runner/test/unit/two.test.ts', `import { test } from 'node:test';\nimport fs from 'node:fs';\ntest('path', () => fs.writeFileSync(${JSON.stringify(paths)}, process.env.PATH ?? ''));\n`);
+    // mise's shims, for a newer Rust, come first.
+    c.put('bin/cargo', '#!/bin/bash\necho "cargo 1.100.1"\n', 0o755);
+    const tools = ['cargo-clippy', 'cargo-fmt', 'rustc'];
+    for (const t of tools) c.put(`bin/${t}`, says(`shim ${t}`), 0o755);
+    const pinned = path.join(c.home, '.cargo', 'bin');
+    fs.mkdirSync(pinned, { recursive: true });
+    const putPinned = (name: string, text: string) => fs.writeFileSync(path.join(pinned, name), text, { mode: 0o755 });
+    putPinned('rustup', '#!/bin/bash\n');
+    // As the real cargo does it: `cargo x` is the PATH's first cargo-x.
+    putPinned('cargo', '#!/bin/bash\ncase "$1" in\n--version) echo "cargo 1.99.1" ;;\nclippy|fmt) exec "cargo-$1" "$@" ;;\n*) exec rustc "$@" ;;\nesac\n');
+    for (const t of tools) putPinned(t, says(`pinned ${t}`));
+    const r = run(c, ['--quick'], { PATH: pathWithoutCargo(path.join(c.root, 'bin')) }, ['runner/src/one.ts', 'desktop/.keep']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual([...new Set(fs.readFileSync(used, 'utf8').trim().split('\n'))].sort(), tools.map((t) => `pinned ${t}`).sort(), r.out);
+    assert.doesNotMatch(fs.readFileSync(paths, 'utf8'), /cargo-tools/, "the runner's tests keep the PATH they had");
+    // Found through the shared targets' wrapper, it's the cargo that runs.
+    fs.rmSync(used);
+    c.put('wrap/shared-cargo/cargo', '#!/bin/bash\nexec "$THREADBEAR_SHARED_CARGO_REAL" "$@"\n', 0o755);
+    const wrapped = run(c, ['--quick', '--fresh', '--only', 'desktop lint'], {
+      PATH: pathWithoutCargo(path.join(c.root, 'wrap', 'shared-cargo'), path.join(c.root, 'bin')),
+      THREADBEAR_SHARED_CARGO_BASE: path.join(c.home, 'shared'), THREADBEAR_SHARED_CARGO_REAL: path.join(pinned, 'cargo'),
+    }, ['desktop/.keep']);
+    assert.equal(wrapped.status, 0, wrapped.out);
+    assert.match(fs.readFileSync(used, 'utf8'), /pinned cargo-clippy/, wrapped.out);
+    assert.doesNotMatch(fs.readFileSync(used, 'utf8'), /shim/, wrapped.out);
   } finally {
     c.remove();
   }

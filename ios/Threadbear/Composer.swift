@@ -1,6 +1,13 @@
 import SwiftUI
 import ThreadbearKit
 
+/// The height a thread and its message box share, which shrinks as the
+/// keyboard comes up. An object the box alone reads, so the thread isn't drawn
+/// again each time it changes.
+@MainActor @Observable final class ComposerRoom {
+    var height: CGFloat?
+}
+
 /// The text box at the bottom of a thread: type or dictate, add or paste
 /// photos, then send. The mic is the new thread sheet's (Mike wanted it on
 /// replies too, 7 Nov), beside Send so a thumb finds both.
@@ -25,6 +32,13 @@ struct Composer: View {
     var running = false
     var stopping = false
     var onStop: (() -> Void)? = nil
+    /// The council running in the thread: its bears stand on the box, and its
+    /// stages and buttons go in a strip at the top of it.
+    var council: PhoneCouncil? = nil
+    /// Finish now or Stop on it; false when it couldn't go.
+    var onCouncil: (PhoneCouncil.Press) async -> Bool = { _ in false }
+    /// How much of the screen there is for the thread and this box.
+    var room: ComposerRoom? = nil
     /// Returns whether it went, so a failed send keeps the text.
     var onSend: (String, [PickedPhoto]) async -> Bool
     @State private var photos: [PickedPhoto] = []
@@ -32,6 +46,8 @@ struct Composer: View {
     @State private var cursor = TextCursor()
     @State private var sending = false
     @State private var dictation = Dictation()
+    /// The box's height under a council's bears.
+    @State private var boxHeight: CGFloat = 0
 
     /// Each photo a chip in the words where it was put in, as on the Mac.
     private var words: PhotoWords { PhotoWords(text: $text, photos: $photos, adding: $adding, cursor: cursor) }
@@ -41,10 +57,30 @@ struct Composer: View {
         return canChangeModel || modelContext.effectiveModel != nil
     }
 
+    /// The bears leave for as long as they'd take the last of the thread off
+    /// the screen: the keyboard up on a small phone, or many lines typed.
+    private var fitsBears: Bool {
+        guard let height = room?.height else { return true }
+        return height - boxHeight >= 200
+    }
+
+    /// The command being typed, for the palette. A council's strip makes way
+    /// for it, as with the keyboard up both would push the box off the screen.
+    private var command: String? {
+        guard threadId != nil, model.canUseSlashCommands, !hearing else { return nil }
+        return SlashPalette.query(in: text)
+    }
+
+    /// The council's strip is the top of the box.
+    private var isTable: Bool { council != nil && command == nil }
+
     var body: some View {
         VStack(spacing: 7) {
+            if let council {
+                CouncilBarView(council: council, showsBears: fitsBears, showsStrip: command == nil, send: onCouncil)
+            }
             // Over the box while what's typed is a command being typed.
-            if let threadId, model.canUseSlashCommands, !hearing, let query = SlashPalette.query(in: text) {
+            if let threadId, let query = command {
                 SlashPaletteList(threadId: threadId, provider: provider, query: query) { command in
                     text = SlashPalette.fill(command, forArguments: !(command.argumentHint ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                 }
@@ -142,8 +178,18 @@ struct Composer: View {
         }
         .animation(.snappy(duration: 0.25), value: hearing)
         .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
+        .padding(.top, isTable ? 0 : 8)
+        .padding(.bottom, 8)
+        .background(isTable ? AnyShapeStyle(.clear) : AnyShapeStyle(.bar))
+        .backgroundPreferenceValue(CouncilTable.self) { strip in
+            if let strip {
+                GeometryReader { box in
+                    let top = box[strip].minY
+                    CouncilTableBackground(top: top)
+                        .onChange(of: box.size.height - top, initial: true) { boxHeight = $1 }
+                }
+            }
+        }
         .onAppear { Dictation.prepare() }
         .onDisappear { dictation.close() }
         #if DEBUG

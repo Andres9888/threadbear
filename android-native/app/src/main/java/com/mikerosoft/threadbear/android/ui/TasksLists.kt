@@ -65,7 +65,8 @@ import com.mikerosoft.threadbear.kit.TasksState
 import kotlinx.coroutines.launch
 
 /**
- * The List: every task full width under the sort's and group's headings,
+ * The List: every task full width under the group's headings, in the order
+ * the headings over it say ([TaskHeadings]), with what that goes by in bold,
  * subtasks folding under their parent. Swipe a row right to tick it off, left
  * for its due date, and hold it for the rest.
  */
@@ -168,9 +169,9 @@ private fun TaskListRow(row: TaskViewRow.Task, state: TasksState, actions: TaskA
             ) {
                 Box(Modifier.padding(top = 2.dp)) { TickButton(t, row.line.status, actions.store) }
                 TaskRowLabel(
-                    row.line, state, showsProjects = row.depth == 0,
+                    row.line, state, showsProjects = row.depth == 0, sort = state.sort,
                     modifier = Modifier.weight(1f).combinedClickable(onLongClick = { menu = true }) { actions.open(t) }
-                        .taskSemantics(row.line, state, actions) { menu = true }.heightIn(min = 48.dp).padding(start = 4.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
+                        .taskSemantics(row.line, state, actions, state.sort) { menu = true }.heightIn(min = 48.dp).padding(start = 4.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
                 )
                 row.open?.let { open ->
                     Box(Modifier.size(44.dp).clip(CircleShape).clickable { actions.store.flip(t.id) }, contentAlignment = Alignment.Center) {

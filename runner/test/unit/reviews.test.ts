@@ -8,7 +8,7 @@ import { makeHarness, tick } from '../helpers/fakes.ts';
 import { makePng } from '../helpers/png.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { pageSize, pageSizeFor, stills, withCharset } from '../../src/review-media.ts';
-import { PASSED_OVER_TAIL, fitReview, keepPictureMarkers, picturesOfPages, webLinksOnly } from '../../src/reviews.ts';
+import { PASSED_OVER_TAIL, fitReview, keepPictureMarkers, drawsOnlyByScript, picturesOfPages, webLinksOnly } from '../../src/reviews.ts';
 import type { ImageRef, ReviewDraft } from '../../src/protocol.ts';
 
 function fixture() {
@@ -490,6 +490,44 @@ test('a page that says its size keeps it, with a still in its shape; one that do
   const card=reviews[0]!.options[0]!.image;
   assert.equal(card.width!/card.height!,1.6);
   if(process.platform==='darwin') assert.deepEqual(asked,[{width:1280,height:800}]);
+});
+
+test('a page with nothing to see until its script runs is known from its HTML', () => {
+  const black='<!doctype html><meta charset="utf-8"><title>Tasks</title><style>.ph{background:#000}</style><body><div class="ph"></div><script>let open=false;draw("<p>Tasks</p>")</script>';
+  assert.equal(drawsOnlyByScript(black),true);
+  assert.equal(drawsOnlyByScript(black.replace('<div class="ph">','<div class="ph"><h1>Tasks</h1>')),false,'words of its own');
+  assert.equal(drawsOnlyByScript(black.replace('<div class="ph">','<div class="ph"><IMG src=a.png>')),false,'a picture of its own');
+  assert.equal(drawsOnlyByScript('<style>body{background:red}</style><div></div>'),false,'no script to wait for');
+  assert.equal(drawsOnlyByScript('<div title="a > b"></div><!-- Words --><noscript>On</noscript>&nbsp;<canvas></canvas><SCRIPT src="a.js"></SCRIPT>'),true);
+  assert.equal(drawsOnlyByScript('\u0130\u0130'.repeat(20).replace(/^/,'<div title="')+'"></div><script>1</script><p>Words</p>'),false,'letters that grow when lowered');
+  // What the parser sees, and what it can't follow counts as something to see.
+  assert.equal(drawsOnlyByScript("<script>const s = '</script'; go()</script><h1>Hello</h1>"),false);
+  assert.equal(drawsOnlyByScript("<script>1</script><div title=Mike's><h1>Tasks</h1></div>"),false);
+  assert.equal(drawsOnlyByScript('<script>1</script><!--><h1>Tasks</h1>'),false);
+  assert.equal(drawsOnlyByScript('<script>1</script><p>< 5 ms</p>'),false);
+  assert.equal(drawsOnlyByScript('<div></div><script>draw()'),false);
+  const start=Date.now();
+  for(const bit of ['<','<script>','<!--','<div "','<script','</script']) drawsOnlyByScript(bit.repeat(500_000));
+  assert.ok(Date.now()-start<3_000);
+});
+
+test('show_options asks once for the first state of a page only a script draws', async (t) => {
+  t.mock.method(stills,'sizedPage',()=>undefined);
+  t.mock.method(stills,'quickLook',()=>undefined);
+  const {h,thread}=fixture();
+  const page=path.join(h.home,'blank.html');
+  fs.writeFileSync(page,`${SIZED.replace(/<p>.*$/s,'')}<script>document.body.append('Tasks')</script>`);
+  const input={title:'Pages',options:[{id:'A',title:'A',path:page}]};
+  const tool=buildThreadbearTools(h.runner,thread.id).find(x=>x.name==='show_options')!;
+  const first=await tool.handler(input as never,{} as never);
+  assert.equal(first.isError,true);
+  assert.match(JSON.stringify(first),/blank\.html has nothing to see until a script runs/);
+  assert.equal(h.runner.listReviews(thread.id).reviews.length,0);
+  // The same file, however it's written.
+  input.options[0]!.path=`${h.home}/./blank.html `;
+  const second=await tool.handler(input as never,{} as never);
+  assert.equal(second.isError,undefined,'one only a script can draw is meant');
+  assert.equal(h.runner.listReviews(thread.id).reviews.length,1);
 });
 
 test('show_options asks once for the page when given a picture of it', async (t) => {

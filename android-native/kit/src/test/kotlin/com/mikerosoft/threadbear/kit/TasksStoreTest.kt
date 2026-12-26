@@ -223,6 +223,18 @@ class TasksStoreTest {
         assertEquals(TaskFilter.View("v_a") to "Mine", p.state.filter to p.state.title(p.state.filter))
         assertEquals(TaskSort.PRIORITY to TaskGroup.PROJECT, p.state.sort to p.state.group, "the view's own sort holds, and no grouping of its own leaves yours")
         assertNull(p.saved)
+        // Sorted another way here, the view keeps that till its own order changes; the page's choice isn't touched.
+        p.store.sort(TaskSort.TITLE)
+        assertEquals(TaskSort.TITLE to TaskSort.TITLE, p.state.sort to p.state.resorted)
+        assertNull(p.saved)
+        p.store.restoreViewSort()
+        assertEquals(TaskSort.PRIORITY to null, p.state.sort to p.state.resorted)
+        p.store.sort(TaskSort.TAGS)
+        p.store.sort(TaskSort.PRIORITY)
+        assertNull(p.state.resorted, "its own order picked by hand")
+        p.store.sort(TaskSort.TAGS)
+        p.store.give(p.state.input.copy(views = views("""[{"id":"v_a","name":"Mine","sort":"due","order":"dueReversed"}]""")))
+        assertEquals(TaskSort.DUE_REVERSED, p.state.sort)
         p.store.give(p.state.input.copy(views = emptyList()))
         assertEquals(TaskFilter.All, p.saved?.filter)
     }

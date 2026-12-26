@@ -66,9 +66,6 @@ struct TaskViewTests {
         let later = task(4, "later", due: "2026-12-30")
         let soon = task(5, "soon", due: "2026-12-20")
         #expect(view([none, later, soon], TaskShow(), .due).map(\.task.title) == ["soon", "later", "none"])
-        #expect(TaskView.when(soon, sort: .due, now: now) == "20 Dec")
-        #expect(TaskView.when(none, sort: .added, now: now) == "now")
-        #expect(TaskView.when(task(6, "old", hoursAgo: 15 * 24), sort: .added, now: now) == "2w")
     }
 
     @Test func groupingByStatusIsAHeadingPerGroupInStatusOrderKeepingTheSort() {

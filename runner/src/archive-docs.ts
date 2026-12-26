@@ -301,6 +301,14 @@ export function rankedMatch(query: string, leaveOut: string[] = []): { match: st
   return use.length ? { match: use.map(quoted).join(' OR '), words: use, letters: long.length ? all.filter((w) => !long.includes(w)) : [], over: Math.max(0, able.length - MAX_WORDS) } : undefined;
 }
 
+/** As someone types (threads.said): rankedMatch, with the last word typed taken as the start of one too (`start`), unless it's under three letters. */
+export function typedMatch(query: string, leaveOut: string[] = []): (NonNullable<ReturnType<typeof rankedMatch>> & { start?: string }) | undefined {
+  const q = rankedMatch(query, leaveOut);
+  const last = tokens(query).at(-1);
+  if (!q || last === undefined || !q.words.includes(last) || (last.length < 3 && /^[\x00-\x7f]*$/.test(last))) return q;
+  return { ...q, start: last, match: q.words.map((w) => (w === last ? `${quoted(w)}*` : quoted(w))).join(' OR ') };
+}
+
 /** Exact mode: every word and every "quoted phrase" (its words in order, repeats kept), in any order. */
 export function exactMatch(query: string): { match: string; words: string[] } | undefined {
   const parts: string[] = [];

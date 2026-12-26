@@ -23,7 +23,7 @@ import path from 'node:path';
 import { SHARE_ENV, type Worker } from 'node:worker_threads';
 import type { Logger } from './log.ts';
 import type { KnownValues } from './secret-values.ts';
-import type { Cut, Known, LostIn, RangeAnswer, SearchAnswer, SearchOptions } from './archive-index.ts';
+import type { Cut, Known, LostIn, RangeAnswer, SaidOptions, SaidThread, SaidThreads, SearchAnswer, SearchOptions } from './archive-index.ts';
 import type { PersistedEvent } from './protocol.ts';
 import { spawnGateInstalled } from './spawn-gate.ts';
 import { isFolderPrivate } from './cross-thread.ts';
@@ -62,10 +62,11 @@ export type ArchiveRequest = { id: number } & (
   // `by`: not begun after then (ms since 1970), in place of `maxMs`, which always gets a slice.
   | { kind: 'catchUp'; threadId: string; cuts: Cut[]; maxMs?: number; by?: number }
   | { kind: 'search'; options: SearchOptions }
+  | { kind: 'said'; options: SaidOptions; stop: Int32Array }
   | { kind: 'changed'; since: number }
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
   | { kind: 'status' }
-  | { kind: 'uploadState'; upTo?: number }
+  | { kind: 'uploadState'; upTo?: number; cuts?: { id: string; cuts: Cut[] }[] }
   | { kind: 'findNamed'; after: number }
   | { kind: 'takeNamed'; most: number; not: string[] }
   | { kind: 'refusal'; threadId: string; refusal?: Refusal }
@@ -137,6 +138,9 @@ export type ArchiveToolControl = {
   // (a draining runner lets go of the threads it doesn't keep).
   starter?(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
 };
+// `partial`: it ran out of time, so there may be more. `replaced`: the same
+// connection asked something newer first. `off`: thread search isn't on here.
+export type SaidAnswer = { threads: (Omit<SaidThread, 'ts'> & { at?: string })[]; partial?: true; replaced?: true; off?: 'experiment' };
 type RangeArgs = { fromSeq: number; toSeq?: number; charOffset?: number };
 export type SearchArgs = { query: string; mode?: 'ranked' | 'exact'; here?: boolean; folder?: string; project?: string; since?: string; until?: string; limit?: number; cursor?: string };
 
@@ -167,6 +171,11 @@ const VALUES_MS = 5000;
 // as stuck and started again.
 const SEARCH_MS = 4000;
 const STUCK_MS = 10_000;
+// The user's own search as they type (said): how long it may look, how many
+// threads, and how long its worker stays up with nothing asked.
+const SAID_MS = 1500;
+const SAID_THREADS = 30;
+const SAID_IDLE_MS = 5 * 60_000;
 // A segment build (`tb archive build`): the longest a call of a period's
 // slices waits (the worker answers each within 20 s, or says it's going on,
 // so only a stuck worker passes this), threads a call of archive:nums, and
@@ -503,7 +512,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     // The other computers' threads, by way of Convex (archive-elsewhere.ts). None: nothing's said of them.
     elsewhere?: ElsewhereSearch;
     // Tests' shorter waits.
-    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number; endMs?: number };
+    limits?: { searchMs?: number; saidMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number; endMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
@@ -554,6 +563,13 @@ export class ArchiveSearch implements ArchiveToolControl {
   private endMs: number;
   private index: Side;
   private query: Side;
+  // The user's own search has a worker of its own, up only while they search:
+  // an agent's never waits for it, nor it for one. One question at a time
+  // (saidTurn), and each connection's newest (asking), to stop it for a newer.
+  private typed: Side;
+  private saidTurn: Promise<unknown> = Promise.resolve();
+  private asking = new Map<number, Int32Array>();
+  private saidTimer?: NodeJS.Timeout;
   private writing = true;
   private locked = false;
   private starting?: Promise<void>;
@@ -617,6 +633,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.query = new Side('query', script, (m) => {
       if ('log' in m) this.deps.log.warn(m.log);
     }, lost('query'), () => undefined, this.endMs);
+    this.typed = new Side('query', script, (m) => {
+      if ('log' in m) this.deps.log.warn(m.log);
+    }, (why) => void (this.closed || this.deps.log.warn('thread index worker stopped', { role: 'typed', why })), () => undefined, this.endMs);
     const text = deps.text;
     if (text) {
       // Only the index's writer uploads, from what it holds, while it's on.
@@ -636,7 +655,11 @@ export class ArchiveSearch implements ArchiveToolControl {
           state: async () => {
             const { turns, freshValues, sureOf } = this;
             this.sendValuesNow();
-            const { newest, ...s } = await this.index.call<Awaited<ReturnType<TextSource['state']>> & { newest: number }>({ kind: 'uploadState', ...(sureOf !== undefined ? { upTo: sureOf } : {}) }, 30_000);
+            // Before a word of sharing, every cut as it is now goes with the
+            // question, whatever the index was sent: a flush may be still to
+            // come, or lost with a worker that stopped.
+            const cuts = this.note.held() ? this.all().flatMap((t) => ((cuts) => (cuts.length ? [{ id: t.id, cuts }] : []))(cutsOf(t))) : undefined;
+            const { newest, ...s } = await this.index.call<Awaited<ReturnType<TextSource['state']>> & { newest: number }>({ kind: 'uploadState', ...(sureOf !== undefined ? { upTo: sureOf } : {}), ...(cuts ? { cuts } : {}) }, 30_000);
             // Not while a start waits for values it knew before (holdMs): the newest leaves those out.
             if (freshValues && turns === this.turns && s.holdMs === undefined) this.sureOf ??= newest;
             return { ...s, unread: !freshValues || turns !== this.turns };
@@ -1718,7 +1741,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.flushTimer = undefined;
     this.dirty.clear();
     await this.settlePosts();
-    await this.gone(this.index.stop('handed over'));
+    // The app asks the new release: its own search's worker goes too.
+    clearTimeout(this.saidTimer);
+    await this.gone(Promise.all([this.index.stop('handed over'), this.typed.stop('handed over')]));
     this.unlock();
   }
 
@@ -1738,7 +1763,8 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   private async stopAll(why: string): Promise<void> {
-    await this.gone(Promise.all([this.index.stop(why), this.query.stop(why)]));
+    clearTimeout(this.saidTimer);
+    await this.gone(Promise.all([this.index.stop(why), this.query.stop(why), this.typed.stop(why)]));
     this.stats = undefined;
     this.unlock();
   }
@@ -2093,6 +2119,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     const key = `${values.length}:${values.join('\u0000')}`;
     this.index.sendValues(values, key);
     this.query.sendValues(values, key);
+    this.typed.sendValues(values, key);
   }
 
   // Each folder's secrets read before any of its text is scrubbed: false
@@ -2216,11 +2243,15 @@ export class ArchiveSearch implements ArchiveToolControl {
     return this.starting;
   }
 
+  private initOf(): Extract<Ask, { kind: 'init' }> {
+    return { kind: 'init', dbFile: this.dbFile, threadsDir: path.join(this.deps.home, 'threads') };
+  }
+
   private async begin(): Promise<void> {
     // A box's processes are gated on the main thread only, and a box has no index.
     if (spawnGateInstalled()) throw new Error(BOX_REFUSED);
     const values = (): Ask => ({ kind: 'values', values: this.deps.known.values() });
-    const init: Ask = { kind: 'init', dbFile: this.dbFile, threadsDir: path.join(this.deps.home, 'threads') };
+    const init = this.initOf();
     if (this.writing && !this.index.ready && Date.now() >= this.index.retryAt) {
       // One writer: not beside the last one here, asked to end and still going...
       if (this.index.leaving) {
@@ -2433,6 +2464,75 @@ export class ArchiveSearch implements ArchiveToolControl {
         ...(elsewhere ? { elsewhere: writeElsewhere(elsewhere, { mode, now: this.now(), here: (id) => id === selfId || this.isHere(id), brief: (text, n) => this.brief(text, n), label: kindLabel }) } : {}),
       },
     );
+  }
+
+  /**
+   * The user's own search as they type (threads.said): this computer's threads
+   * alone, each with the one event that says the words best. `conn`: whose
+   * question it is, so a newer one of theirs replaces it.
+   */
+  async said(conn: number, query: string, limit = SAID_THREADS): Promise<SaidAnswer> {
+    if (!this.sayable()) return { threads: [], off: 'experiment' };
+    const stop = new Int32Array(new SharedArrayBuffer(4));
+    const was = this.asking.get(conn);
+    if (was) Atomics.store(was, 0, 1);
+    this.asking.set(conn, stop);
+    const turn = this.saidTurn.then(() => this.sayNow(stop, query, limit));
+    this.saidTurn = turn.catch(() => undefined);
+    try {
+      return await turn;
+    } catch (e) {
+      // Switched off, closed or handed over meanwhile, which ends its worker.
+      if (!this.sayable()) return { threads: [], off: 'experiment' };
+      throw e;
+    } finally {
+      if (this.asking.get(conn) === stop) this.asking.delete(conn);
+    }
+  }
+
+  // Not once this runner has handed over: the app asks the new one.
+  private sayable(): boolean {
+    return this.on() && this.writing;
+  }
+
+  private async sayNow(stop: Int32Array, query: string, limit: number): Promise<SaidAnswer> {
+    const replaced = () => Atomics.load(stop, 0) === 1;
+    if (replaced()) return { threads: [], replaced: true };
+    // The index is up and as this runner writes it once its other reader is.
+    await this.ready();
+    await this.freshRecords();
+    if (!this.sayable()) return { threads: [], off: 'experiment' };
+    if (!this.typed.ready) {
+      if (Date.now() < this.typed.retryAt) throw new Error(`The thread index isn't running (${this.typed.error}). Try again in a minute.`);
+      await this.typed.start([{ kind: 'values', values: this.deps.known.values() }], this.initOf());
+      // Switched off or closed as it started: nothing else would end it.
+      if (!this.sayable()) {
+        await this.typed.stop('switched off');
+        return { threads: [], off: 'experiment' };
+      }
+    }
+    this.sendValues();
+    this.idleSoon();
+    if (replaced()) return { threads: [], replaced: true };
+    const ms = this.deps.limits?.saidMs ?? SAID_MS;
+    const got = await this.typed.call<SaidThreads>({ kind: 'said', options: { query, limit, deadline: Date.now() + ms }, stop }, ms + this.stuckMs);
+    if (replaced()) return { threads: [], replaced: true };
+    // As search_threads shows them: none that's gone, moved away or private since, and masked again with what's known now.
+    // Nor what was taken back or withheld since: the index hears of it a little later, or much later with its writer down or the thread held.
+    const shown = (id: string, seq: number) => {
+      const t = this.meta(id);
+      return t !== undefined && !cutsOf(t).some((c) => seq >= c.from && seq <= c.to);
+    };
+    const threads = got.threads.flatMap(({ ts, line, ...t }) => (shown(t.threadId, t.seq) && line ? [{ ...t, line: this.deps.scrub(line), ...(ts ? { at: new Date(ts).toISOString() } : {}) }] : []));
+    return { threads, ...(got.cut ? { partial: true } : {}) };
+  }
+
+  private idleSoon(): void {
+    clearTimeout(this.saidTimer);
+    this.saidTimer = setTimeout(() => {
+      this.saidTurn = this.saidTurn.then(() => this.typed.stop('nothing asked for a while'));
+    }, SAID_IDLE_MS);
+    this.saidTimer.unref();
   }
 
   // Whether this runner has a thread, or may not say anything of it: private, or its record not to be read.

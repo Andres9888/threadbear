@@ -51,7 +51,8 @@ export function carryShare(home: string, failed: (e: unknown) => void = () => un
 }
 
 /** Who asks for something only the user may: they do, by the app or a terminal of their own, and nothing a thread or the runner itself started. */
-export type AskedBy = { user: boolean };
+// `conn`: the connection it's asked over.
+export type AskedBy = { user: boolean; conn?: number };
 
 // `off`: the `at` Convex gave as it was told this computer doesn't share (null: it has nothing of it).
 type Noted = 'none' | 'on' | 'held' | 'telling' | { off: number | null };

@@ -365,7 +365,7 @@ Claude, Codex and Gemini are working on it alone, ..."), then
   access than the thread has now) or the council gave no answer, and
   only "Write the plan" when it ran short. No CLI turn runs. A client
   that draws an agent's card and a runner's wake reason needs nothing new.
-- **A stage bar while it runs.** The asking thread's summary carries
+- **Its bears and stages while it runs.** The asking thread's summary carries
   `council` from the start until the council ends (and never on an
   archived thread), on the backend's thread row from API 157 and on a
   watched remote thread's summary through the relay:
@@ -380,10 +380,15 @@ Claude, Codex and Gemini are working on it alone, ..."), then
   `canFinish: true` while Finish now would do something (before the
   chair, not yet taken). `models` is a line per seat, in seat order, and
   one for the chair (or the session picking the measurement) while it
-  works: `{ name, status, active?, out? }`, `status` the runner's own
-  words ("Grok running Evidence 1", "Codex held its position"),
+  works: `{ name, status, pose?, active?, out? }`, `status` the runner's own
+  words ("Grok running Evidence 1", "Codex held its position"), `pose`
+  (API 186) what its bear is doing: `writing`, `sitting`, `arguing`,
+  `holding` (its position), `measuring`, `judging` or `asleep`,
   `active: true` while it works, `out: true` for one that dropped out,
-  ran short or gave no reply. The bar has Finish now (while
+  ran short or gave no reply. Each model is a bear sitting behind the
+  message box, with the stages in the top of the box: how they look and
+  move, and what a client does with no `pose` or one it doesn't know, is
+  docs/council-design/bears/README.md. The box also has Finish now (while
   `canFinish`) and Stop, which send `/council finish` and `/council
   stop` as ordinary messages, as typing them would; a press shows at
   once (the button off, the bar saying "Finishing early…" or
@@ -709,9 +714,61 @@ A thread's backend row and its `threadIndex` row carry `keywords` from API
 archived ones past the den's newest 100, and after the title, keyword and
 preview matches, threads with the words in any of their `messages` rows
 (a search index on `text`, which the message caps keep to tens of MB). The
-phone keeps each thread the phone has in its own section, and puts the
-rest after its archived ones. An older phone sends no `everywhere` and gets
-what it did before.
+answer is up to 30 by name, as without it, then ones found only by a message:
+enough to make 30 in all, and always room for ten, so up to 40 (since 25 Dec
+2026; before, 30 that matched by name meant no message was searched). A thread
+that matches by name, one past the 30 included, takes only places the others
+leave, before the other names past the 30. The 30 by name are the best of every
+list, not the archived 30 a search without `everywhere` gives, so when more than 30 match by name some old archived
+ones are left out: more words find them. Accents count in Convex's search
+("cafe" doesn't find "Café"), though not in the threads an app has loaded.
+Messages are read best match first until there are threads enough, 200 rows or
+500,000 characters at most, so a long thread full of the word is mostly read
+past. Convex's search can't be told to leave threads out, so when the best 200
+are all in threads that match by name, none is found only by a message. A search
+that finds something reads about 45 to 135 rows, measured in the tests'
+in-memory Convex on 5,000 made-up threads with 835,000 messages.
+
+From API 185 `phone:search` also takes `why: true` with `everywhere`, and gives
+`hit` on each thread whose words are in a message it read:
+`{ seq, line, who?, at }`. `seq` is the message's number, the best match in that
+thread, and `at` when it was written. `line` is one line of it as plain text, up
+to about 200 characters, enough for two rows: an app with room for one cuts
+it. It starts about 36 characters before the first matching word (the
+first place with the most of them, when several were typed), with "…" where it's
+cut and no character split. `who` is `you`, `agent` (another thread's agent too)
+or `tool`, and is left out for a schedule's message and Threadbear's own. A
+thread found by name has a `hit` only when its message was among those read
+anyway, so its lack says nothing. Without `why` the answer is as before. No app
+sends it yet.
+
+The iPhone, the website and Android send `everywhere`, once typing pauses (300
+ms, the website 250), one call for each search, never a live query: any message
+written anywhere would run that again. An answer to words since changed is
+dropped. All three match the librarian's words in the threads they have, and
+draw a thread they have from their own row. One they don't have goes in the
+section its own state gives on the website and Android; the iPhone puts it
+after its archived ones. An app that sends no `everywhere` gets archived
+threads by name, as before.
+
+The answer has a thread as it was when asked, so on the website and Android
+its row is used only while none of the lists has the thread. When a found
+thread leaves the lists, or a move made on that phone (archive, hibernate, wake,
+unarchive) is done, the row is hidden and the same words are asked once more:
+the new answer says where the thread is now, or leaves it out if it was
+deleted. Changes together make one question, no sooner than two seconds after
+the last, with the rest of the results on screen meanwhile. A move on its way
+wins over an answer from before it. The runner says a move is done up to two
+seconds before the thread's row reaches Convex, so an answer that doesn't show
+it yet is asked again, twice at most, and then believed. The website uses the
+open thread's own row in place of the answer's (`SearchOnce` in
+`web/src/search-once.ts`, `ThreadAsk` in Android's kit).
+
+After two seconds with no connection both show what matches among the loaded
+threads and "Offline, so older messages weren't searched", and ask once it's back. After an
+error or ten seconds with no answer it's "Couldn't search older messages"; a
+late answer still counts. Without a list that has it, a found thread that moves
+elsewhere stays where the answer had it until the words are asked again.
 
 ## Asking for a thread
 
@@ -755,6 +812,53 @@ process at a time, stopped after 90 seconds unasked, when the runner
 stops, and never left behind by an ask that used it. With none warm,
 `ask.threads` starts one and waits. Each ask is one line in the model
 ledger (`feature: "ask"`).
+
+## Searching what was said
+
+With thread search on (the `archiveSearch` experiment, docs/experiments.md),
+the app can ask for the threads some words were said in: `threads.said`
+over the index on the runner's own computer. This computer's threads
+only, and nothing goes to the backend. A runner without the experiment
+answers `{ threads: [], off: "experiment" }`, and one from before the
+method `-32601`: the app shows nothing extra for either.
+
+```ts
+type SaidThread = {
+  threadId: string
+  seq: number                       // the event to open the thread at (threads.events)
+  who?: "you" | "agent" | "tool"    // tolerate others; missing for a schedule's message and Threadbear's own notes
+  line: string                      // one line around the first matching word, up to about 200 characters, "…" where cut
+  at?: string                       // ISO 8601, when it was said
+}
+```
+
+- One event a thread, the best match, best thread first (as
+  `search_threads` ranks them), 30 unless `limit` says otherwise. What
+  tools were asked and what they answered count too.
+- The last word is taken as the start of one, from three letters: "waln"
+  finds "walnut". Accents and case don't matter. When that finds too much
+  to go through in time, the words as they stand are looked for as well.
+  Common words are left out beside a rarer one, or the start of one.
+- A newer question from the same connection replaces the one before it,
+  which ends at once with `{ threads: [], replaced: true }`. Another
+  window's are its own.
+- It stops after 1.5 seconds with what it has and `partial: true`: there
+  may be more threads, or better ones. A question can also wait for
+  another window's to end, and the first in a while for its worker to
+  start (about 0.1 s), so the app goes by the answer, not a clock.
+- It has a worker of its own, so an agent's `search_threads` and the
+  index's writer never wait for it.
+- It doesn't wait for the index to catch up, so what was said in the last
+  few seconds can be missing. Right after thread search is switched on, so
+  can threads not indexed yet.
+- Private threads and ones no longer here are left out as `search_threads`
+  leaves them out, and so is a message that's been edited away or withheld,
+  at once. A line is masked again with the secret values known now.
+- For the user's own app. Any thread's key is refused, at every access
+  mode: an agent has `search_threads`, with its own rules.
+
+A message Threadbear itself wrote to a thread can say `"you"`: the index
+doesn't keep who sent a message, only its words.
 
 ## Searching Agent Archive
 

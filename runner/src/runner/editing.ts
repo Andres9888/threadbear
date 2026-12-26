@@ -15,6 +15,7 @@ import { cutOut } from '../store.ts';
 import { appliedChanges, undoChanges } from '../undo-edits.ts';
 import crypto from 'node:crypto';
 import type { ThreadState } from '../runner.ts';
+import { isInside } from '../patches.ts';
 import { checkImages } from './messages.ts';
 import { keptElsewhere } from './pools.ts';
 import { poolAccounts } from '../pools.ts';
@@ -119,6 +120,13 @@ export const editingPart = {
         rec.sessionUsed = false;
         rec.sessionCostTotal = 0;
         delete rec.resumeAt;
+        // The setup it was asked to run may not have (its approval was
+        // still open, say), and the new session never heard of it.
+        const w = rec.worktree;
+        const asked = w && !w.removedAt && isInside(rec.cwd, w.path) && !this.saidBefore(rec, seq) ? rec.setupAsked : undefined;
+        // Not if it changed, or its trust was taken back, since it was asked.
+        const ask = asked && this.patchTrust.verify(asked.file, asked.hash) ? asked.notice : undefined;
+        if (ask && !rec.agentNotice?.includes(ask)) rec.agentNotice = rec.agentNotice ? `${rec.agentNotice}\n\n${ask}` : ask;
         if (!rec.handoff && this.saidBefore(rec, seq)) rec.handoff = { fromCwd: rec.cwd, fromAccountId: rec.accountId };
       } else if (cut.resumeAt) rec.resumeAt = cut.resumeAt;
       // The kept context breakdown counted the turns just cut (Codex review).

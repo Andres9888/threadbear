@@ -45,7 +45,7 @@ import type { Live, PutAnswer, SegmentBackend } from './archive-put.ts';
 import type { ArchiveLimits } from './archive-limits.ts';
 import type { CloudAnswer } from './archive-compare.ts';
 import type { Cant, FarAnswer, FarBackend, FarText } from './archive-elsewhere.ts';
-import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
+import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, isRemoteAccessMode, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, CouncilProgress, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, MailReply, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
@@ -277,7 +277,10 @@ const SPEND_LIMIT_API_VERSION = 139;
 // (ARCHIVE_KEYED_SEARCH_API_VERSION).
 // API 183: the heartbeat's `threadSearch` (THREAD_SEARCH_API_VERSION).
 // API 184: archive:liveSegments' `newest` (ARCHIVE_NEWEST_API_VERSION).
-export const BACKEND_API_VERSION = 184;
+// API 186: a council's models carry `pose` (COUNCIL_POSE_API_VERSION).
+// API 187: an `update` carries `permissionMode`, the user's access change from
+// the main Mac's app (relay.ts ACCESS_API).
+export const BACKEND_API_VERSION = 187;
 // An index segment's part (up to 8 MiB) is given the time it takes at a
 // slow uplink (1 Mbit/s: a phone hotspot, hotel wifi), never less than any
 // other POST: at 15 s a part needs 4.5 Mbit/s, so a slower link could never
@@ -539,6 +542,12 @@ export const NETWORK_WAIT_API_VERSION = 34;
 // stage bar's state while a council runs, for the phone and the website. An
 // older backend's validator would turn the row down, so it goes without.
 export const COUNCIL_BAR_API_VERSION = 157;
+// From this one each of its models carries `pose`, for its bear. An older
+// backend's validator would turn the row down, so it goes without.
+export const COUNCIL_POSE_API_VERSION = 186;
+function withoutPoses(council: NonNullable<ThreadDoc['council']>): NonNullable<ThreadDoc['council']> {
+  return { ...council, models: council.models.map(({ pose: _pose, ...m }) => m) };
+}
 // From this one an account's row carries its models (each with its effort
 // levels) and its own effort, for the phone's new thread pickers. An older
 // backend's validator would turn the list down, so it goes without.
@@ -593,6 +602,9 @@ const PARSE_VIEW_LINE = ':parseView';
 export const PR_STATES_API_VERSION = 175;
 // Those apps wait 20 seconds; past this gh would be asked for nobody.
 export const PR_STATES_STALE_MS = 60_000;
+// How long the answer to taking an access change may take: with the 15 s it has
+// to be taken in (convex/sync.ts), inside the 25 s the main Mac waits.
+const ACCESS_ANSWER_MS = 5_000;
 // gh can take seconds, so these wait in a line of their own too.
 const PR_STATES_LINE = ':prStates';
 // The heartbeat's `askTask`: this runner answers a task's Ask librarian box on
@@ -1120,6 +1132,7 @@ export type CommandHost = {
     effort?: EffortLevel | null;
     carryOn?: boolean;
     byAgent?: boolean;
+    permissionMode?: PermissionMode; // the user's own pick in the main Mac's app (API 187)
   }): unknown;
   // Hibernate in Mike's words (threads.hibernateWhen): a `snooze: { said }` update from the main Mac.
   hibernateWhen?(p: { threadId: string; said: string }): unknown;
@@ -1752,7 +1765,7 @@ export const THREAD_DOC_SHAPE = {
   pendingReviews: 1,
   waitingForRoom: { until: 1, accountId: 1 },
   waitingForNetwork: { since: 1 },
-  council: { stage: 1, startedAt: 1, round: 1, finishing: 1, canFinish: 1, models: [{ name: 1, status: 1, active: 1, out: 1 }] },
+  council: { stage: 1, startedAt: 1, round: 1, finishing: 1, canFinish: 1, models: [{ name: 1, status: 1, pose: 1, active: 1, out: 1 }] },
   keepWaiting: { id: 1, from: 1, app: 1 },
   wakeWhen: { said: 1, topic: 1, person: 1, agent: 1, watched: 1 },
   waitState: 1,
@@ -1791,6 +1804,7 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
   if (v < SHARE_API_VERSION) delete out.share;
   if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
   if (v < COUNCIL_BAR_API_VERSION) delete out.council;
+  else if (v < COUNCIL_POSE_API_VERSION) out.council = { stage: 1, startedAt: 1, round: 1, finishing: 1, canFinish: 1, models: [{ name: 1, status: 1, active: 1, out: 1 }] };
   if (v < KEEP_WAITING_API_VERSION) {
     delete out.keepWaiting;
     delete out.wakeWhen;
@@ -1942,7 +1956,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_BAR_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_POSE_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -1958,6 +1972,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   if (v < SHARE_API_VERSION) delete out.share;
   if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
   if (v < COUNCIL_BAR_API_VERSION) delete out.council;
+  else if (v < COUNCIL_POSE_API_VERSION && out.council) out.council = withoutPoses(out.council);
   if (v < KEEP_WAITING_API_VERSION) {
     delete out.keepWaiting;
     delete out.wakeWhen;
@@ -6861,6 +6876,7 @@ export class ConvexSync {
       return;
     }
     let taken: unknown;
+    const askedAt = this.deps.clock.now();
     const withAttempt = (this.backendApiVersion ?? 0) >= COMMAND_ATTEMPT_API_VERSION;
     const withVideos = (this.backendApiVersion ?? 0) >= PHONE_VIDEOS_API_VERSION && Array.isArray(c.args?.videos) && c.args.videos.length > 0;
     const attempt = withAttempt ? this.intake.ensureAttempt(c.commandId, () => crypto.randomUUID()) : undefined;
@@ -6881,16 +6897,19 @@ export class ConvexSync {
     this.intake.takeResolved(c.commandId, taken === true);
     if (taken === true) {
       this.deps.box?.taken?.(c.kind);
-      await this.runTaken(c);
+      await this.runTaken(c, this.deps.clock.now() - askedAt);
     }
   }
 
-  private async runTaken(c: Command): Promise<void> {
+  private async runTaken(c: Command, tookMs: number): Promise<void> {
     let resultThreadId: string | undefined;
     let result: unknown;
     let note: string | undefined;
     let ok = true;
     try {
+      // Taken in time, but the answer was slow: the main Mac may have given up
+      // by now and shown the old access again (relay.ts ACCESS_WAIT_MS).
+      if (c.kind === 'update' && c.args?.permissionMode !== undefined && tookMs > ACCESS_ANSWER_MS) throw new Error('Convex was too slow to say so, so its access is as it was. Pick it again.');
       ({ threadId: resultThreadId, result } = (await this.apply(c)) ?? {});
       this.applied++;
     } catch (e) {
@@ -7181,6 +7200,29 @@ export class ConvexSync {
       }
       case 'update': {
         const id = needThread();
+        // Its access, picked by the user in the main Mac's app (API 187). The
+        // main Mac and the backend refuse an agent's too; checked again here,
+        // on the machine that would run with it.
+        if (a.permissionMode !== undefined) {
+          if (a.from !== 'mac' || a.by !== undefined) throw new Error("Only the user changes a thread's access, in the Threadbear app.");
+          if (!isRemoteAccessMode(a.permissionMode)) throw new Error("This runner doesn't know that access.");
+          // Full access lifts an outside-content hold (runner/outside.ts),
+          // which the other machine's app doesn't show. Nothing is awaited
+          // between this look and the change, so a hold can't slip between.
+          let held: boolean;
+          try {
+            held = Boolean(this.deps.runner.get(id).outside);
+          } catch {
+            // On the release being replaced: it can't be looked at from here.
+            throw new Error("Threadbear there is partway through updating. Pick its access again once this thread's turn is done.");
+          }
+          if (a.permissionMode === 'full' && held) {
+            throw new Error('An email or other outside content is holding this thread back, and Full access would lift that. Switch it in the Threadbear app on the machine it runs on, where you can see why.');
+          }
+          const done = (await host.update({ threadId: id, permissionMode: a.permissionMode })) as { thread?: { permissionMode?: unknown } } | undefined;
+          const now = done?.thread?.permissionMode;
+          return { result: { permissionMode: isPermissionMode(now) ? now : a.permissionMode } };
+        }
         if (a.snooze && typeof a.snooze === 'object') {
           const s = a.snooze as { until?: string; untilRestart?: boolean; said?: string };
           if (typeof s.said === 'string') {

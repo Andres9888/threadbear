@@ -27,6 +27,8 @@ id_of() {
 # only slot names, so nothing anyone made by hand or is running goes.
 prune_gone() {
   local kept device name sim
+  # A copy without git (desktop/scripts/remote.sh) can't say what's gone.
+  git rev-parse --git-dir >/dev/null 2>&1 || return 0
   kept=$(git worktree list --porcelain | sed -n 's|^worktree .*/||p')
   xcrun simctl list devices | grep -E "^ +Threadbear slot-[0-9]+ \(.*\(Shutdown\)" | while IFS= read -r device; do
     name=$(print -r -- "$device" | grep -oE "slot-[0-9]+")

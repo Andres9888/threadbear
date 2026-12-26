@@ -40,7 +40,7 @@ export const command = unlessStepping('commandState', () => defineMachine(
     events: {
       sender: { QUEUE: {} },
       phone: { CANCEL: {} },
-      runner: { TAKE: { attempt: v.optional(v.string()) }, FINISH: { ok: v.boolean() }, THREAD_ELSEWHERE: {}, SENDER_GONE: {} },
+      runner: { TAKE: { attempt: v.optional(v.string()) }, FINISH: { ok: v.boolean() }, THREAD_ELSEWHERE: {}, SENDER_GONE: {}, TOO_LATE: {} },
       server: { EXPIRE: {}, LAPSE: {}, WAKE_FAILED: {} },
     },
     guards: {
@@ -60,6 +60,7 @@ export const command = unlessStepping('commandState', () => defineMachine(
           WAKE_FAILED: { to: 'failed', effect: 'failed', description: 'The personal cloud runner could not be reached before it took this command.' },
           THREAD_ELSEWHERE: { to: 'failed', effect: 'elsewhere', description: 'Its thread moved to another runner or was deleted before it was taken, so this runner never runs it.' },
           SENDER_GONE: { to: 'failed', effect: 'senderGone', description: 'The sending device lost access or the owner key changed before the runner took the command.' },
+          TOO_LATE: { to: 'failed', effect: 'tooLate', description: "The user's change to a thread's access wasn't taken within seconds, and their app has shown the old one again, so it never applies." },
           EXPIRED: { to: 'failed', effect: 'expire', description: 'Nobody took it in two weeks.' },
           EXPIRE: { to: 'failed', effect: 'expire', description: 'The sweep finds it waiting past two weeks (rows from before timers).' },
         },
@@ -96,6 +97,7 @@ export const command = unlessStepping('commandState', () => defineMachine(
       cancel: async (ctx, { id }) => legacy(ctx, id, { kind: 'failed', doneAt: Date.now() }),
       elsewhere: async (ctx, { id }) => legacy(ctx, id, { kind: 'failed', doneAt: Date.now() }),
       senderGone: async (ctx, { id }) => legacy(ctx, id, { kind: 'failed', doneAt: Date.now() }),
+      tooLate: async (ctx, { id }) => legacy(ctx, id, { kind: 'failed', doneAt: Date.now() }),
       // Its words and photos go, and it says why (sync.ts commandEnded):
       // scheduled, as sync.ts sends this machine its events.
       expire: async (ctx, { id }) => {

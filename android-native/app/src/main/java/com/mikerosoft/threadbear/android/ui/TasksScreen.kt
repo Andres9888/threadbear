@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,7 +67,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -80,6 +86,7 @@ import com.mikerosoft.threadbear.kit.PhoneProject
 import com.mikerosoft.threadbear.kit.PhoneRunner
 import com.mikerosoft.threadbear.kit.PhoneSection
 import com.mikerosoft.threadbear.kit.ProjectName
+import com.mikerosoft.threadbear.kit.TaskColumn
 import com.mikerosoft.threadbear.kit.TaskFilter
 import com.mikerosoft.threadbear.kit.TaskGroup
 import com.mikerosoft.threadbear.kit.TaskSort
@@ -196,7 +203,10 @@ fun TasksScreen(back: () -> Unit, newTask: (runnerId: String) -> Unit) {
                     Text("Turn Tasks on in Threadbear on your Mac.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> when (state.choices.layout) {
-                    TasksLayout.LIST -> TasksList(state, actions)
+                    TasksLayout.LIST -> Column(Modifier.fillMaxSize()) {
+                        TaskHeadings(state.sort, store::sort)
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { TasksList(state, actions) }
+                    }
                     TasksLayout.BOARD -> TasksBoard(state, actions)
                     TasksLayout.MONTH -> TasksMonth(state, actions)
                 }
@@ -320,21 +330,58 @@ private fun ChipFace(title: String, count: Int, on: Boolean, modifier: Modifier 
     }
 }
 
+/**
+ * The headings over the List, one row that slides sideways (Mike picked it
+ * over a sort button and a real table, 25 Dec 2026): a tap sorts by one,
+ * another turns that round.
+ */
+@Composable
+private fun TaskHeadings(sort: TaskSort, pick: (TaskSort) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 9.dp)) {
+            for (column in TaskColumn.entries) {
+                val on = column == sort.column
+                val next = column.tapped(sort)
+                val view = remember { BringIntoViewRequester() }
+                // The one it's sorted by, when it's past the edge. Not for newest
+                // added, how the page starts: that would hide the first ones.
+                LaunchedEffect(sort) { if (on && sort != TaskSort.ADDED) view.bringIntoView() }
+                Row(
+                    Modifier.bringIntoViewRequester(view)
+                        .clickable(onClickLabel = "sort ${next.way}", role = Role.Button) { pick(next) }
+                        .semantics(mergeDescendants = true) { if (on) { selected = true; stateDescription = "sorted, ${sort.way}"; liveRegion = LiveRegionMode.Polite } }
+                        .heightIn(min = 48.dp).padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        column.heading, style = MaterialTheme.typography.bodyMedium, fontWeight = if (on) FontWeight.SemiBold else null, maxLines = 1,
+                        color = if (on) colors.onSurface else colors.onSurfaceVariant,
+                    )
+                    if (on) Icon(if (sort.pointsUp) Line.ArrowUp else Line.ArrowDown, null, Modifier.size(14.dp), tint = LocalSignals.current.accent)
+                }
+            }
+        }
+        HorizontalDivider(color = colors.outlineVariant)
+    }
+}
+
 private enum class ViewPage { MAIN, MAC, SORT, GROUP }
 
 /**
- * Sort, group and which tasks show, in one menu, dotted while it's off the
- * defaults; the Mac to read from when more than one has Tasks on.
+ * Group, sort and which tasks show, in one menu, dotted while it's off the
+ * defaults (the List's headings sort it, so there the menu doesn't); the Mac to read from when more than one has Tasks on.
  */
 @Composable
 private fun ViewMenu(state: TasksState, store: TasksStore, runners: List<PhoneRunner>, runner: PhoneRunner?, pickRunner: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(ViewPage.MAIN) }
     val choices = state.choices
+    val listed = choices.layout == TasksLayout.LIST
     Box {
         IconButton(onClick = { page = ViewPage.MAIN; open = true }) {
             Box {
-                Icon(Line.Filter, "Sort and filter tasks", Modifier.size(21.dp))
+                Icon(Line.Filter, if (listed) "Group and filter tasks" else "Sort and filter tasks", Modifier.size(21.dp))
                 if (choices.isCustomized) Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(LocalSignals.current.accent))
             }
         }
@@ -343,13 +390,13 @@ private fun ViewMenu(state: TasksState, store: TasksStore, runners: List<PhoneRu
             when (page) {
                 ViewPage.MAIN -> {
                     if (runners.size > 1 && runner != null) MoreItem("Mac", Line.Laptop, runner.name) { page = ViewPage.MAC }
-                    // A saved view's own sort or grouping holds while it's picked, and only the Mac changes a view.
-                    if (state.view?.sort == null) MoreItem("Sort by", Line.ArrowDown, state.sort.title) { page = ViewPage.SORT }
+                    if (!listed) MoreItem("Sort by", if (state.sort.pointsUp) Line.ArrowUp else Line.ArrowDown, state.sort.column.heading) { page = ViewPage.SORT }
+                    if (state.resorted != null) MoreItem("Use the view's own order", Line.Reload) { open = false; store.restoreViewSort() }
+                    // A saved view's own grouping holds while it's picked, and only the Mac changes a view.
                     if (state.view?.group == null) MoreItem("Group by", Line.Layers, state.group.title) { page = ViewPage.GROUP }
-                    val fixed = listOfNotNull(state.view?.sort?.let { "sorted by ${it.title.lowercase()}" }, state.view?.group?.takeIf { it != TaskGroup.NONE }?.let { "grouped by ${it.title.lowercase()}" })
-                    if (fixed.isNotEmpty()) {
+                    state.view?.group?.takeIf { it != TaskGroup.NONE }?.let {
                         Text(
-                            "This view is ${fixed.joinToString(" and ")}. Change it on your Mac or the website.", Modifier.width(260.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                            "This view is grouped by ${it.title.lowercase()}. Change it on your Mac or the website.", Modifier.width(260.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -365,7 +412,11 @@ private fun ViewMenu(state: TasksState, store: TasksStore, runners: List<PhoneRu
                 }
                 ViewPage.SORT -> {
                     BackItem("Sort by", ::back)
-                    for (s in TaskSort.entries) PickItem(s.title, state.sort == s) { open = false; store.choose(choices.copy(sort = s)) }
+                    // Picked again, it turns round.
+                    for (c in TaskColumn.entries) {
+                        val on = state.sort.column == c
+                        PickItem(if (on) "${c.heading}, ${state.sort.way}" else c.heading, on) { open = false; store.sort(c.tapped(state.sort)) }
+                    }
                 }
                 ViewPage.GROUP -> {
                     BackItem("Group by", ::back)

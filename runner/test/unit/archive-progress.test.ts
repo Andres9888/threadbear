@@ -1,5 +1,5 @@
 // The real `tb archive limits` against a stand-in runner: what it asks for and prints
-// (what the lines say is archive-schedule.test.ts's, "S8").
+// (what the lines say is archive-schedule-failures.test.ts's, "S8").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

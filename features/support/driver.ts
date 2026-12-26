@@ -149,6 +149,10 @@ export type Dump = {
     spinner?: boolean;
     /** The find bar over the transcript while it's up (GPUI only): its line ("upload: 2 of 5") and the row with the picked match. */
     threadFind?: { line: string; row: string | null } | null;
+    /** The row lit up for a moment, by id (GPUI only): a work link's step, or the event a thread was opened at. */
+    lit?: string | null;
+    /** Where opening it at an event has got to (GPUI only): "finding", or why it stopped short, "further" or "failed". */
+    seek?: string | null;
     rows: Row[];
   };
   banner?: { style: string; text: string; detail?: string } | null;

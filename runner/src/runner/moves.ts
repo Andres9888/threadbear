@@ -188,7 +188,7 @@ function dropMovedPowers(rec: Record<string, any>): boolean {
   // council, councilOf: a council's seats and their copies of the folder
   // are on the machine it left (runner/council.ts). councilNext: words that
   // would go to this machine's logins with nobody here having asked.
-  for (const key of ['interruptedMessages', 'interruptedCeilings', 'messageRecoveries', 'agentNotice', 'council', 'councilOf', 'councilNext']) {
+  for (const key of ['interruptedMessages', 'interruptedCeilings', 'messageRecoveries', 'agentNotice', 'setupAsked', 'council', 'councilOf', 'councilNext']) {
     if (rec[key] !== undefined) {
       delete rec[key];
       changed = true;
@@ -1398,6 +1398,9 @@ export const movesPart = {
       const changed = patch?.setup ? await setupChangedByMove(placed.worktree, placed.patchFile) : undefined;
       if (this.draining || this.stopping || st.rt.deleted) return result;
       if (changed) this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${patch!.setup}): ${changed}. Look at it, then run it yourself if it's right.` });
+      // Not left to its agent on Windows, as a new worktree's is: what npm
+      // starts can't be followed there, so nor can what the move changed.
+      else if (patch?.heldSetup) this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${patch.heldSetup}): on Windows it can't be told whether the moved work changed what it runs. Look at it, then run it yourself if it's right.` });
       else if (patch) await this.setUpWorktree(st, { worktree: placed.worktree, patchFile: placed.patchFile }, patch);
     }
     this.log.info('took a moved thread in', { threadId: row.threadId, from: row.from });

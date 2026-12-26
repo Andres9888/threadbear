@@ -342,7 +342,9 @@ Queries:
 Since API 16, `phone:search({ token, text })` returns up to 30 archived
 thread rows whose title or last reply has those words (Convex full-text
 search, the last word as a prefix), for the phone's search: `phone:threads`
-gives it only the newest 100 of the den.
+gives it only the newest 100 of the den. With `everywhere: true` (API 74)
+it's threads in any list, and up to 40, with those found only by a word in a
+message after the ones by name: docs/protocol/threads.md, "Search".
 
 Also `phone:projects({ token, archived? })`, `phone:schedules({ token })`
 and `phone:accounts({ token })`, the runner's lists as it last sent them

@@ -50,7 +50,7 @@ import type { RemoteThread, RemoteThreads } from './thread-index.ts';
 import type { Download, Post, Subscribe, Upload } from './sync.ts';
 import { picturesSaid, withoutCountLine } from './pictures.ts';
 import { mayHaveArrived } from './network-cause.ts';
-import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type MailReply, type ReviewDraft, type ReviewShot } from './protocol.ts';
+import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, REMOTE_ACCESS_MODES, RpcError, isEffortLevel, isPermissionMode, isRemoteAccessMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type MailReply, type ReviewDraft, type ReviewShot } from './protocol.ts';
 import type { FromMac } from './runner/new-threads.ts';
 import { WAITING_FOR } from './wait-state.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
@@ -108,6 +108,9 @@ const FORGET_MS = 30 * 60_000;
 const SWEEP_MS = 15_000;
 // How long an action waits to hear the other runner took it.
 const TAKE_MS = 20_000;
+// Longer than the backend lets an access change wait to be taken (convex/sync.ts
+// ACCESS_TAKE_MS), so one this gave up on is never applied after.
+const ACCESS_WAIT_MS = 25_000;
 const CALL_MS = 30_000;
 // A hibernate in words waits for that runner's model to say when (the app waits 150 s).
 const HIBERNATE_MS = 120_000;
@@ -148,6 +151,9 @@ const SETTINGS_API = 77;
 // An effort change for a thread there (convex/relay.ts commandArgs,
 // convex/sync.ts finishCommand, version.ts 112).
 const EFFORT_API = 112;
+// The user's access change for a thread there (convex/relay.ts commandArgs,
+// version.ts 187).
+const ACCESS_API = 187;
 // From this one relay:queueCommand keeps an unarchive's `verdict:
 // "shouldHaveShown"` (Quiet inbox's "Should've shown me"); before it the
 // backend drops it, so it isn't sent, and the thread just comes back.
@@ -1988,13 +1994,14 @@ export class Relay {
    * (or, with `done`, finished). A runner that's offline is said at once
    * rather than left to pick it up whenever it's back.
    */
-  private async command(runnerId: string, threadId: string | undefined, kind: string, args: Record<string, unknown>, opts: { done?: boolean; ms?: number; settleBy?: number; anyway?: boolean } = {}): Promise<{ state: string; note?: string; threadId?: string; result?: unknown; commandId?: string }> {
+  private async command(runnerId: string, threadId: string | undefined, kind: string, args: Record<string, unknown>, opts: { done?: boolean; ms?: number; settleBy?: number; anyway?: boolean; late?: string } = {}): Promise<{ state: string; note?: string; threadId?: string; result?: unknown; commandId?: string }> {
     // settleBy: a send carrying pictures, and when it must answer by
     // (REPLY_BUDGET_MS). That runner marks it taken before it fetches them,
     // and a fetch that fails then fails the command, so taken isn't enough
     // to say it went: it waits for done until then, and only then takes
     // taken as a yes. Still pending at TAKE_MS is queued, as for any send
     // (Codex's review, 8 Nov).
+    // late: what to say when it hasn't answered, for a command that lapses there.
     const name = this.runnerName(runnerId);
     // `anyway`: the caller has fresher word than the sidebar's list, which
     // stops updating while no app is open (login-share.ts).
@@ -2020,6 +2027,7 @@ export class Relay {
       if ((kind === 'send' || kind === 'create') && mayHaveArrived(e)) {
         throw new RpcError(ErrorCode.other, `Convex didn't confirm that, so ${name} may still get it: look there before trying again (${why}).`, { mayHaveArrived: true });
       }
+      if (opts.late && mayHaveArrived(e)) throw new RpcError(ErrorCode.other, opts.late);
       throw new RpcError(ErrorCode.other, `Couldn't reach ${name} through Convex: ${why}`);
     }
     const subscribe = src.subscribe;
@@ -2049,7 +2057,7 @@ export class Relay {
           timer = this.deps.clock.setTimeout(expire, left);
           return;
         }
-        end(() => (opts.done ? reject(new RpcError(ErrorCode.other, `${name} hasn't answered yet. It's waiting for it in Convex.`)) : resolve(taken ?? { state: 'pending' })));
+        end(() => (opts.done ? reject(new RpcError(ErrorCode.other, opts.late ?? `${name} hasn't answered yet. It's waiting for it in Convex.`)) : resolve(taken ?? { state: 'pending' })));
       };
       let timer = this.deps.clock.setTimeout(expire, ms);
       unsub = subscribe(
@@ -2178,6 +2186,70 @@ export class Relay {
   private unsupported(w: Watch | undefined, what: string): never {
     const name = w ? this.runnerName(w.runnerId) : 'the other runner';
     throw new RpcError(ErrorCode.other, `${what} isn't possible through Convex yet. Do it on ${name}.`);
+  }
+
+  // Each thread's access changes, one at a time: two quick picks sent at once
+  // could reach Convex, and so apply, in either order.
+  private accessTurn = new Map<string, Promise<unknown>>();
+
+  /**
+   * The user switching another runner's thread's access in the app. Never an
+   * agent's, whatever its own access: rpc-gate.ts marks every one a thread's
+   * key asks for, and it's refused here, by the backend and by that runner.
+   */
+  private async setAccess(w: Watch, p: Record<string, unknown>): Promise<{ thread: Record<string, unknown> }> {
+    const { threadId } = w;
+    const name = this.runnerName(w.runnerId);
+    if (p.byAgent === true || p.unconfine === false || p.agentThreadId !== undefined) {
+      throw new RpcError(ErrorCode.notAllowed, `Only the user changes the access of a thread on ${name}, from the menu under its message box.`);
+    }
+    if (p.permissionMode === 'plan') this.unsupported(w, 'Putting it on Plan first');
+    if (!isRemoteAccessMode(p.permissionMode)) throw new RpcError(ErrorCode.badParams, `permissionMode must be one of ${REMOTE_ACCESS_MODES.join(', ')}`);
+    // Where the menu it was picked from showed it, always said.
+    if (p.runnerId !== w.runnerId) throw new RpcError(ErrorCode.notShownThere, `That thread is on ${name}, not where it was shown, so its access is as it was. Pick it again.`);
+    if (Object.keys(p).some((k) => !['threadId', 'permissionMode', 'runnerId'].includes(k) && p[k] !== undefined)) {
+      throw new RpcError(ErrorCode.badParams, `Change ${name}'s thread's access on its own, not with anything else.`);
+    }
+    this.needsBackend(w, ACCESS_API, 'Changing its access');
+    const change = { permissionMode: p.permissionMode };
+    const before = this.accessTurn.get(threadId);
+    const turn = this.sendAccess(threadId, w.runnerId, change, before);
+    const settled = turn.then(() => undefined, () => undefined);
+    this.accessTurn.set(threadId, settled);
+    void settled.then(() => {
+      if (this.accessTurn.get(threadId) === settled) this.accessTurn.delete(threadId);
+    });
+    return await turn;
+  }
+
+  /** One access change, once the one before it (`before`) has settled. `to` is
+   * the runner it was picked for, wherever the thread is by then. */
+  private async sendAccess(threadId: string, to: string, change: { permissionMode: (typeof REMOTE_ACCESS_MODES)[number] }, before: Promise<unknown> | undefined): Promise<{ thread: Record<string, unknown> }> {
+    const name = this.runnerName(to);
+    return await this.withMutation(threadId, async (stale) => {
+      const tokens = this.beginOverrides(threadId, change);
+      const late = `${name} hasn't answered, so its access may not have changed. Look again in a minute before picking it again.`;
+      let done: { state: string; result?: unknown };
+      try {
+        await before;
+        if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+        done = await this.command(to, threadId, 'update', change, { done: true, late, ms: ACCESS_WAIT_MS });
+        // Queued with no live connection to hear back on.
+        if (done.state !== 'done') throw new RpcError(ErrorCode.other, late);
+      } catch (e) {
+        if (!stale() && this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
+        // What a runner from before API 187 says of a change it can't read.
+        if (e instanceof RpcError && e.message === 'nothing to change') throw new RpcError(ErrorCode.other, `Changing its access works once Threadbear on ${name} is updated.`);
+        throw e;
+      }
+      if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+      // What it has now, as that runner says.
+      const now = (done.result as { permissionMode?: unknown } | null | undefined)?.permissionMode;
+      const permissionMode = isPermissionMode(now) ? now : change.permissionMode;
+      this.confirmOverrides(threadId, tokens, { permissionMode });
+      // Not a later pick's, shown while it waits: the app goes back to this if that one fails.
+      return { thread: { ...this.publishSummary(threadId), permissionMode } };
+    });
   }
 
   /** A thread method about another runner's thread (rpc.ts THREAD_METHODS). */
@@ -2322,6 +2394,7 @@ export class Relay {
         });
       }
       case 'threads.update': {
+        if (p.permissionMode !== undefined) return await this.setAccess(w, p);
         // Each command with what it changes on the row, for the reply.
         const now = new Date(this.deps.clock.now()).toISOString();
         const t = this.find(threadId);
@@ -2339,7 +2412,7 @@ export class Relay {
         }
         // A login, model or effort change (the composer's pickers, /effort,
         // the limit box's Continue now on): one command, on its own, as that
-        // runner's threads.update takes them together. A folder, pool or mode
+        // runner's threads.update takes them together. A folder or pool
         // change still isn't possible this way.
         const settings = ['accountId', 'model', 'effort', 'carryOn'] as const;
         // A local handover can name the agent's thread. The backend
@@ -2348,7 +2421,7 @@ export class Relay {
         // The backend's snooze command has no "or if inbox empties" yet: the app offers it only for this Mac's threads.
         if (p.wakeOnEmptyInbox === true) this.unsupported(w, 'Waking it when the Inbox empties');
         if (p.starredAt !== undefined) this.unsupported(w, 'Changing its place in Starred');
-        if (Object.keys(p).some((k) => !known.has(k) && p[k] !== undefined)) this.unsupported(w, 'Changing its folder, pool or mode');
+        if (Object.keys(p).some((k) => !known.has(k) && p[k] !== undefined)) this.unsupported(w, 'Changing its folder or pool');
         if (settings.some((k) => p[k] !== undefined)) {
           if (changes.length) throw new RpcError(ErrorCode.badParams, `Change ${this.runnerName(w.runnerId)}'s thread's login, model or effort on its own, not with anything else.`);
           if (p.effort !== undefined) {

@@ -28,6 +28,7 @@ import * as archiveSegment from '../../src/archive-segment.ts';
 import * as archiveFind from '../../src/archive-find.ts';
 import * as archiveSaid from '../../src/archive-said.ts';
 import * as archiveTexts from '../../src/archive-texts.ts';
+import * as searchLine from '../../src/search-line.ts';
 import { objectProblem, problem } from './convex-validate.ts';
 
 const CONVEX = path.join(import.meta.dirname, '../../../convex');
@@ -67,17 +68,21 @@ const fnRef = (prefix: string[]): unknown =>
 // defineTable keeps each table's indexes, for withIndex's order, and its
 // fields (an object of validators, or one validator), for checking writes.
 type V = Parameters<typeof problem>[0];
-type Def = { __idx: Record<string, string[]>; __fields: unknown; index: (n: string, f: string[]) => Def; searchIndex: () => Def };
+type SearchIndex = { searchField: string; filterFields?: string[] };
+type Def = { __idx: Record<string, string[]>; __search: Record<string, SearchIndex>; __fields: unknown; index: (n: string, f: string[]) => Def; searchIndex: (n: string, o: SearchIndex) => Def };
 const defineTable = (fields: unknown): Def => {
   const def = realServer.defineTable(fields) as Def & Record<string, any>;
   const index = def.index.bind(def);
+  const searchIndex = def.searchIndex.bind(def);
   def.__idx = {};
+  def.__search = {};
   def.__fields = fields;
   def.index = (n: string, f: string[]) => ((def.__idx[n] = f), index(n, f), def);
+  def.searchIndex = (n, o) => ((def.__search[n] = o), searchIndex(n, o), def);
   return def;
 };
 // Per project folder (CONVEX or RELAY): each table's indexes and fields.
-const schemas = new Map<string, { indexes: Record<string, Record<string, string[]>>; tableFields: Record<string, unknown> }>();
+const schemas = new Map<string, { indexes: Record<string, Record<string, string[]>>; searches: Record<string, Record<string, SearchIndex>>; tableFields: Record<string, unknown> }>();
 
 const isValidator = (x: unknown): x is V => Boolean(x && typeof x === 'object' && (x as { isConvexValidator?: unknown }).isConvexValidator);
 
@@ -103,6 +108,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   '../runner/src/archive-find': archiveFind,
   '../runner/src/archive-said': archiveSaid,
   '../runner/src/archive-texts': archiveTexts,
+  '../runner/src/search-line': searchLine,
   'convex/values': { v, ConvexError },
   // An http.ts's router keeps its routes, so a test can call one's handler
   // (relay-clear.test.ts plays the relay's /clear).
@@ -156,6 +162,7 @@ function loadSchema(root: string) {
   const schema = (load('schema', root).__default as { tables: Record<string, Def> }).tables;
   const out = {
     indexes: Object.fromEntries(Object.entries(schema).map(([t, d]) => [t, d.__idx])),
+    searches: Object.fromEntries(Object.entries(schema).map(([t, d]) => [t, d.__search])),
     tableFields: Object.fromEntries(Object.entries(schema).map(([t, d]) => [t, d.__fields])),
   };
   schemas.set(root, out);
@@ -167,7 +174,7 @@ type Row = Record<string, any> & { _id: string; _creationTime: number };
 // `keep`: where a component's kept writes go, so a component mutation called
 // from a mutation joins its caller's transaction (undone if the caller throws).
 export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => void) {
-  const { indexes, tableFields } = loadSchema(root);
+  const { indexes, searches, tableFields } = loadSchema(root);
   const tables: Record<string, Row[]> = {};
   const files = new Set<string>();
   const fileSizes = new Map<string, number>();
@@ -212,6 +219,7 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
       const preds: ((r: Row) => boolean)[] = [];
       let order: string[] = [];
       let desc = false;
+      let found: ((r: Row) => number) | undefined;
       // In Convex's order of values (cmp): a field not set comes before
       // every value (then null), so a range below a value takes those rows
       // too, and one above it doesn't.
@@ -224,6 +232,10 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
       };
       const rows = () => {
         const out = all(table).filter((r) => preds.every((p) => p(r)));
+        if (found) {
+          const score = new Map(out.map((r) => [r, found!(r)]));
+          return out.filter((r) => score.get(r)! > 0).sort((a, b) => score.get(b)! - score.get(a)! || b._creationTime - a._creationTime).slice(0, 1024);
+        }
         if (order.length) out.sort((a, b) => order.reduce((c, f) => c || cmp(get(a, f), get(b, f)), 0) || a._creationTime - b._creationTime);
         return desc ? out.reverse() : out;
       };
@@ -233,6 +245,33 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
           if (!fields) throw new Error(`convex-memory: no index ${table}.${name}`);
           order = fields;
           fn?.(range);
+          return q;
+        },
+        // Rows with any of the words, the last one as a prefix, best first, 1,024 at most: as
+        // Convex's full-text search, whose own ranking (BM25) this only follows roughly.
+        withSearchIndex(name: string, fn: (s: { search: (f: string, text: string) => { eq: (f: string, x: unknown) => unknown } }) => unknown) {
+          const index = searches[table]?.[name];
+          if (!index) throw new Error(`convex-memory: no search index ${table}.${name}`);
+          const wordsOf = (x: unknown) => String(x ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+          const eq = (f: string, x: unknown) => {
+            if (!index.filterFields?.includes(f)) throw new Error(`convex-memory: ${table}.${name} has no filter field ${f}`);
+            preds.push((r) => get(r, f) === x);
+            return { eq };
+          };
+          fn({
+            search: (f, text) => {
+              if (f !== index.searchField) throw new Error(`convex-memory: ${table}.${name} searches ${index.searchField}, not ${f}`);
+              const terms = wordsOf(text).slice(0, 16);
+              found = (r) => {
+                const words = wordsOf(get(r, f));
+                return terms.reduce((sum, t, i) => {
+                  const n = words.filter((w) => w === t || (i === terms.length - 1 && w.startsWith(t))).length;
+                  return sum + (n * 2.2) / (n + 1.2 + words.length / 100);
+                }, 0);
+              };
+              return { eq };
+            },
+          });
           return q;
         },
         filter(fn: (b: any) => (r: Row) => boolean) {

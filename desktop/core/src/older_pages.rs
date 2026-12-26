@@ -57,6 +57,8 @@ pub enum Then {
     Fetch,
     /// It failed: ask again after this long, if the view's still near the top.
     RetryIn(Duration),
+    /// It failed for the last time: asked for again when the view next asks.
+    GaveUp,
     /// Step back past the range the empty page covered and ask again if
     /// the view's near the top.
     Skip,
@@ -83,7 +85,7 @@ impl Phase {
                 let then = if failures <= RETRIES {
                     Then::RetryIn(Duration::from_secs(u64::from(failures) * 2))
                 } else {
-                    Then::Nothing
+                    Then::GaveUp
                 };
                 (P::Idle { failures }, then)
             }
@@ -187,7 +189,7 @@ impl OlderPages {
                     first_seq,
                 })
             }
-            Then::Nothing | Then::RetryIn(_) | Then::Skip | Then::Prepend => None,
+            Then::Nothing | Then::RetryIn(_) | Then::GaveUp | Then::Skip | Then::Prepend => None,
         }
     }
 

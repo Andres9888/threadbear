@@ -1354,6 +1354,8 @@ final class AppModel {
             if inInbox || args.contains("-ThreadbearTaskViews") { fake.showTaskViews(inInbox: inInbox) }
             // -ThreadbearPRs: and a thread whose reply links pull requests, "prs".
             if args.contains("-ThreadbearPRs") { fake.showPRs() }
+            // -ThreadbearCouncil <alone|measuring|attacks|chair>: and one with a council running, at that stage, "council".
+            if let stage = UserDefaults.standard.string(forKey: "ThreadbearCouncil") { fake.showCouncil(stage) }
             // -ThreadbearFinishSoon: the running thread's turn ends after a while, to see its row move.
             // -ThreadbearSlowAnswers: answers to cards take a few seconds to reach the "runner".
             if args.contains("-ThreadbearSlowAnswers") { fake.answerDelay = .seconds(3) }

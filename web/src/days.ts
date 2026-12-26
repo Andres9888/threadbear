@@ -108,3 +108,14 @@ export function describeDay(day: string, today: string): string {
 export function describeDays(days: string[], today: string): string {
   return [...new Set(days)].map((day) => describeDay(day, today)).join(' – ');
 }
+
+// A due day in the Tasks table, as the Mac's due_label: "Today", "Tomorrow",
+// else "Fri 25 Dec". Undefined when it isn't a real day.
+export function sayDay(day: string, today: string): string | undefined {
+  const at = findPlainDay(day);
+  if (at === undefined) return undefined;
+  if (day === today) return 'Today';
+  if (day === addDays(today, 1)) return 'Tomorrow';
+  const [, m, d] = readParts(day);
+  return `${WEEKDAYS[countFromMonday(at)].slice(0, 3)} ${d} ${MONTHS[m - 1].slice(0, 3)}`;
+}

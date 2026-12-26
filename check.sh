@@ -96,6 +96,10 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# rustup puts this above rust-toolchain.toml's pin, and mise sets it in a
+# terminal to its own Rust, whose newer clippy failed a landing on code nobody
+# had changed (Robert's fork, 24 Dec 2026).
+unset RUSTUP_TOOLCHAIN
 # Node: THREADBEAR_NODE, else the node on PATH, else nvm's newest
 # Node 24 or newer, else Homebrew's (runner/scripts/find-node.sh).
 . "$ROOT/runner/scripts/find-node.sh"
@@ -1061,7 +1065,7 @@ cargo_step() {
       record=""
     fi
   fi
-  step "$name" "$ROOT/desktop" "${LIMITED[@]}" "$CARGO" "$@"
+  PATH="${CARGO_TOOLS:+$CARGO_TOOLS:}$PATH" step "$name" "$ROOT/desktop" "${LIMITED[@]}" "$CARGO" "$@"
   [ -z "$record" ] || [ "$FAILED" != "$before" ] || mv "$sums" "$record"
 }
 # The cargo for desktop/: the first on the PATH that answers --version, unless
@@ -1111,14 +1115,33 @@ pick_cargo() {
   fi
   echo "$c"
 }
+# A folder to put first on the PATH for the steps that run this cargo, when
+# the PATH would give it another Rust's tools; else nothing. cargo runs the
+# first cargo-clippy, cargo-fmt and rustc there, so with mise's shims ahead
+# of ~/.cargo/bin rustup's pinned cargo ran mise's newer clippy (Robert's
+# fork, 24 Dec 2026). Links to the tools beside it, not its own folder, which
+# can hold another node (Homebrew's, the system's).
+cargo_tools() {
+  local cargo="$1" from to="$LOGS/cargo-tools" t other=""
+  # The shared targets' wrapper has no tools beside it: the cargo it runs does.
+  case "$cargo" in */shared-cargo/cargo) cargo="${THREADBEAR_SHARED_CARGO_REAL:-}" ;; esac
+  [ -n "$cargo" ] && from="$(cd "${cargo%/*}" 2>/dev/null && pwd)" || return 0
+  for t in cargo-clippy clippy-driver cargo-fmt rustfmt rustc rustdoc; do
+    [ -x "$from/$t" ] || continue
+    [ "$(command -v "$t")" = "$from/$t" ] || other=1
+    mkdir -p "$to" && ln -sf "$from/$t" "$to/$t"
+  done
+  [ -z "$other" ] || echo "$to"
+}
 # desktop/'s Rust as cargo fmt writes it (desktop/rustfmt.toml, with the
 # rustfmt of rust-toolchain.toml), --quick included: no build, a few seconds,
 # so it runs wherever this does, this Mac included. The log ends with the fix.
 if [ "$RUNNER_ONLY" = 0 ] && in_part "desktop format"; then
   if needed '^desktop/|^rust-toolchain\.toml$'; then
     FMT_CARGO="$(pick_cargo)"
+    CARGO_TOOLS="$(cargo_tools "$FMT_CARGO")"
     if [ -n "$FMT_CARGO" ]; then
-      step "desktop format" "$ROOT/desktop" bash -c '"$1" fmt --all -- --check && exit 0
+      PATH="${CARGO_TOOLS:+$CARGO_TOOLS:}$PATH" step "desktop format" "$ROOT/desktop" bash -c '"$1" fmt --all -- --check && exit 0
         printf "\ndesktop/ is not formatted as cargo fmt writes it (the diff is above).\nFix: cd desktop && cargo fmt --all, then commit what it changed.\n"
         exit 1' _ "$FMT_CARGO"
     elif [ -n "${THREADBEAR_CHECK_CHANGED_FILE:-}" ]; then
@@ -1219,6 +1242,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
     fi
   else
     CARGO="$(pick_cargo)"
+    CARGO_TOOLS="$(cargo_tools "$CARGO")"
     # On a Mac with no check host (anyone else's copy), each worktree built
     # desktop/ from cold in a target of its own: minutes a check and gigabytes
     # a worktree (Ville, 21 Nov). So these go through the shared targets a

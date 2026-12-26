@@ -14,6 +14,10 @@ const ROOT = path.resolve(import.meta.dirname, '../../..');
 const COPIES: Record<string, string[]> = {
   'shared/rich/pele.js': ['ios/Threadbear/Rich/pele.js', 'android-native/app/src/main/assets/pele.js'],
   'shared/rich/pele-LICENSE.txt': ['ios/Threadbear/Rich/pele-LICENSE.txt', 'android-native/app/src/main/assets/pele-LICENSE.txt'],
+  // The council's bears (docs/council-design/bears/README.md): cut.py there writes all three.
+  ...Object.fromEntries(
+    fs.readdirSync(path.join(ROOT, 'shared/art/council')).map((f) => [`shared/art/council/${f}`, [`ios/Threadbear/Council/${f}`, `android-native/app/src/main/assets/council/${f}`]]),
+  ),
 };
 
 test("each app's copy of a shared file is the same as shared/'s", () => {

@@ -66,6 +66,8 @@ struct TaskTickButton: View {
 /// an orange mark.
 struct PriorityMark: View {
     let priority: String?
+    /// The list is sorted by it.
+    var strong = false
 
     var body: some View {
         if priority == "urgent" {
@@ -77,7 +79,7 @@ struct PriorityMark: View {
             HStack(alignment: .bottom, spacing: 1.5) {
                 ForEach(0..<3, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(i < filled ? Color.secondary : Color.secondary.opacity(0.3))
+                        .fill(i < filled ? (strong ? Color.primary : .secondary) : Color.secondary.opacity(0.3))
                         .frame(width: 3, height: CGFloat(5 + i * 3))
                 }
             }
@@ -128,26 +130,42 @@ struct TaskQuietLine: View {
     var showsStatus = true
     /// An agent says it finished it: said in place of its status word.
     var finished = false
+    /// What the List is sorted by, shown in bold: the row's own word for it,
+    /// or one it wouldn't have, in front.
+    var sort: TaskSort?
 
     var body: some View {
         let t = line.task
         let due = TaskDates.findDueDay(t.due).map { TaskDates.getDueLabel($0, today: today) }
         let projects = TaskView.memberships(t).map(projectTitle)
-        let word = showsStatus ? line.status.rowTitle : nil
-        let parts: [Text] = [
-            showsProjects && !projects.isEmpty ? Text(projects.joined(separator: ", ")) : nil,
-            finished ? Optional(AgentFinishedWords.text.foregroundStyle(.green))
-                : word.map { Text($0) },
-            due.flatMap { d in showsDue ? d : nil }.map { Text($0.text).foregroundStyle(Self.tint($0.tone, closed: t.isClosed)) },
+        let by = sort?.column
+        // Needs you, in its badge, is the status that sorted it.
+        let word = by == .status && !line.needsYou ? line.status.title : showsStatus ? line.status.rowTitle : nil
+        let strong = { (text: String) in Text(text).fontWeight(.semibold).foregroundStyle(.primary) }
+        let names = [
+            sort.flatMap { TaskView.sortedNote(t, sort: $0, now: .now) }.map(strong),
+            showsProjects && !projects.isEmpty
+                ? (by == .project ? strong(projects.joined(separator: ", ")) : Text(projects.joined(separator: ", "))) : nil,
         ].compactMap { $0 }
-        let hasDetails = t.priority != nil || !parts.isEmpty || line.subtasks != nil
+        let rest = [
+            finished ? AgentFinishedWords.text.foregroundStyle(.green) : word.map { by == .status ? strong($0) : Text($0) },
+            due.flatMap { d in showsDue ? d : nil }.map { d in
+                let tint = Self.tint(d.tone, closed: t.isClosed)
+                guard by == .due else { return Text(d.text).foregroundStyle(tint) }
+                return d.tone == .upcoming ? strong(d.text) : Text(d.text).fontWeight(.semibold).foregroundStyle(tint)
+            },
+        ].compactMap { $0 }
+        let hasDetails = t.priority != nil || !names.isEmpty || !rest.isEmpty || line.subtasks != nil
         let details = HStack(spacing: 6) {
-            PriorityMark(priority: t.priority)
-            if !parts.isEmpty {
-                parts.dropFirst().reduce(parts[0]) { $0 + Text("  ·  ").foregroundStyle(.tertiary) + $1 }
-                    .lineLimit(1)
+            PriorityMark(priority: t.priority, strong: by == .priority)
+            if !names.isEmpty || !rest.isEmpty {
+                HStack(spacing: 0) {
+                    // Short of room, the project's name gives way before the due date does.
+                    if !names.isEmpty { Self.join(names) }
+                    if !rest.isEmpty { (names.isEmpty ? Self.join(rest) : Self.join([Text("")] + rest)).layoutPriority(1) }
+                }
             }
-            if let sub = line.subtasks { SubtaskCount(done: sub.done, total: sub.total) }
+            if let sub = line.subtasks { SubtaskCount(done: sub.done, total: sub.total).layoutPriority(1) }
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
@@ -166,6 +184,11 @@ struct TaskQuietLine: View {
         }
     }
 
+    private static func join(_ parts: [Text]) -> some View {
+        parts.dropFirst().reduce(parts[0]) { $0 + Text("  ·  ").foregroundStyle(.tertiary) + $1 }
+            .lineLimit(1)
+    }
+
     static func tint(_ tone: DueTone, closed: Bool) -> Color {
         guard !closed else { return .secondary }
         switch tone {
@@ -176,9 +199,11 @@ struct TaskQuietLine: View {
     }
 
     /// What VoiceOver reads for the line.
-    static func spoken(_ line: TaskLine, today: TaskDay, projectTitle: (String) -> String, finished: Bool = false) -> String {
+    static func spoken(_ line: TaskLine, today: TaskDay, projectTitle: (String) -> String, finished: Bool = false,
+                       sort: TaskSort? = nil) -> String {
         let t = line.task
         var parts: [String] = []
+        if let note = sort.flatMap({ TaskView.sortedNote(t, sort: $0, now: .now) }) { parts.append(note) }
         if let p = t.priority { parts.append("\(p) priority") }
         parts += TaskView.memberships(t).map(projectTitle)
         parts.append(line.status.title)
@@ -202,6 +227,8 @@ struct TaskRowLabel: View {
     var depth = 0
     var showsDue = true
     var showsStatus = true
+    /// What the List is sorted by.
+    var sort: TaskSort?
 
     var body: some View {
         let t = line.task
@@ -213,7 +240,7 @@ struct TaskRowLabel: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
             TaskQuietLine(line: line, today: actions.today, projectTitle: projectTitle, showsProjects: depth == 0, showsDue: showsDue,
-                          showsStatus: showsStatus, finished: actions.finished(t))
+                          showsStatus: showsStatus, finished: actions.finished(t), sort: sort)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

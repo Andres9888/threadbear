@@ -160,6 +160,13 @@ ones opened. It also matches a few search words the librarian gives each
 thread, so "dentist" finds a thread called "Wisdom tooth meeting location".
 The x clears it.
 
+On the iPhone, Android and the website the search box also finds threads by a
+word in any message, yours or the agent's, and by an agent's one-line tool
+calls (not what the tools printed). It takes whole words, or the start of the
+last one. Threads that match by name come first, and there's always room for
+ten more found only by a message. Offline, Android and the website search the
+threads they have loaded and say older messages weren't searched.
+
 With the [Thread search](#experiments) experiment on, agents can search
 every word of this computer's threads, tool output included, with
 `search_threads`, and open what they find with `read_thread`. Ask one
@@ -622,11 +629,14 @@ such as VeraCrypt and RAM disks are refused until the app can verify them.
 An open Terminal shell holds off an automatic update restart on Windows:
 the app cannot yet tell whether PowerShell is waiting or running a command.
 On Windows, for now, a project's patches only run what you click: their
-buttons work, but their hooks, worktree setup and teardown, and the commands
+buttons work, but their hooks, worktree teardown, and the commands
 their panels and badges run don't run, even once you've trusted the repo.
+A new worktree's setup is run by the thread's agent instead, as its first
+step and with the access the thread has, so on Ask before edits you approve
+it like any other command.
 A folder's Claude Code hooks and the settings that run commands stay off
 too. Patches says so beside each patch it affects, and a new worktree's
-thread says when its setup didn't run. A schedule's check doesn't run in a
+thread says who runs its setup, or why it didn't run. A schedule's check doesn't run in a
 repo's folder either.
 
 The Browser panel, the globe on a thread's right-hand rail, lists the pages a
@@ -1036,8 +1046,12 @@ do it another way, and a note in the thread says so.
 
 A thread on another machine shows its real access in the composer
 (Auto, Ask before edits and so on), or "Access unknown" while that
-machine runs a Threadbear from before 18 Nov 2026. It can only be
-changed in the app on that machine.
+machine runs a Threadbear from before 18 Nov 2026. Click it on your main
+computer to switch the thread to Full access, Auto or Ask before edits. The
+other machine has to be online. Only you can: an agent asking is refused,
+whatever its own access. Plan first is still picked on that machine, and so
+is Full access while an email or other outside content holds the thread
+back, as that's where you can see why.
 
 ### When an agent needs a password or a key
 
@@ -1167,7 +1181,10 @@ narrows it by title or folder, or by the start of a thread's id (a number
 is only looked for in titles until it's six digits long), and archived
 threads show once you've typed something, after the rest. Up and
 Down move, Return, Tab or a click puts the thread in as its chip, and Esc
-closes the list. A Markdown heading or a search with no matches leaves it shut.
+closes the list until you start another `#`. The search can have spaces in
+it, as titles do (`#photo sync`), and while it matches something, Return
+picks from the list rather than sending. A Markdown heading, a space after a
+number (`#27 `) or a search with no matches leaves it shut.
 
 With **Tasks** on, the same list includes tasks. Type `#27` or part of a
 title like `#upload`, then press Return or Tab, or click a result. An exact
@@ -2011,9 +2028,7 @@ parent, **N quiet for over two weeks**. Click it to see them. Nothing
 asks you about those. **Table**, **Columns** and **Calendar** lay the
 tasks out as the table, a board with a column for each status under its
 group, or a calendar (grouping is the table's own, and the other two
-have a **Sort** menu in place of the headings). A sort only the headings
-offer, such as by tag, shows on the website and phones as the nearest
-one they have. The calendar shows a month, Monday first, each task on
+have a **Sort** menu in place of the headings). The calendar shows a month, Monday first, each task on
 the day it's due, subtasks included: red once it's late, struck through
 once done. Use the arrows to change month and Today to come back. A day
 with more than four tasks shows three and **+N more**, which lists the
@@ -2187,8 +2202,14 @@ Short-lived suggestions disappear after 30 minutes and others after a week.
 With a connected runner, tap **Tasks** at the bottom of the iPhone Inbox
 or choose **Tasks** on the signed-in website. With an internet connection you can save,
 change or comment on a task there even while the Mac sleeps. Both show the same list as the
-Mac, newest added first, with the same sort, group and show choices (the
-iPhone keeps them in the filter menu at the top right). Each remembers its own.
+Mac, newest added first, with the same group and show choices (the
+iPhone keeps them in the filter menu at the top right). On the website it's
+the Mac's table: click a heading to sort by it, and again to turn that round.
+In a narrow window, and in the phone apps' **List**, the headings are a row
+over the tasks that slides sideways: **Due**, **Priority**, **Status**,
+**Name**, **Project**, **Tags**, **Threads**, **Added** and **Changed**. Tap
+one to sort by it, and again to turn that round. What you sorted by stands
+out in bold on each task. Each device remembers its own.
 
 On the iPhone, Tasks is a page of its own. The chips under its title are the
 Mac's views, each with its count of open tasks: **All**, **Needs you**,
@@ -2203,7 +2224,10 @@ chips, ＋, **Edit**, **Undo** and its ⋯ menu (Rename, Duplicate, Delete) work
 as on the Mac, and each change saves at once. Saying a view in your own words
 needs your Mac's Threadbear online and up to date, since its model reads the
 sentence; picking filters by hand works without it. Reordering views is on
-the Mac. A view's own sort and grouping hold while it's picked, and one
+the Mac. A view's own sort and grouping hold while it's picked. On the
+phones you can still tap a heading to sort a view another way: that leaves
+the view itself alone and lasts until you close the app, or pick **Use the
+view's own order** in the filter menu. A view
 that asks for done tasks, or tasks agents added, shows them whatever the
 filter menu says. The phone and the website only have open tasks and ones
 finished lately, so a view of done tasks shows the recent ones. The search
@@ -3425,12 +3449,18 @@ measured, checked by the chair, claimed by a seat or argument only, and
 keeps what the others still disagree with.
 
 While this goes on the thread sits under Running, with the threads that
-are working listed under it. Open one to watch it work. Over the message
-box is a stage bar, on the Mac, the iPhone, Android and the website: four
-dots for **Alone**, **Measuring**, **Attacks** and **Chair** with the one
-it's at lit, a line for what each model is doing ("Grok running Evidence
-1"), how many minutes so far, and two buttons, **Finish now** and
-**Stop**.
+are working listed under it. Open one to watch it work. On the Mac, the
+iPhone, Android and the website, a bear for each model sits behind the
+message box with its lab's logo on its head, and beside it (over it on a
+phone) what it's doing ("Grok running Evidence 1"). They scribble while they
+write, get out a ruler and a stopwatch to measure, and throw paper planes
+at each other while they attack. One that held its position folds its arms,
+one that dropped out sleeps, and the chair wears a wig and bangs a gavel.
+With Reduce Motion on they sit still.
+
+In the top of the message box are four dots for **Alone**, **Measuring**,
+**Attacks** and **Chair** with the one it's at lit, how many minutes so
+far, and two buttons, **Finish now** and **Stop**.
 
 When the chair is done the thread comes to Needs you with **Council's
 answer**: the decision, what decided it, what is worth taking from the
@@ -3468,7 +3498,7 @@ Or write your own question or instruction on the card, as on any other.
   had a whole answer written keeps it, and the answer says which stages
   were left out. With only one answer in, you get that answer as it
   came. Once the chair is deciding there is nothing left to cut short.
-- **Stopping.** Stop on the stage bar, `/council stop`, or Stop on the thread
+- **Stopping.** Stop in the message box, `/council stop`, or Stop on the thread
   ends it at any stage with no answer and puts its threads away. So does
   archiving or deleting the thread.
 - **Writing to the thread meanwhile.** Your message is kept as a fact

@@ -59,6 +59,8 @@ shot save-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSaveTask
 shot saved-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSavedTask
 shot project -ThreadbearProject p_garden
 shot tasks -ThreadbearTasks -ThreadbearTasksLayout list
+shot tasks-sorted -ThreadbearTasks -ThreadbearTasksLayout list -taskSort due
+shot tasks-sorted-tags -ThreadbearTasks -ThreadbearTasksLayout list -taskSort tagsReversed
 shot tasks-board -ThreadbearTasks -ThreadbearTasksLayout board
 shot tasks-month -ThreadbearTasks -ThreadbearTasksLayout month
 shot tasks-month-undated -ThreadbearTasks -ThreadbearTasksLayout month -ThreadbearTasksUndated
@@ -79,6 +81,8 @@ shot slash-commands -ThreadbearOpen a3 -ThreadbearDraft /co
 shot typed-out -ThreadbearOpen a3 -ThreadbearTypedOut
 shot heard-live -ThreadbearOpen a3 -ThreadbearHeardLive
 shot prs -ThreadbearPRs -ThreadbearOpen prs
+shot council -ThreadbearCouncil attacks -ThreadbearOpen council
+shot council-chair -ThreadbearCouncil chair -ThreadbearOpen council
 shot pictures -ThreadbearPictures -ThreadbearOpen pics
 shot review -ThreadbearOpen a3 -ThreadbearReview
 shot share -ThreadbearOpen a1 -ThreadbearShare

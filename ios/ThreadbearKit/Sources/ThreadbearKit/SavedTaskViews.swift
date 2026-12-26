@@ -34,6 +34,7 @@ public struct SavedTaskView: Codable, Sendable, Hashable {
     /// `all`, and is written back that way.
     var hadAll: Bool
     /// A sort or grouping this version doesn't know is left out, as on the Mac.
+    /// The exact order, kept in `order` when `sort` has no word for it.
     public var sort: TaskSort?
     public var group: TaskGroup?
     /// Keys this version doesn't know (`layout`, ...), kept.
@@ -71,7 +72,7 @@ public struct SavedTaskView: Codable, Sendable, Hashable {
         filter = all
         self.filterExtra = filterExtra
         self.hadAll = hadAll
-        sort = o["sort"]?.string.flatMap(TaskSort.init(rawValue:))
+        sort = TaskSort.read(sort: o["sort"]?.string, order: o["order"]?.string)
         group = o["group"]?.string.flatMap(TaskGroup.init(rawValue:))
         extra = o.filter { !Self.known.contains($0.key) }
     }
@@ -93,7 +94,10 @@ public struct SavedTaskView: Codable, Sendable, Hashable {
         var f = filterExtra
         if hadAll || f["any"] == nil { f["all"] = .array(filter) }
         o["filter"] = .object(f)
-        if let sort { o["sort"] = .string(sort.rawValue) }
+        if let sort {
+            o["sort"] = .string(sort.nearestShared.rawValue)
+            if sort != sort.nearestShared { o["order"] = .string(sort.rawValue) }
+        }
         if let group { o["group"] = .string(group.rawValue) }
         return .object(o)
     }

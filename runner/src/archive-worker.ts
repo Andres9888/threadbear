@@ -43,6 +43,8 @@ const RETRY_MAX_MS = 3600_000;
 const role: 'index' | 'query' = (workerData as { role?: 'index' | 'query' } | undefined)?.role ?? 'index';
 let index: ArchiveIndex | undefined;
 let known: KnownValues | undefined;
+// Set to 1 by the runner once nobody waits for the answer being made (said).
+let stopped: Int32Array | undefined;
 // Each thread's newest cuts (rewinds and withheldSeqs), as the last message
 // that carried them said (update, threads, catchUp: the runner reads a
 // thread's record just as it posts, so a later message is never older).
@@ -298,6 +300,8 @@ const unapplied = new Set<string>();
 // Those of them whose last try failed, by the cuts whose hours are marked as
 // dropped (cutsWait): once for each, or what's built without them is built again and again.
 const cutFailed = new Map<string, string>();
+// The cuts each was last said to have failed with.
+const cutSaid = new Map<string, string>();
 // Those the build under way leaves out whole (buildStart); of them, those whose cuts couldn't be applied.
 let leftOut: ReadonlySet<string> = new Set();
 let uncut: readonly string[] = [];
@@ -306,7 +310,8 @@ let uncut: readonly string[] = [];
 // again before it ends, and at each listing, as no build may be due:
 // whatever its thread waits for. Answers those it couldn't be done for. One
 // is let go of only once a build may take it again, noted as such.
-function applyWaiting(): string[] {
+// `quiet`: one that failed before with the same cuts isn't said again (asked at each look).
+function applyWaiting(quiet = false): string[] {
   const not: string[] = [];
   const done: string[] = [];
   for (const id of unapplied) {
@@ -315,6 +320,7 @@ function applyWaiting(): string[] {
       index!.applyCuts(id, cutsOf(id));
       done.push(id);
       cutFailed.delete(id);
+      cutSaid.delete(id);
     } catch (e) {
       not.push(id);
       const cuts = JSON.stringify(cutsOf(id));
@@ -326,7 +332,8 @@ function applyWaiting(): string[] {
       } catch {
         // As the cut itself: marked at the next try.
       }
-      post({ log: `taking what was cut out of a thread failed (tried again within 10 minutes): ${failWords(e, pathsOf(id))}`, threadId: id });
+      if (!quiet || cutSaid.get(id) !== cuts) post({ log: `taking what was cut out of a thread failed (tried again within 10 minutes): ${failWords(e, pathsOf(id))}`, threadId: id });
+      cutSaid.set(id, cuts);
     }
   }
   // One a build left out as they couldn't be is built again.
@@ -343,6 +350,7 @@ function readTo(id: string, cuts: Cut[]): void {
   if (cutsOf(id) === cuts && !index!.needs(id, cuts)) {
     // Its cuts are in with it.
     cutFailed.delete(id);
+    cutSaid.delete(id);
     if (unapplied.has(id) && ended('cut', [id])) unapplied.delete(id);
     return indexed(id);
   }
@@ -365,6 +373,7 @@ function forget(id: string): void {
   cutsById.delete(id);
   unapplied.delete(id);
   cutFailed.delete(id);
+  cutSaid.delete(id);
   heldCuts.delete(id);
   live.delete(id);
   failed.delete(id);
@@ -390,7 +399,7 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   threadsDir = req.threadsDir;
   // A rebuild carries its old rows' masked text a slice at a time, one a
   // message (excludeSome's openMore): until it's open, nothing else touches it.
-  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query', sliced: true, warn: (log) => post({ log }), asked });
+  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, maskSpans, maskedBy, readOnly: role === 'query', sliced: true, warn: (log) => post({ log }), asked: () => asked() || (stopped !== undefined && Atomics.load(stopped, 0) === 1) });
   if (index.open) opened();
 }
 
@@ -539,16 +548,28 @@ function answer(req: ArchiveRequest): unknown {
       return undefined;
     case 'search':
       return index.search(req.options);
+    case 'said':
+      // Another of its asker's came since: it's stopped where it is, or before it's begun.
+      stopped = req.stop;
+      try {
+        return index.said(req.options);
+      } finally {
+        stopped = undefined;
+      }
     case 'changed':
       return index.recordsSince(req.since);
     case 'range':
       return index.range(req.threadId, req.fromSeq, req.toSeq, req.maxChars, req.charOffset);
     case 'status':
       return stats();
-    case 'uploadState':
+    case 'uploadState': {
+      // Applied first, so their drops are owed (`redo`) in what this answers. Not `due`: a thread's folder may not be read yet.
+      for (const t of req.cuts ?? []) setCuts(t.id, t.cuts, false);
+      const uncut = req.cuts ? applyWaiting(true) : [];
       // `named`: not while threads are still being read in, nor before Convex
       // said what it holds of each: one of those not known yet would be missed.
-      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds(), holdMs: index.holdLeft(), owing: index.owing(req.upTo), newest: index.newest(), ...(listed && !backfill.length && index.marksRead() ? { named: index.namedLeft() } : {}) };
+      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds(), holdMs: index.holdLeft(), owing: index.owing(req.upTo), newest: index.newest(), ...(listed && !backfill.length && index.marksRead() ? { named: index.namedLeft() } : {}), ...(uncut.length ? { uncut } : {}) };
+    }
     case 'findNamed':
       return index.findNamed(req.after, SLICE_MS);
     case 'takeNamed':

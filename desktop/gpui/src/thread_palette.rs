@@ -59,19 +59,21 @@ impl mentions::PickerItem for Choice {
 }
 
 impl Composer {
-    /// The "#word" before the cursor and the references it matches, while the
-    /// picker is open: not with a selection, not once Esc closed it at this
-    /// text, and not with nothing to list.
+    /// The "#words" before the cursor and the references it matches, while the
+    /// picker is open: not with a selection, not once Esc closed it on this
+    /// #, and not with nothing to list.
     fn thread_picker_open(&self, cx: &App) -> Option<(Typed, Vec<Choice>)> {
         let state = self.input.read(cx);
         if !state.selected_range().is_empty() {
             return None;
         }
         let text = state.value();
-        if self.thread_picker.closed_at.as_deref() == Some(text.as_ref()) {
+        let typed = mentions::typed(&text, state.cursor())?;
+        if self.thread_picker.closed_at == Some(typed.start)
+            && self.thread_picker.closed_in == state.values_set()
+        {
             return None;
         }
-        let typed = mentions::typed(&text, state.cursor())?;
         let app = self.app.upgrade()?;
         let app = app.read(cx);
         let current = self.thread_id.as_deref();
@@ -184,16 +186,11 @@ impl Composer {
         (!found.is_empty()).then_some((typed, found))
     }
 
-    /// Esc closed the picker at that text only: any change reopens it. And
-    /// the arrows' pick goes once the picker closes.
+    /// Esc closed the picker on that # only, until the text changes with the
+    /// cursor out of its words. And the arrows' pick goes once the picker
+    /// closes.
     pub(crate) fn thread_picker_text_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value();
-        if self
-            .thread_picker
-            .closed_at
-            .as_deref()
-            .is_some_and(|c| c != text.as_ref())
-        {
+        if self.typed_reference(cx).map(|t| t.start) != self.thread_picker.closed_at {
             self.thread_picker.closed_at = None;
         }
         // Another letter starts from the best match again.
@@ -204,9 +201,9 @@ impl Composer {
         self.ask_pr_titles(cx);
     }
 
-    fn typing_reference(&self, cx: &App) -> bool {
+    fn typed_reference(&self, cx: &App) -> Option<Typed> {
         let input = self.input.read(cx);
-        mentions::typed(&input.value(), input.cursor()).is_some()
+        mentions::typed(&input.value(), input.cursor())
     }
 
     /// The thread's PR links say only "owner/repo#12", so a new # asks for
@@ -214,7 +211,7 @@ impl Composer {
     /// come. Once for each # and as the thread links more, not each letter: a
     /// PR GitHub won't give would be asked for again every time.
     fn ask_pr_titles(&mut self, cx: &mut Context<Self>) {
-        let typing = self.typing_reference(cx);
+        let typing = self.typed_reference(cx).is_some();
         let Some(app) = self.app.upgrade().filter(|_| typing) else {
             self.pr_titles_sub = None;
             return;
@@ -224,7 +221,7 @@ impl Composer {
         if started {
             self.pr_titles_sub = Some(cx.observe(&side, |this, _, cx| {
                 // A send empties the box without a change to hear of.
-                if this.typing_reference(cx) {
+                if this.typed_reference(cx).is_some() {
                     cx.notify();
                 } else {
                     this.pr_titles_sub = None;
@@ -265,12 +262,16 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((_, found)) = self.thread_picker_open(cx) else {
+        let Some((typed, found)) = self.thread_picker_open(cx) else {
             return false;
         };
-        let text = self.input.read(cx).value().to_string();
-        if let Some(thread) = mentions::handle_key(key, &found, &mut self.thread_picker, &text) {
+        if let Some(thread) =
+            mentions::handle_key(key, &found, &mut self.thread_picker, typed.start)
+        {
             self.pick_reference(&thread, window, cx);
+        }
+        if key == PaletteKey::Escape {
+            self.thread_picker.closed_in = self.input.read(cx).values_set();
         }
         // Keep the pick in sight as the arrows move it.
         if matches!(key, PaletteKey::Up | PaletteKey::Down) {
@@ -285,7 +286,7 @@ impl Composer {
         true
     }
 
-    /// Puts the chosen chip where the #word was, with a space after it to
+    /// Puts the chosen chip where the #words were, with a space after it to
     /// carry on typing.
     fn pick_reference(&mut self, thread: &Choice, window: &mut Window, cx: &mut Context<Self>) {
         let Some((typed, _)) = self.thread_picker_open(cx) else {

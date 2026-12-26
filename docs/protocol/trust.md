@@ -95,9 +95,20 @@ through a patch. That is what the rest of this section holds.
   the version last trusted had them; one where anything in
   `.threadbear` changed waits with "Changed since you last trusted it".
 - On Windows, for now, a trusted patch runs nothing by itself: its
-  actions run when clicked, but its hooks, worktree `setup` and `teardown`
+  actions run when clicked, but its hooks and worktree `teardown`
   are dropped as it loads, and a live function's `sh` refuses every
-  command. The patch's `liveError` says so. Following a script there still
+  command. The patch's `liveError` says so. A worktree's `setup` is left
+  to the thread's agent (Mike, 25 Dec 2026): a `system.note` says so, and
+  the agent is told to run it, once (again if that message is edited and nothing it approved has changed), in
+  front of its first message that isn't a slash command, with whatever access the thread has, so in Ask
+  it's an ordinary approval and on Full access it just runs. It's asked
+  only when the worktree's own copy of the patch, and the scripts in
+  the repo it's seen to reach, are as they were approved, and never for a thread moved
+  from another machine, and only if each script in the repo its command
+  names was approved; otherwise the note says why it didn't run. What
+  can't be followed doesn't stop it, as it would a command the runner ran:
+  on Windows the look stops at npm, so a change to what npm starts, or to
+  what a script runs after npm, isn't noticed, and on Full access runs. Following a script there still
   has gaps a repo written against it could use (`clicksOnly` in
   `src/platform.ts`). Home patches and Threadbear's own are as on a Mac.
   A schedule's check in a repo's folder (outside Threadbear's own

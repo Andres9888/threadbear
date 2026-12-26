@@ -152,6 +152,10 @@ describe('thread-mutation-drain', () => {
       await fixed.call('hello', { client: 'threadbear-drain', threadMutationGuard: 1 });
       await fixed.call('threads.update', { threadId: target.id, title: 'new' });
       assert.equal(h.runner.get(target.id).title, 'new');
+      // Only a kept turn's agent changes access over this link, never the user.
+      const planned = h.runner.create({ text: 'plan', permissionMode: 'plan', accountId: 'claude-3' }).thread;
+      await assert.rejects(fixed.call('threads.update', { threadId: planned.id, permissionMode: 'full', byAgent: false }), /plan/i);
+      assert.equal(h.runner.get(planned.id).permissionMode, 'plan');
       await thread.call('hello', { client: 'threadbear-drain', threadMutationGuard: 1 });
       await assert.rejects(thread.call('threads.update', { threadId: target.id, model: null }), /update_thread/);
       await assert.rejects(thread.call('threads.interrupt', { threadId: target.id }), /interrupt_thread/);

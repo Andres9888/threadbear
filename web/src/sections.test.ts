@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { archived, archiveShown, build, clampWidth, hibernating, isFiltering, isSnoozed, matches, neighbour, NO_FILTER, passes, placeChoices, readFolded, readOrder, readWidth, SECTIONS, shows, showsWorking, SIDEBAR_DEFAULT, SIDEBAR_MIN, urgency, wakeLine, wakesOf, type ThreadRow } from './sections.ts';
+import { archived, archiveShown, build, clampWidth, hibernating, isFiltering, isSnoozed, matches, neighbour, NO_FILTER, passes, placeChoices, placeFound, readFolded, readOrder, readWidth, SECTIONS, shows, showsWorking, SIDEBAR_DEFAULT, SIDEBAR_MIN, urgency, wakeLine, wakesOf, type ThreadRow } from './sections.ts';
 
 const NOW = Date.parse('2026-11-05T10:00:00Z');
 let n = 0;
@@ -180,6 +180,31 @@ test('search looks in the title, last reply and place, ignoring case and accents
   assert.ok(!matches(r, 'acme'), 'a thread in a project is known by the project, not its folder');
   assert.ok(matches(row({ cwd: '/Users/me/dev/acme/' }), 'acme'));
   assert.ok(!matches(r, 'nothing like it'));
+  assert.ok(matches(row({ title: 'Wisdom tooth', keywords: 'dentist appointment' }), 'dentist'), "the librarian's words");
+});
+
+test('one the search found by a word in a message is drawn, if the filter lets it', () => {
+  const said = row({ title: 'Friday' });
+  const found = new Set([said.threadId]);
+  assert.ok(!shows(said, 'dentist', NO_FILTER));
+  assert.ok(shows(said, 'dentist', NO_FILTER, undefined, found));
+  assert.ok(!shows(said, 'dentist', { show: 'unread' }, undefined, found));
+});
+
+test('what the search found goes where its own state puts it, and a loaded thread only once', () => {
+  const loaded = row({ title: 'Loaded' });
+  const done = row({ waitState: 'done' });
+  const running = row({ waitState: 'working', status: 'running' });
+  const asleep = row({ waitState: 'hibernating', snoozedUntil: '2026-12-06T00:00:00Z' });
+  const starredAsleep = row({ waitState: 'hibernating', starredAt: '2026-11-01T00:00:00Z' });
+  const gone = row({ waitState: 'archived', archivedAt: '2026-11-01T00:00:00Z' });
+  // From a runner that sends no state.
+  const oldAsleep = row({ snoozedUntilRestart: true });
+  const oldGone = row({ archivedAt: '2026-11-01T00:00:00Z' });
+  const to = placeFound([done, gone, running, asleep, starredAsleep, oldGone, oldAsleep], NOW);
+  assert.deepEqual([ids(to.live), ids(to.snoozed), ids(to.archived)], [ids([done, running, starredAsleep]), ids([asleep, oldAsleep]), ids([gone, oldGone])]);
+  const split = build([loaded, ...to.live], NOW, none, 'newest');
+  assert.deepEqual([ids(split.starred), ids(split.running), ids(split.inbox).sort()], [ids([starredAsleep]), ids([running]), ids([loaded, done]).sort()]);
 });
 
 test('filters pick out what needs Mike, unread, shared, and a place', () => {

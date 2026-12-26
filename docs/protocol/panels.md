@@ -140,7 +140,8 @@ schedule, unless `worktree: false`) gets, before its first turn starts:
 the main checkout (`<id8>` is the thread id's first 8 characters; with `keep`, a spare is reused or a new `<repo>-threads/slot-<n>` is made, which outlives the thread, as docs/thread-worktrees.md says), a `cwd`
 in the same subfolder of it, `setup` run in its root (an `action.run` with
 `trigger: "worktree.setup"`, under the first turn; a failure is shown and
-the turn goes on), and a few lines in the agent's appended system prompt
+the turn goes on; on Windows its agent is asked to run it instead, see
+"Trusting a repo's patches"), and a few lines in the agent's appended system prompt
 saying where it is and that `tb land` puts it on main. If the worktree
 can't be made (a leftover folder or branch of that name, no checkout on
 `main`), a `system.note` says why and the thread starts in the folder

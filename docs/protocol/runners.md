@@ -347,7 +347,13 @@ only way the app opens another runner's thread.
   with the login, model and effort it applied as the command's `result`,
   which the answer's `{ thread }` and a `thread.updated` show; only the
   main Mac's commands, `from: "mac"`, can carry them; an older backend's
-  runner says it works once the backend is updated; a folder, pool or mode
+  runner says it works once the backend is updated; or, on its own,
+  `permissionMode` (`full`, `auto` or `ask`) from backend API 187, the
+  user's pick in the app, which finishes with `{ permissionMode }` and fails
+  if it isn't taken within 15 seconds. This
+  runner, the backend and that runner each refuse an agent's, and that
+  runner takes it only `from: "mac"` and refuses `full` while outside
+  content holds the thread back; a folder or pool
   change is `-32000`; a watched thread's `effort`, `effortInUse` and
   `modelInUse` come from its `threads` row, API 107+, and are carried on
   `thread.updated`, `remoteThreads.list` and `remoteThreads.updated`), `threads.hibernateWhen` (an
@@ -517,7 +523,7 @@ another runner's accounts or shared pools.
   rows).
 - **Everything else** about another runner's thread (editing a message,
   highlights, patches and panels, reviews, explain, a sub-agent, ticking an
-  ask, changing its folder, pool or mode) is `-32000` saying to do it on
+  ask, changing its folder or pool, putting it on Plan first) is `-32000` saying to do it on
   that Mac.
 
 ## Asking another runner

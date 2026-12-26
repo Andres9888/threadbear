@@ -104,6 +104,18 @@ Then('the task {string} appears before {string} in Tasks', async function (this:
   });
 });
 
+// Each label comes with its middle. In a card's lower half, the badge is on
+// a line under the title rather than beside it, taking its room.
+Then('the card {string} has Needs you under its title', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`Needs you in the lower half of "${title}"`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels', all: true })) as Label[];
+    const card = labels.find(item => item.label === `Open task ${title}`);
+    if (!card) return false;
+    const badges = labels.filter(item => item.label === 'This one is waiting on you' && Math.abs(item.y - card.y) < 80 && Math.abs(item.x - card.x) < 150);
+    return badges.length === 1 && badges[0].y > card.y + 8;
+  });
+});
+
 Then('the task {string} was saved as {word} priority in project {string}', async function (this: ThreadbearWorld, title: string, priority: string, projectId: string) {
   await this.until(`"${title}" saved as ${priority} in ${projectId}`, async () => {
     const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });

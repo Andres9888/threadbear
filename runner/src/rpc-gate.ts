@@ -158,6 +158,8 @@ export class CallerGate {
     if (method === 'artifacts.data' || method === 'artifacts.watchData') throw new RpcError(ErrorCode.notAllowed, 'Open the page\'s Data view in Threadbear.');
     if (method === 'artifacts.accessRequests' || method === 'artifacts.resolveAccessRequest') throw new RpcError(ErrorCode.notAllowed, 'Page access requests are answered in Threadbear.');
     if (method === 'artifacts.list' || method === 'artifacts.preview' || method === 'artifacts.recordOpen' || method === 'artifacts.forget') throw new RpcError(ErrorCode.notAllowed, 'The Live pages list is kept in Threadbear.');
+    // The app's own search as the user types: an agent has search_threads, which leaves its own thread out and says what it couldn't look in.
+    if (method === 'threads.said') throw new RpcError(ErrorCode.notAllowed, "Searching from the sidebar is the user's, in Threadbear. Use the search_threads tool.");
     // Looking at the quilt is the user's, and so is the count its squares go by.
     if (method.startsWith('quilt.')) throw new RpcError(ErrorCode.notAllowed, 'The quilt is the user\'s, in Threadbear.');
     const known = this.authority(threadId);

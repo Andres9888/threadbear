@@ -83,7 +83,7 @@ fn every_phase_with_every_event() {
             fetching(1, 3),
             Event::Failed { ticket: 1 },
             idle(4),
-            Then::Nothing,
+            Then::GaveUp,
         ),
         (
             fetching(1, 2),
@@ -178,7 +178,7 @@ fn failures_are_asked_again_three_times_further_apart() {
     let secs = |s| Then::RetryIn(Duration::from_secs(s));
     assert_eq!(
         waits,
-        vec![secs(2), secs(4), secs(6), Then::Nothing, Then::Nothing]
+        vec![secs(2), secs(4), secs(6), Then::GaveUp, Then::GaveUp]
     );
     // A page that comes starts the count again.
     let ask = o.ask(900, true).expect("an ask");
@@ -240,6 +240,28 @@ fn a_page_asked_for_before_a_trim_is_let_go() {
     assert!(o.fetching(), "the second's still on its way");
     assert_eq!(o.answered(ask, Answer::Failed), Then::Nothing);
     assert_eq!(o.answered(second, Answer::Arrived), Then::Prepend);
+}
+
+/// An answer let go says nothing of the ask on its way or about to be made
+/// again: a place still being paged back to isn't given up for it.
+#[test]
+fn a_late_answer_isnt_giving_up() {
+    let mut o = OlderPages::default();
+    let late = o.ask(3000, true).expect("an ask");
+    o.newest_read();
+    let second = o.ask(9500, true).expect("an ask from the new rows");
+    assert_eq!(
+        o.answered(second, Answer::Failed),
+        Then::RetryIn(Duration::from_secs(2))
+    );
+    let let_go = o.answered(late, Answer::Failed);
+    let mut o = OlderPages::default();
+    let mut last = Then::Nothing;
+    for _ in 0..=RETRIES {
+        let ask = o.ask(900, true).expect("an ask");
+        last = o.answered(ask, Answer::Failed);
+    }
+    assert_ne!(let_go, last, "let go, and failed for the last time");
 }
 
 /// The fields thread.rs kept before, and what it did with them, as it was
@@ -424,10 +446,10 @@ impl Both {
                 let then = self.new.answered(ask, answer);
                 let did_new = match then {
                     Then::RetryIn(d) => Some(legacy::Did::Retry(d)),
-                    Then::Nothing => Some(legacy::Did::GaveUp),
+                    Then::GaveUp => Some(legacy::Did::GaveUp),
                     Then::Skip => Some(legacy::Did::Skipped),
                     Then::Prepend => Some(legacy::Did::Prepended),
-                    Then::Fetch => None,
+                    Then::Fetch | Then::Nothing => None,
                 };
                 assert_eq!(Some(did), did_new, "answer, after {:?}", self.log);
                 if did == legacy::Did::Prepended {

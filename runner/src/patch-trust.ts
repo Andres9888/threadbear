@@ -529,8 +529,8 @@ export class PatchTrust implements PatchTrustStore {
   // doesn't keep the next thread's setup from running (THREADBEAR-3P, 4 Dec
   // 2026). Only for a repo already trusted; a link isn't the folder. Not
   // where trust goes by what a folder holds (Windows): a fingerprint read
-  // apart from git's look can't say it was git's, and a setup doesn't run
-  // there by itself anyway. The record changes only once it's saved.
+  // apart from git's look can't say it was git's (heldWhy lets one that holds
+  // what a trusted one does through). The record changes only once it's saved.
   madeFresh(folder: string, { at, fp }: { at: number; fp: string }): void {
     if (this.byContent) return;
     let real: string;
@@ -617,8 +617,7 @@ export class PatchTrust implements PatchTrustStore {
     // Unvouched main: never clear an existing hold, and only allow through if
     // `.threadbear`'s verified fingerprint already matches a trusted version or
     // the clean main checkout's `.threadbear`.
-    const knownByStore = Boolean(rec.vouchedFps?.includes(asGit.fp) || Object.values(rec.dirs).some((d) => !d.held && d.fp === asGit.fp));
-    if (knownByStore) return;
+    if (this.knownFp(rec, asGit.fp)) return;
     if (mainFolder) {
       try {
         const st = fs.lstatSync(mainFolder);
@@ -634,6 +633,12 @@ export class PatchTrust implements PatchTrustStore {
       }
     }
     holdWith(UNVOUCHED_MAIN, asGit.fp);
+  }
+
+  // Whether `fp` is what a `.threadbear` folder of this repo held as it was
+  // trusted, or as main was landed.
+  private knownFp(rec: RepoRecord, fp: string): boolean {
+    return Boolean(rec.vouchedFps?.includes(fp)) || Object.values(rec.dirs).some((d) => !d.held && d.fp === fp);
   }
 
   unvouchedKnown(): boolean {
@@ -744,6 +749,7 @@ export class PatchTrust implements PatchTrustStore {
     // A folder made since counts as a new checkout of a trusted repo only
     // once one of its folders came through that (or you trusted it again).
     if (rec.migrated && !rec.dirs[entry.dir] && (madeBefore(entry.dir, rec.at) || !Object.values(rec.dirs).some((d) => !d.held))) this.migrateDir(key, rec, entry.dir);
+    const firstSeen = this.byContent && !rec.dirs[entry.dir];
     const held = this.heldWhy(rec, entry.dir);
     if (held) return waits('changed', { note: held });
     // The scripts it runs by itself, as approved, or as a Full access
@@ -757,6 +763,14 @@ export class PatchTrust implements PatchTrustStore {
     digests[realpath(entry.root)] = entry.own;
     for (const d of deps) {
       if (d.sha256 && isInside(d.path, entry.dir)) digests[realpath(d.path)] = d.sha256;
+    }
+    // Let through for holding what a trusted folder does (heldWhy), which was
+    // read after the hash was: what was hashed has to be what it holds, or a
+    // write put back in between would load (Codex's review, 25 Dec 2026).
+    if (firstSeen) {
+      const now = folderScan(entry.dir);
+      const holds = new Map(Object.entries(now.digests).map(([p, sha]) => [realpath(p), sha]));
+      if (now.fp !== rec.dirs[entry.dir]?.fp || Object.entries(digests).some(([p, sha]) => holds.get(p) !== sha)) return waits('changed', { note: EXPOSED });
     }
     return { trusted: true, files: [...deps.map((d) => d.path), ...(entry.bins ?? [])], hash, digests, ...(entry.bins ? { bins: entry.bins } : {}), ...(entry.blocked ? { blocked: entry.blocked } : {}) };
   }
@@ -904,7 +918,10 @@ export class PatchTrust implements PatchTrustStore {
     if (this.byContent) {
       const { fp, complete } = folderScan(dir);
       if (!d) {
-        if (watch.since(rec.at)) return hold(EXPOSED);
+        // A new worktree's: holding exactly what a trusted one here does, it
+        // doesn't matter who could have written it (Gemini's review, 25 Dec
+        // 2026: any Ask thread since held every new worktree's setup).
+        if (!(complete && this.knownFp(rec, fp)) && watch.since(rec.at)) return hold(EXPOSED);
         this.repos.setDir(rec, dir, { at: rec.at, fp, seen: Date.now() });
         this.repos.save();
         return undefined;

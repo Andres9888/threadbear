@@ -334,8 +334,8 @@ export const threadFields = {
   // website draw (docs/protocol/threads.md, "A council"), since API 157:
   // its stage, when it started, the attack round when there's a third,
   // whether it's finishing early, whether Finish now still does anything,
-  // and a few words per model. A string stage, so a newer one doesn't turn
-  // the row down.
+  // and a few words per model, with its bear's pose since API 186. A string
+  // stage and pose, so a newer one doesn't turn the row down.
   council: v.optional(
     v.object({
       stage: v.string(),
@@ -343,7 +343,7 @@ export const threadFields = {
       round: v.optional(v.number()),
       finishing: v.optional(v.boolean()),
       canFinish: v.optional(v.boolean()),
-      models: v.array(v.object({ name: v.string(), status: v.string(), active: v.optional(v.boolean()), out: v.optional(v.boolean()) })),
+      models: v.array(v.object({ name: v.string(), status: v.string(), pose: v.optional(v.string()), active: v.optional(v.boolean()), out: v.optional(v.boolean()) })),
     }),
   ),
   // Whose email or message woke it from a wait in words, while another Mac

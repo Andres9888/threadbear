@@ -1,7 +1,7 @@
 // Explicit state machine for relayed thread-field overrides (`Relay`).
 //
 // When this Mac's runner relays a thread mutation (archive, unarchive, star,
-// snooze, wake, rename, markSeen, hibernateWhen, model/effort/login) to
+// snooze, wake, rename, markSeen, hibernateWhen, model/effort/login/access) to
 // another runner through Convex, the other runner's sidebar row (`threadIndex`)
 // and watched thread row (`threads`) catch up asynchronously (up to a second
 // or more after `finishCommand`, because `ThreadIndex` batches writes).
@@ -293,8 +293,8 @@ export class RelayOverrides {
 
   /**
    * Reconciles all active overrides for `threadId` against an authoritative row
-   * (`base`), returning the overlaid object and whether any non-effort override
-   * remained active (so stale `waitState` should be dropped).
+   * (`base`), returning the overlaid object and whether any override of what
+   * its state goes by (not effort or access) remained active (so stale `waitState` should be dropped).
    */
   apply(
     threadId: string,
@@ -313,7 +313,7 @@ export class RelayOverrides {
       if (res.overlay) {
         if (res.value === undefined) delete out[k];
         else out[k] = res.value === PUT_AWAY ? UNTIL_RESTART : res.value;
-        if (k !== 'effort') activeNonEffort = true;
+        if (k !== 'effort' && k !== 'permissionMode') activeNonEffort = true;
       }
     }
     if (!kept.size) this.entries.delete(threadId);

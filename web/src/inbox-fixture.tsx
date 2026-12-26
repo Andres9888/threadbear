@@ -3,12 +3,23 @@
 // counts, a tick and the link to the Tasks page. A pretend client answers the
 // queries below and nothing else (the rest stay loading). ?dark=1 for the
 // dark look, ?refuse=1 to refuse a tick, ?few=1 for three tasks, ?off=1 for
-// no view ticked for the Inbox, ?quiet=1 for no threads in it. Dev only.
+// no view ticked for the Inbox, ?quiet=1 for no threads in it. Searching for
+// "dentist" finds a thread in each section by a message. ?at=<seq>&q=<words>
+// opens a long thread at a message, by the address the app itself uses: 2100
+// near the end, 2185 a tool call in folded work, 900 some pages back, 20 past
+// where it stops, 1500 one that's gone, 2201 one with no line of its own, 2301
+// a reply the agent woke up for, 2321 a draft sent back edited, 2381 a
+// schedule's message. In the console, fixture.reply() adds a new reply to it
+// (fixture.reply(45) that many at once) and fixture.fail() makes the next page
+// asked for fail; ?slow=1 makes each page take a second.
+// ?council=<stage> has a council running in "Speed up the search", with
+// ?four=1 for four models. Dev only.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConvexProvider, type ConvexReactClient } from 'convex/react';
 import { getFunctionName, type FunctionReference } from 'convex/server';
 import { App } from './App';
+import { messagePath } from './route-path';
 import type { ProjectTask, TaskState } from './project-tasks';
 import './styles.css';
 
@@ -43,14 +54,77 @@ if (on('few')) tasks = tasks.slice(0, 3);
 const thread = (threadId: string, title: string, minutesAgo: number, over: object = {}) => ({
   threadId, title, preview: '', cwd: '/code/uploader', runnerId: 'mac', status: 'idle', needsYou: false, unread: false, lastActivityMs: Date.now() - minutesAgo * 60_000, projects: [{ id: 'p_app', title: 'Uploader' }], ...over,
 });
+const council = (stage: string) => ({
+  stage,
+  startedAt: new Date(Date.now() - 7 * 60_000).toISOString(),
+  ...(stage === 'chair' ? {} : { canFinish: true }),
+  models: [
+    ...(stage === 'chair' ? [{ name: 'Claude', status: 'Claude deciding', active: true, pose: 'judging' }] : []),
+    ...['Claude', 'Codex', 'Grok', ...(on('four') ? ['Gemini'] : [])].map((name, i) => ({
+      name,
+      ...({
+        alone: i === 1 ? { status: `${name} has an answer`, pose: 'sitting' } : { status: `${name} writing its answer`, pose: 'writing', active: true },
+        measuring: i === 0 ? { status: `${name} running Evidence 1`, pose: 'measuring', active: true } : { status: `${name} waiting to attack`, pose: 'sitting' },
+        attacks: i === 2 ? { status: `${name} ran short`, pose: 'asleep', out: true } : { status: `${name} attacking the others' claims`, pose: 'arguing', active: true },
+        chair: { status: `${name} held its position`, pose: 'holding' },
+      }[stage] ?? { status: name }),
+    })),
+  ],
+});
 const threads = [
   ...(on('quiet') ? [] : [
     thread('th1', 'Uploads that survive a crash', 4, { needsYou: true, unread: true }),
     thread('th2', 'Why the thumbnails are blurry', 50, { unread: true }),
     thread('th3', 'Tidy the settings page', 300),
   ]),
-  thread('th4', 'Speed up the search', 1, { status: 'running', working: 'Reading the index code' }),
+  thread('th4', 'Speed up the search', 1, { status: 'running', working: 'Reading the index code', ...(params.get('council') ? { council: council(params.get('council')!) } : {}) }),
 ];
+
+// What phone:search finds for "dentist", a word in none of their rows but the last's.
+const said = [
+  threads.at(-1)!,
+  thread('s1', 'Friday', 60 * 24 * 9, { waitState: 'done' }),
+  thread('s2', 'Plan the week off', 60 * 30, { waitState: 'hibernating', snoozedUntil: new Date(Date.now() + 3 * 86_400_000).toISOString() }),
+  thread('s3', 'Wisdom tooth', 60 * 24 * 200, { waitState: 'archived', archivedAt: '2026-06-01T00:00:00Z', keywords: 'dentist' }),
+];
+
+// A long thread, for opening at a message: question, work, answer, over and over.
+const LONG = 2400;
+const at = (seq: number) => new Date(Date.now() - (LONG - seq) * 90_000).toISOString();
+const body = [
+  'The first pass is done. The boards are cut to length and the shelf sits level, so what is left is the sanding and one more coat.',
+  'I moved the pins up by a hole. It holds the taller boxes now, and nothing else had to change.',
+  'Both came out the same. I kept the second, as it leaves less to tidy up afterwards.',
+];
+// The rows that aren't a question, its work or its answer.
+const wokeUp = { role: 'assistant', summary: true, turn: 'woke', wokeBy: [{ kind: 'agent', description: 'Glue the frame' }] };
+const others: Record<number, object> = {
+  2201: { role: 'note', text: 'Woke up for a reply.' },
+  2202: { role: 'note', text: 'A reply came in.', reply: { from: 'Sam', app: 'Slack', text: 'The offcuts are in the shed.' } },
+  2301: { ...wokeUp, text: `${Array.from({ length: 12 }, (_, i) => body[i % 3]).join('\n\n')}\n\nThe walnut frame is glued.` },
+  2321: { text: 'I edited your draft. Use my version below exactly as it is, not yours:\n\n```email\nHello,\n\nCould you keep two walnut boards for me?\n```' },
+  2381: { origin: 'schedule', text: `[Scheduled: "Check the glue", every day at 9 am]\n${Array.from({ length: 24 }, (_, i) => body[i % 3]).join('\n\n')}\n\nThen oil the walnut.` },
+};
+const longThread = Array.from({ length: LONG }, (_, i) => i + 1)
+  .filter((seq) => seq !== 1500)
+  .map((seq) => {
+    const row = { seq, at: at(seq), turn: `turn${Math.floor((seq - 1) / 10)}` };
+    const step = seq % 10;
+    if (others[seq]) return { ...row, role: 'user', ...others[seq] };
+    if (step === 1) return { ...row, role: 'user', text: seq === 2101 ? 'Will the **walnut** offcuts do for the second shelf?' : `What about shelf ${Math.ceil(seq / 10)}?` };
+    if (step === 0) return { ...row, role: 'assistant', summary: true, text: seq % 100 === 0 ? `Two walnut offcuts are left over from shelf ${seq / 10}, so it can be **walnut** as well.\n\n${body[0]}\n\n- Walnut for the top\n- Oak for the sides` : `${body[seq % 3]}\n\n${body[(seq + 1) % 3]}` };
+    return { ...row, role: 'tool', toolKind: step % 2 ? 'command' : 'read', text: seq === 2185 ? 'Bash: grep -n "walnut" cutting-list.md orders/2026/timber-yard-and-everything-else-that-was-bought-for-the-shelves.md' : `Read plans/shelf-${Math.ceil(seq / 10)}/step-${step}.md` };
+  });
+threads.push(thread('long', 'Build the shelves', 2));
+const page = ({ beforeSeq = Infinity, limit = 30 }: { beforeSeq?: number; limit?: number }) => {
+  const older = longThread.filter((m) => m.seq < beforeSeq);
+  return { messages: older.slice(-limit), hasMore: older.length > limit };
+};
+if (params.has('at')) {
+  history.replaceState(null, '', messagePath('long', Number(params.get('at')), params.get('q') ?? undefined));
+  // route.ts has already read the address by now.
+  dispatchEvent(new PopStateEvent('popstate'));
+}
 
 const either = { any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent', 'high'] }] };
 const answers: Record<string, () => unknown> = {
@@ -59,6 +133,8 @@ const answers: Record<string, () => unknown> = {
   'phone:threadsSince': () => ({ rows: [], gone: [] }),
   'phone:counts': () => ({ hibernating: 0, den: 0 }),
   'phone:wakes': () => [],
+  'phone:threads': () => [],
+  'phone:images': () => [],
   'phone:runners': () => [{ runnerId: 'mac', name: 'studio', lastSeenAt: Date.now(), main: true, taskWorkspace: true, taskBadges: [] }],
   'phone:projects': () => [{ runnerId: 'mac', id: 'p_app', title: 'Uploader' }, { runnerId: 'mac', id: 'p_site', title: 'Website' }],
   'phone:allTasks': () => tasks,
@@ -77,31 +153,61 @@ const answers: Record<string, () => unknown> = {
 // Each answer is kept until something changes, as a query's result must be the
 // same object between renders.
 const kept = new Map<string, unknown>();
+const tail = () => page({});
 const listeners = new Set<() => void>();
+let failing = false;
 const client = {
-  watchQuery: (query: FunctionReference<'query'>) => ({
+  watchQuery: (query: FunctionReference<'query'>, args: { threadId?: string }) => ({
     onUpdate: (update: () => void) => {
       listeners.add(update);
       return () => listeners.delete(update);
     },
     localQueryResult: () => {
       const name = getFunctionName(query);
-      if (!kept.has(name)) kept.set(name, answers[name]?.());
-      return kept.get(name);
+      const key = `${name} ${args?.threadId ?? ''}`;
+      if (!kept.has(key)) kept.set(key, name === 'phone:threadRow' ? { ...threads.find((x) => x.threadId === args.threadId), view: 'inbox' } : name === 'phone:messages' ? (args.threadId === 'long' ? tail() : { messages: [], hasMore: false }) : answers[name]?.());
+      return kept.get(key);
     },
     journal: () => undefined,
   }),
+  query: async (query: FunctionReference<'query'>, args: { text?: string; beforeSeq?: number; limit?: number }) => {
+    await new Promise((r) => setTimeout(r, on('slow') ? 1000 : 400));
+    if (getFunctionName(query) === 'phone:messages') {
+      if (!failing) return page(args);
+      failing = false;
+      throw new Error('the page could not be read');
+    }
+    console.info(`asked ${getFunctionName(query)} ${JSON.stringify(args)}`);
+    return getFunctionName(query) === 'phone:search' && args.text === 'dentist' ? said : [];
+  },
   mutation: async (mutation: FunctionReference<'mutation'>, args: { taskId?: string; state?: TaskState }) => {
     await new Promise((r) => setTimeout(r, 600));
     if (getFunctionName(mutation) !== 'phone:setTaskState') return undefined;
     if (on('refuse')) throw new Error('the backend refused it');
     tasks = tasks.map((t) => (t.id === args.taskId ? { ...t, state: args.state!, rev: t.rev + 1 } : t));
-    kept.delete('phone:allTasks');
+    kept.delete('phone:allTasks ');
     listeners.forEach((l) => l());
     return 2;
   },
   connectionState: () => ({ isWebSocketConnected: true }),
+  subscribeToConnectionState: () => () => {},
 } as unknown as ConvexReactClient;
+
+Object.assign(window, {
+  fixture: {
+    fail: () => {
+      failing = true;
+    },
+    reply: (count = 1) => {
+      for (let i = 0; i < count; i++) {
+        const seq = longThread.at(-1)!.seq + 1;
+        longThread.push({ seq, at: new Date().toISOString(), turn: 'new', role: 'assistant', text: `${body[seq % 3]}\n\n${body[(seq + 1) % 3]}` });
+      }
+      kept.delete('phone:messages long');
+      listeners.forEach((l) => l());
+    },
+  },
+});
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -706,7 +706,7 @@ function runnerSide(home: string, recs: Map<string, IndexedThread>, known = new 
 
 // The workers inside, for tests that crash, hang or stop them.
 type SideInside = { worker?: { terminate(): Promise<number> }; ready: boolean; failures: number; send: (ask: { kind: string }, ms: number) => Promise<unknown>; stop(why: string): Promise<void> };
-const sides = (s: ArchiveSearch) => s as unknown as { index: SideInside; query: SideInside };
+const sides = (s: ArchiveSearch) => s as unknown as { index: SideInside; query: SideInside; typed: SideInside };
 
 test('the runner side: workers index, follow new events and deletes, search, and mask a value learned since', async () => {
   const home = tmpDir();
@@ -1355,4 +1355,158 @@ test('the index waits for a lock another connection holds for a moment as it ope
   await once(holder, 'message');
   open().close();
   await gone;
+});
+
+// ---- the user's own search as they type (threads.said)
+
+test('typing: one event a thread, its line, who said it, the last word the start of one', () => {
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('where do the shelves go'), agent(`${'lorem ipsum '.repeat(40)}the walnut boards need a week ${'dolor sit '.repeat(40)}`), agent('nothing here'), agent(`${'amet elit '.repeat(200)}walnut`));
+  new Thread(threadsDir, B).add(call('c1', 'Bash', { command: 'grep -rn walnuts orders' }), result('c1', 'orders/may.md: 4 walnuts'));
+  new Thread(threadsDir, C).add(user('[Scheduled: "Oil it", every day at 9 am]\n\nOil the Wälnut shelf'), { type: 'system.note', text: 'walnutty note' });
+  for (const id of [A, B, C]) index.catchUp(id);
+  const ask = (query: string, limit = 30) => index.said({ query, limit, deadline: Date.now() + 10_000 });
+  const got = Object.fromEntries(ask('waln').threads.map((t) => [t.threadId, t]));
+  assert.deepEqual(Object.keys(got).sort(), [A, B, C]);
+  assert.equal(got[B]!.who, 'tool', 'tool output counts');
+  assert.match(got[B]!.line, /walnuts/);
+  const long = ask('walnut boards').threads.find((t) => t.threadId === A)!;
+  assert.deepEqual([long.seq, long.who], [2, 'agent']);
+  assert.match(long.line, /^….{10,60}walnut boards need a week .*…$/);
+  assert.match(ask('wälnut shelf').threads[0]!.line, /^Oil the Wälnut shelf$/, 'accents or not, and no header');
+  assert.equal(ask('wälnut shelf').threads[0]!.who, undefined, "a schedule's words are nobody's");
+  assert.equal(ask('waln', 2).threads.length, 2);
+  assert.deepEqual(ask('walnut boards zebra').threads[0]!.threadId, A);
+  assert.deepEqual([ask('boar need').threads.map((t) => t.threadId), ask('boa').threads.length], [[A], 1], 'only the last is the start of a word');
+  assert.deepEqual([ask('!!').threads, ask('bo').threads, ask('nowhere').threads], [[], [], []], 'two letters are only a whole word');
+  // Out of time before it began: nothing, and it says so.
+  assert.deepEqual(index.said({ query: 'walnut', limit: 30, deadline: Date.now() - 1 }), { threads: [], cut: true });
+});
+
+test("the user's search: a newer question replaces the older, off says so, a private thread and a value learned since don't show", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  for (const id of [A, B]) new Thread(threadsDir, id).add(user(`a marmot, ${id === A ? 'Pw9fK2mQ7xL4vN8z' : 'plain'}`));
+  const known = new KnownValues({ env: {}, folders: false });
+  const recs = new Map([A, B].map((id) => [id, meta(id)]));
+  let on = true;
+  let hidden = '';
+  const s = runnerSide(home, recs, known, { on: () => on, isPrivate: (id) => id === hidden, thread: (id) => (id === hidden ? undefined : recs.get(id)), threads: () => [...recs.values()].filter((t) => t.id !== hidden) });
+  const ids = (a: { threads: { threadId: string }[] }) => a.threads.map((t) => t.threadId).sort();
+  try {
+    s.start();
+    await until(async () => (await s.search(C, { query: 'marmot' })).includes('Every thread here is indexed'));
+    const got = await s.said(1, 'marm');
+    assert.deepEqual([ids(got), got.partial, got.threads[0]!.who, got.threads[0]!.seq], [[A, B], undefined, 'you', 1]);
+    assert.match(got.threads[0]!.at!, /^2026-12-01T00:01/);
+    // Of three at once from one connection only the last is answered; another connection's is its own.
+    const [x, y, z, other] = await Promise.all([s.said(1, 'ma'), s.said(1, 'mar'), s.said(1, 'marmot'), s.said(2, 'marmot')]);
+    assert.deepEqual([x, y].map((r) => [r.replaced, r.threads.length]), [[true, 0], [true, 0]]);
+    assert.deepEqual([ids(z), ids(other)], [[A, B], [A, B]]);
+    known.add('Pw9fK2mQ7xL4vN8z');
+    assert.ok(!JSON.stringify(await s.said(1, 'marmot')).includes('Pw9f'));
+    // The folder made private: at once.
+    hidden = A;
+    assert.deepEqual(ids(await s.said(1, 'marmot')), [B]);
+    recs.delete(B);
+    assert.deepEqual(ids(await s.said(1, 'marmot')), []);
+    // Its own worker: an agent's search is answered while this one's is stuck.
+    assert.notEqual(sides(s).typed.worker, sides(s).query.worker);
+    on = false;
+    assert.deepEqual(await s.said(1, 'marmot'), { threads: [], off: 'experiment' });
+  } finally {
+    await s.close();
+  }
+});
+
+test('typing: a half-typed rare word beside common ones finds its own events, and the line goes by what matched', () => {
+  const { index, threadsDir } = setup();
+  const common = new Thread(threadsDir, A);
+  for (let i = 0; i < 40; i++) common.add(agent(`the plan ${i}, always there`));
+  new Thread(threadsDir, B).add(agent(`Always the first. ${'lorem ipsum '.repeat(40)}one wa\u0308lnut board`));
+  for (const id of [A, B]) index.catchUp(id);
+  const ask = (query: string) => index.said({ query, limit: 30, deadline: Date.now() + 10_000 }).threads;
+  for (const query of ['the waln', 'always the waln', 'walnut the', 'walnut al']) {
+    const got = ask(query);
+    assert.deepEqual(got.map((t) => t.threadId), [B], query);
+    assert.match(got[0]!.line, /^….*one wa\u0308lnut board$/, query);
+  }
+  // Nothing rarer to go by: the common words are looked for.
+  assert.equal(ask('the').length, 2);
+});
+
+test('typing: a first pass that ran out of time is said, however quick the second was', () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(agent('a walnut board'));
+  index.catchUp(A);
+  const inside = index as unknown as { best(o: { query: string }, matchOf: (q: string) => { start?: string } | undefined): { cut?: boolean } };
+  const { best } = inside;
+  inside.best = function (this: unknown, o, matchOf) {
+    const got = best.call(this, o, matchOf) as { cut?: boolean };
+    return matchOf(o.query)?.start ? { ...got, cut: true } : got;
+  } as typeof best;
+  const got = index.said({ query: 'waln', limit: 30, deadline: Date.now() + 10_000 });
+  assert.deepEqual([got.threads.length, got.cut], [1, true]);
+});
+
+test("the user's search: what was taken back or withheld since doesn't show, though the index still has it", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  for (const id of [A, B, C]) new Thread(threadsDir, id).add(user('a marmot'));
+  const recs = new Map<string, IndexedThread>([A, B, C].map((id) => [id, meta(id)]));
+  const s = runnerSide(home, recs);
+  try {
+    s.start();
+    await until(async () => (await s.said(1, 'marmot')).threads.length === 3);
+    recs.set(A, { ...meta(A), rewinds: [{ from: 1, to: 1 }] });
+    recs.set(B, { ...meta(B), withheldSeqs: [1] });
+    assert.deepEqual((await s.said(1, 'marmot')).threads.map((t) => t.threadId), [C]);
+  } finally {
+    await s.close();
+  }
+});
+
+for (const how of ['switched off', 'closed', 'handed over'] as const) {
+  test(`the user's search: ${how} while its worker starts says off, and leaves no worker or timer`, async () => {
+    const home = tmpDir();
+    new Thread(path.join(home, 'threads'), A).add(user('a marmot'));
+    let on = true;
+    const s = runnerSide(home, new Map([[A, meta(A)]]), undefined, { on: () => on });
+    const inside = s as unknown as { saidTimer?: NodeJS.Timeout & { _destroyed?: boolean } };
+    const { typed } = sides(s);
+    const live = () => inside.saidTimer !== undefined && !inside.saidTimer._destroyed;
+    try {
+      s.start();
+      await until(async () => (await s.search(C, { query: 'marmot' })).includes('11111111'));
+      const asked = s.said(1, 'marmot');
+      // As soon as it's there, long before it has loaded.
+      while (!typed.worker) await new Promise((r) => setImmediate(r));
+      assert.equal(typed.ready, false);
+      if (how === 'switched off') on = false;
+      else await (how === 'closed' ? s.close() : s.stopWriting());
+      assert.deepEqual(await asked, { threads: [], off: 'experiment' });
+      assert.deepEqual([typed.worker, live()], [undefined, false]);
+      assert.deepEqual(await s.said(1, 'marmot'), { threads: [], off: 'experiment' });
+      assert.equal(typed.worker, undefined);
+    } finally {
+      await s.close();
+    }
+  });
+}
+
+test("the user's search: its worker goes as the runner hands over, and an agent can still search", async () => {
+  const home = tmpDir();
+  new Thread(path.join(home, 'threads'), A).add(user('a marmot'));
+  const s = runnerSide(home, new Map([[A, meta(A)]]));
+  try {
+    s.start();
+    await until(async () => (await s.said(1, 'marmot')).threads.length === 1);
+    assert.ok(sides(s).typed.worker);
+    await s.stopWriting();
+    assert.equal(sides(s).typed.worker, undefined);
+    assert.match(await s.search(C, { query: 'marmot' }), /11111111/);
+  } finally {
+    await s.close();
+  }
 });

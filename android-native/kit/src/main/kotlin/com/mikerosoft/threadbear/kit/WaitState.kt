@@ -62,7 +62,7 @@ enum class WaitState(val wire: String, val section: PhoneSection) {
  * state is left alone: the old rule reads the changed fields.
  */
 object WaitGuess {
-    private val PUT_AWAY = setOf(WaitState.HIBERNATING, WaitState.ON_THREADS, WaitState.LANDING, WaitState.APP_RESTART)
+    internal val PUT_AWAY = setOf(WaitState.HIBERNATING, WaitState.ON_THREADS, WaitState.LANDING, WaitState.APP_RESTART)
 
     /** Read: no longer wanting him, unless the last turn asked him for something still open. */
     fun seen(t: PhoneThread): PhoneThread {

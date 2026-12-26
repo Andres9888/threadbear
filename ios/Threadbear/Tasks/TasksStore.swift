@@ -132,17 +132,47 @@ final class TasksStore {
     }
 
     private var show: TaskShow { TaskShow(closed: showClosed, subtaskRows: subtaskRows, agentAdded: agentAdded) }
-    var isCustomized: Bool { sort != .added || group != TaskGroup.none || show != TaskShow() }
+    /// Whether the page's menu holds anything off its default. The List's
+    /// headings show its order, so there the menu has none.
+    var isCustomized: Bool { (layout != .list && sort != .added) || group != TaskGroup.none || show != TaskShow() }
     var openCount: Int { counts[activeFilter] ?? 0 }
 
     var activeFilter: TaskFilter { filter.resolve(views: savedViews) }
     /// The saved view picked, if one is.
     var activeView: SavedTaskView? { activeFilter.findView(in: savedViews) }
     var chips: [TaskFilter] { TaskFilter.listChips(views: savedViews) }
-    /// A saved view's own sort and grouping hold while it's picked, as on the Mac.
-    var shownSort: TaskSort { activeView?.sort ?? sort }
+    /// A saved view's own sort and grouping hold while it's picked, as on the
+    /// Mac, till it's sorted another way here.
+    var shownSort: TaskSort { viewSort ?? activeView?.sort ?? sort }
     var shownGroup: TaskGroup { activeView?.group ?? group }
     private var shownShow: TaskShow { show.applying(activeView) }
+
+    /// How each saved view with an order of its own was sorted here instead,
+    /// and the order it had then. The phone doesn't change the Mac's views, so
+    /// this goes when the app closes, or when the view's order changes.
+    private var viewSorts: [String: (own: TaskSort, picked: TaskSort)] = [:]
+    private var viewSort: TaskSort? {
+        guard let view = activeView, let kept = viewSorts[view.id], kept.own == view.sort else { return nil }
+        return kept.picked
+    }
+    /// The open view, while it's sorted another way than its own.
+    var resortedView: SavedTaskView? { viewSort == nil ? nil : activeView }
+
+    /// Sorts what's open: a view with an order of its own just here, anything
+    /// else as the page's choice.
+    func sort(by picked: TaskSort) {
+        guard let view = activeView, let own = view.sort else {
+            sort = picked
+            return
+        }
+        viewSorts[view.id] = picked == own ? nil : (own, picked)
+        recompute()
+    }
+
+    func restoreViewSort() {
+        if let view = activeView { viewSorts[view.id] = nil }
+        recompute()
+    }
 
     func title(of chip: TaskFilter) -> String {
         chip.findView(in: savedViews)?.name ?? chip.title
@@ -401,10 +431,11 @@ final class TasksStore {
             filter.matches($0.task, status: $0.status, needsYou: $0.needsYou, today: today, views: views, now: now) && TaskFilters.matchesSearch($0.task, query: query)
         }
         let show = shownShow
-        lines = TaskView.lines(matching, all: all, show: show, sort: shownSort)
+        let names = Dictionary(projects.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        lines = TaskView.lines(matching, all: all, show: show, sort: shownSort, projects: names)
         var every = show
         every.subtaskRows = true
-        everyLines = TaskView.lines(matching, all: all, show: every, sort: shownSort)
+        everyLines = TaskView.lines(matching, all: all, show: every, sort: shownSort, projects: names)
         hiddenClosedCount = show.closed ? 0 : matching.filter { $0.status.isClosed }.count
         columns = TaskFilters.listBoardColumns(lines)
         recomputeRows()
@@ -428,7 +459,7 @@ final class TasksStore {
         guard ready else { return }
         let names = projects.map { (id: $0.id, title: $0.title) }
         let show = shownShow
-        sections = TaskView.sections(lines, group: shownGroup, projects: names).map { section in
+        sections = TaskView.sections(lines, group: shownGroup, projects: names, sort: shownSort).map { section in
             TaskSectionRows(section: section, rows: TaskView.rows(section.lines, all: all, unfolded: unfolded, show: show, now: .now))
         }
     }

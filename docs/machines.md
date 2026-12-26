@@ -50,6 +50,7 @@ late answer still settles it.
   pending --> failed : WAKE_FAILED (server) / failed
   pending --> failed : THREAD_ELSEWHERE (runner) / elsewhere
   pending --> failed : SENDER_GONE (runner) / senderGone
+  pending --> failed : TOO_LATE (runner) / tooLate
   pending --> failed : EXPIRED after 14 days / expire
   pending --> failed : EXPIRE (server) / expire
   taken --> taken : TAKE(attempt?) (runner) [sameAttempt]
@@ -75,6 +76,7 @@ From `pending`:
 - `WAKE_FAILED (server)` → `failed`. The personal cloud runner could not be reached before it took this command.
 - `THREAD_ELSEWHERE (runner)` → `failed`. Its thread moved to another runner or was deleted before it was taken, so this runner never runs it.
 - `SENDER_GONE (runner)` → `failed`. The sending device lost access or the owner key changed before the runner took the command.
+- `TOO_LATE (runner)` → `failed`. The user's change to a thread's access wasn't taken within seconds, and their app has shown the old one again, so it never applies.
 - `EXPIRED after 14 days` → `failed`. Nobody took it in two weeks.
 - `EXPIRE (server)` → `failed`. The sweep finds it waiting past two weeks (rows from before timers).
 

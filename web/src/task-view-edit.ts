@@ -11,7 +11,8 @@
 // node --test web/src/task-view-edit.test.ts
 import { describeDays, getToday } from './days.ts';
 import { STATUS_GROUPS, STATUS_LABELS, statusOfList, type ProjectTask, type Status } from './project-tasks.ts';
-import { GROUPS, SORTS } from './task-view.ts';
+import { isMenuSort, writeSortedBy, type TaskSort } from './task-table.ts';
+import { GROUPS } from './task-view.ts';
 import { BADGE_COLORS, DATE_OPS, isDateOp, isObject, otherJoin, readClause, readDays, readFilter, readGroupOf, type BadgeColor, type DateOp, type Join, type ViewClause, type ViewField } from './task-views.ts';
 
 export const VIEWS_MAX = 50;
@@ -508,8 +509,9 @@ export function setJoin(view: Raw, join: Join): Raw {
 }
 
 // Sorting or grouping from the page's top while the view is open.
-export function setOrder(view: Raw, order: { sort?: string; group?: string }): Raw {
-  return { ...view, ...order };
+export function setOrder(view: Raw, { sort, group }: { sort?: TaskSort; group?: string }): Raw {
+  const grouped = group ? { ...view, group } : view;
+  return sort ? writeSortedBy(grouped, sort) : grouped;
 }
 
 // The view's conditions in plain words, for the dialog that covers its
@@ -521,7 +523,7 @@ export function describeView(view: Raw, projects?: Map<string, string>): string 
   return said.length ? said.join(word(getJoin(view))) : 'All tasks';
 }
 
-const knownSort = (v: unknown) => (SORTS.some((s) => s.sort === v) ? (v as string) : undefined);
+const knownSort = (v: unknown) => (isMenuSort(v) ? v : undefined);
 const knownGroup = (v: unknown) => (GROUPS.some((g) => g.group === v) ? (v as string) : undefined);
 
 // The view as tasks.parseView is given it to change (`current`): its name,
@@ -545,7 +547,7 @@ export function getCurrent(view: Raw): Raw {
 
 // A view the model wrote (tasks.parseView's `view`): its filter `{ all }`,
 // or `{ any }` for an "or" line.
-export type ParsedDraft = { name: string; filter: Raw; sort?: string; group?: string };
+export type ParsedDraft = { name: string; filter: Raw; sort?: TaskSort; group?: string };
 
 // The model's view as it's read: a name, a filter whose groups of one are
 // their clause, and a sort and grouping only when known.
@@ -584,11 +586,11 @@ export function takeChange(view: Raw, draft: ParsedDraft): Raw {
   const filter = { ...(isObject(view.filter) ? view.filter : {}), ...draft.filter };
   const changed: Raw = writeLine({ ...view, filter }, line.join, [...line.entries, ...keptInGroups, ...kept]);
   delete changed.builtin;
-  if (draft.sort) changed.sort = draft.sort;
   if (draft.group) changed.group = draft.group;
   const name = tidyName(draft.name);
   if (name) changed.name = name;
-  return changed;
+  // It's given `sort` and gives it back when nobody asked for another.
+  return draft.sort && draft.sort !== view.sort ? writeSortedBy(changed, draft.sort) : changed;
 }
 
 // A new view from a sentence read: the model's name (or "New view"), the

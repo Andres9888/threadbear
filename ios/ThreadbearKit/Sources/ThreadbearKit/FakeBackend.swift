@@ -663,6 +663,38 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         }
     }
 
+    /// `-ThreadbearCouncil <stage>`: a thread with a council running, "council",
+    /// at that stage: three bears, one of them asleep from Measuring on, and
+    /// the judge with them at the end.
+    public func showCouncil(_ stage: String) {
+        typealias Model = PhoneCouncil.Model
+        let models: [Model] = switch stage {
+        case "measuring": [
+            Model(name: "Claude", status: "Claude writing the measurement", pose: "writing", active: true),
+            Model(name: "Codex", status: "Codex running Evidence 1", pose: "measuring", active: true),
+            Model(name: "Gemini", status: "Gemini dropped out", pose: "asleep", out: true),
+        ]
+        case "attacks": ["Claude", "Codex", "Gemini"].map { Model(name: $0, status: "\($0) reading the others", pose: "arguing", active: true) }
+        case "chair": [
+            Model(name: "Claude", status: "Claude changed position", pose: "sitting"),
+            Model(name: "Codex", status: "Codex held its position", pose: "holding"),
+            Model(name: "Gemini", status: "Gemini gave no reply", pose: "asleep", out: true),
+            Model(name: "Claude", status: "Claude deciding", pose: "judging", active: true),
+        ]
+        default: ["Claude", "Codex", "Gemini"].map { Model(name: $0, status: "\($0) working alone", pose: "writing", active: true) }
+        }
+        var thread = PhoneThread(threadId: "council", title: "Where should the watering times live?", cwd: "~/code/garden-planner", preview: "Council running", lastActivityAt: .now)
+        thread.council = PhoneCouncil(stage: stage, startedAt: ISO8601DateFormatter().string(from: .now.addingTimeInterval(-16 * 60)),
+                                      canFinish: stage != "chair", models: models)
+        mutate { s in
+            s.threadsById["council"] = thread
+            s.messagesById["council"] = [
+                PhoneMessage(seq: 1, role: .user, text: "/council Should the watering times live in the database or on the phone?", turn: "c1", at: .now.addingTimeInterval(-960)),
+                PhoneMessage(seq: 2, role: .note, text: "Council · round 1: Claude, Codex and Gemini are working on it alone, each in its own copy of the folder.", turn: "c1", at: .now.addingTimeInterval(-950)),
+            ]
+        }
+    }
+
     /// Saved task views synced from the Mac, for the Tasks page's chips.
     public func showTaskViews(inInbox: Bool = false) {
         let clause = { (field: String, values: [String]) -> JSONValue in

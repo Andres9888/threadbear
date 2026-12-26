@@ -603,6 +603,34 @@ mod tests {
         assert_eq!(order(TaskSort::Due), [4, 1, 3, 2], "undated after dated");
     }
 
+    /// The orders the website runs too (shared/cases/task-table.json).
+    #[test]
+    fn every_order_matches_the_shared_cases() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../shared/cases/task-table.json"
+        );
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let read = |key: &str| file[key].clone();
+        let tasks: Vec<ProjectTask> = serde_json::from_value(read("tasks")).unwrap();
+        let asking: Vec<String> = serde_json::from_value(read("needsYou")).unwrap();
+        let projects: Vec<(String, String)> = serde_json::from_value(read("projects")).unwrap();
+        let mut all = with_status(&tasks);
+        for (task, standing) in &mut all {
+            standing.needs_you = asking.contains(&task.id);
+        }
+        let cases = file["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), TaskColumn::ALL.len() * 2);
+        for case in cases {
+            let name = &case["name"];
+            let sort: TaskSort = serde_json::from_value(case["sort"].clone()).unwrap();
+            let got = numbers(&lines(&all, &all, Show::default(), sort, &projects));
+            assert_eq!(json!(got), case["expect"], "{name}");
+            assert_eq!(json!(sort.menu()), case["menu"], "{name}");
+        }
+    }
+
     #[test]
     fn a_column_sorts_both_ways_with_its_empty_cells_last() {
         let tasks = [

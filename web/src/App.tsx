@@ -21,11 +21,14 @@ import { ReplyButton } from './reply-button';
 import { OutLink } from './link-confirm';
 import { CommandNote, useCommand } from './command-state';
 import { CouncilStageBar } from './council-bar-view';
+import { CouncilBears } from './council-bears-view';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
 import { canCarryOn, followUpMessage, giveBackRow, mayCarryOnFrom, takeRow, type TakenRow } from './project-tasks';
 import { SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
 import { shouldFollowAfterScroll } from './follow-newest';
+import { FindingPill, useFoundMessage } from './found-message';
+import type { At } from './open-at';
 import { FollowUpRow } from './follow-up-row';
 import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
@@ -184,7 +187,7 @@ function Shell({ token, route }: { token: string; route: ReturnType<typeof useRo
         </aside>
         <main className="main">
           {selected ? (
-            <ThreadView key={selected} token={token} threadId={selected} />
+            <ThreadView key={selected} token={token} threadId={selected} at={route.page === 'thread' ? route.at : undefined} />
           ) : route.page === 'new' ? (
             <NewThread token={token} />
           ) : route.page === 'scheduled' && id ? (
@@ -295,9 +298,9 @@ function Empty({ text }: { text: string }) {
 
 // ------------------------------------------------------------ thread
 
-function ThreadView({ token, threadId }: { token: string; threadId: string }) {
+function ThreadView({ token, threadId, at }: { token: string; threadId: string; at?: At }) {
   const t = useLiveQuery(api.phone.threadRow, { token, threadId });
-  const shown = useTranscript(token, threadId);
+  const shown = useTranscript(token, threadId, at);
   // For thread: links, as agents may give only the start of an id.
   const inbox = useInbox();
   const update = useMutation(api.phone.update);
@@ -332,6 +335,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
   useLayoutEffect(() => {
     if (follows.current) followNewest();
   }, [lastSeq, t?.status]);
+  const finding = shown?.finding;
   // After loading earlier messages, stay where you were rather than jumping.
   useLayoutEffect(() => {
     const el = list.current;
@@ -345,6 +349,19 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
     el.scrollTop = el.scrollHeight - keep.fromBottom;
     keepPlace.current = null;
   });
+  // Older pages read to find a message go above what's on screen the same way.
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (el && finding === 'finding') keepPlace.current ??= { fromBottom: el.scrollHeight - el.scrollTop, oldestSeq };
+    else if (finding) keepPlace.current = null;
+  }, [finding, oldestSeq]);
+  const found = useFoundMessage(list, at, t ? finding : undefined, follows);
+
+  const toLatest = () => {
+    found.leaves();
+    followNewest();
+    found.scrolled();
+  };
 
   // Opening a thread here counts as reading it, like opening it on the Mac.
   useEffect(() => {
@@ -455,16 +472,29 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
         </div>
       </header>
 
+      <FindingPill at={at} state={finding} />
       <div
         className="messages"
         ref={list}
+        onWheel={found.touched}
+        onTouchMove={found.touched}
+        onPointerDown={found.touched}
+        onKeyDown={found.touched}
         onScroll={(e) => {
-          follows.current = shouldFollowAfterScroll(follows.current, topBefore.current, e.currentTarget);
+          if (!found.holds()) follows.current = shouldFollowAfterScroll(follows.current, topBefore.current, e.currentTarget);
+          found.scrolled();
           topBefore.current = e.currentTarget.scrollTop;
           if (keepPlace.current) keepPlace.current.fromBottom = e.currentTarget.scrollHeight - e.currentTarget.scrollTop;
         }}
       >
-        {shown.hasMore ? (
+        {finding === 'further' ? (
+          <div className="further">
+            This is further back.
+            <button type="button" className="btn" onClick={shown.findMore}>
+              Load older
+            </button>
+          </div>
+        ) : shown.hasMore ? (
           <button
             type="button"
             className="btn earlier"
@@ -491,6 +521,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
           review={review}
           reviewAt={reviewAt}
           noteActions={noteActions}
+          showSeq={finding === 'found' ? at?.seq : undefined}
         />
         {meta ? <div className="meta">{meta}</div> : null}
         {busy(t) || (t.working && stillWorking(t)) ? (
@@ -501,10 +532,17 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
         <div ref={bottom} />
       </div>
 
+      {found.latest ? (
+        <div className="latest-slot">
+          <button type="button" className="latest" title="Go to the newest message" onClick={toLatest}>
+            Go to latest
+            <Icon.ArrowDown />
+          </button>
+        </div>
+      ) : null}
       <div className="dock">
         <CommandNote command={change} sending />
-        {t.council ? <CouncilStageBar token={token} threadId={threadId} bar={t.council} /> : null}
-        <Dock token={token} thread={t} cardSeq={cardSeq} onSend={followNewest} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} startedIn={startedRows(t.next ?? [], rows, cardSeq)} />
+        <Dock token={token} thread={t} cardSeq={cardSeq} onSend={toLatest} onArchive={() => act({ archive: true })} archiving={change.busy} linkTo={linkTo} startedIn={startedRows(t.next ?? [], rows, cardSeq)} />
       </div>
       {reviewShown !== undefined ? (
         <Suspense fallback={<div className="rb"><div className="rb-wait center"><span className="spinner" /></div></div>}>
@@ -896,7 +934,9 @@ function Dock({ token, thread: t, cardSeq, onSend, onArchive, archiving, linkTo,
         }}
       />
     ) : null}
+    {t.council ? <CouncilBears key={t.council.startedAt} bar={t.council} /> : null}
     <div className={`box ${t.pendingApproval || asks.length ? 'asking' : ''}`}>
+      {t.council ? <CouncilStageBar token={token} threadId={t.threadId} bar={t.council} /> : null}
       {card}
       <form
         className="composer"

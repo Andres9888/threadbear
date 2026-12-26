@@ -29,12 +29,14 @@
 // `ArcLayer`). Asking the sidebar to draw to show it's still there didn't
 // work: GPUI passes an ask on only to a window it knows shows the view, and
 // can lose track of a cached one (Codex, 14 Nov).
+use crate::council_bears::Bears;
 use crate::style::{self, px};
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -154,8 +156,7 @@ impl RenderOnce for TurningArc {
                         window.current_view(),
                         bounds,
                         window.content_mask(),
-                        color,
-                        sweep,
+                        Drawn::Arc { color, sweep },
                         at,
                         id,
                     );
@@ -236,16 +237,48 @@ thread_local! {
     static SHOWN: RefCell<HashMap<(WindowId, EntityId), u64>> = RefCell::new(HashMap::new());
 }
 
-/// An arc as its view last drew it: where, clipped to what, in what colour
-/// (its row's opacity in it).
+/// What the layer draws each turn: an arc, in its row's colour and opacity,
+/// or a council's bears (council_bears.rs), which move as often.
+#[derive(Clone, Debug, PartialEq)]
+enum Drawn {
+    Arc { color: Hsla, sweep: f32 },
+    Bears(Rc<Bears>),
+}
+
+/// An arc or the bears as their view last drew them: where, clipped to what.
 #[derive(Clone, Debug, PartialEq)]
 struct Placed {
     view: EntityId,
     bounds: Bounds<Pixels>,
     mask: ContentMask<Pixels>,
-    color: Hsla,
-    sweep: f32,
+    what: Drawn,
     at: Place,
+}
+
+/// Draws a council's bears and keeps them moving: in the window's layer when
+/// `host`, a view hosting arcs (`hosting`), is drawing in this frame, so the
+/// thread isn't laid out again each turn, else by drawing the view they're in.
+pub(crate) fn place_bears(
+    host: Option<EntityId>,
+    bounds: Bounds<Pixels>,
+    bears: Rc<Bears>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if cx.reduce_motion() {
+        bears.paint(bounds, false, window);
+        return;
+    }
+    let id = window.window_handle().window_id();
+    let host = host
+        .filter(|view| LAYERED.with(|l| l.borrow().contains_key(&id)) && drawing_now(id, *view));
+    if let Some(view) = host {
+        let what = Drawn::Bears(bears);
+        place(view, bounds, window.content_mask(), what, Place::Hosted, id);
+    } else {
+        bears.paint(bounds, true, window);
+        next_frame(window, cx);
+    }
 }
 
 /// A view with layered arcs is drawing: it places the ones it still has as it
@@ -292,8 +325,7 @@ fn place(
     view: EntityId,
     bounds: Bounds<Pixels>,
     mask: ContentMask<Pixels>,
-    color: Hsla,
-    sweep: f32,
+    what: Drawn,
     at: Place,
     window: WindowId,
 ) {
@@ -302,8 +334,7 @@ fn place(
             view,
             bounds,
             mask,
-            color,
-            sweep,
+            what,
             at,
         })
     });
@@ -422,9 +453,11 @@ fn paint_layer(draw: bool, window: &mut Window, cx: &mut App) {
                 f32::from(arc.bounds.center().y),
             ),
         };
-        let color = arc.color.opacity(shown);
-        window.with_content_mask(Some(arc.mask), |window| {
-            paint_arc(arc.bounds, color, arc.sweep, turned(), window)
+        window.with_content_mask(Some(arc.mask), |window| match &arc.what {
+            Drawn::Arc { color, sweep } => {
+                paint_arc(arc.bounds, color.opacity(shown), *sweep, turned(), window)
+            }
+            Drawn::Bears(bears) => bears.paint(arc.bounds, true, window),
         });
     }
     FRAMES.set(frame + 1);

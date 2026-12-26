@@ -2,18 +2,10 @@
 // which tasks show, in what order, under which headings, and how subtasks
 // fold under their parent. Newest added first with no headings until the
 // sort or group menu says otherwise. No React here, so the tests run it bare.
+import { columnOf, isReversed, isTaskSort, type TaskSort } from './task-table.ts';
 import { HEADED_GROUPS, isClosed, isToDo, type ProjectTask, type Shown } from './project-tasks.ts';
 
-export type TaskSort = 'added' | 'oldest' | 'changed' | 'priority' | 'due';
 export type TaskGroup = 'none' | 'status' | 'project' | 'priority';
-
-export const SORTS: { sort: TaskSort; label: string }[] = [
-  { sort: 'added', label: 'Newest added' },
-  { sort: 'oldest', label: 'Oldest added' },
-  { sort: 'changed', label: 'Recently changed' },
-  { sort: 'priority', label: 'Priority' },
-  { sort: 'due', label: 'Due date' },
-];
 
 export const GROUPS: { group: TaskGroup; label: string }[] = [
   { group: 'none', label: 'No grouping' },
@@ -44,7 +36,7 @@ export function readView(raw: string | null): View {
   try {
     const saved = raw ? (JSON.parse(raw) as Partial<View>) : {};
     return {
-      sort: SORTS.some((s) => s.sort === saved.sort) ? saved.sort! : VIEW_DEFAULT.sort,
+      sort: isTaskSort(saved.sort) ? saved.sort : VIEW_DEFAULT.sort,
       group: GROUPS.some((g) => g.group === saved.group) ? saved.group! : VIEW_DEFAULT.group,
       show: { ...SHOW_DEFAULT, ...Object.fromEntries(Object.entries(saved.show ?? {}).filter(([k, v]) => k in SHOW_DEFAULT && typeof v === 'boolean')) },
     };
@@ -94,23 +86,49 @@ const priorityRank = (p: ProjectTask['priority']) => (p === 'urgent' ? 0 : p ===
 const cmp = (a: number | string, b: number | string) => (a < b ? -1 : a > b ? 1 : 0);
 const newestFirst = (a: ProjectTask, b: ProjectTask) => cmp(addedMs(b), addedMs(a)) || cmp(b.number, a.number) || cmp(a.id, b.id);
 
-function compare(sort: TaskSort, a: ProjectTask, b: ProjectTask): number {
-  switch (sort) {
-    case 'added':
-      return newestFirst(a, b);
-    case 'oldest':
-      return newestFirst(b, a);
-    case 'changed':
-      return cmp(changedMs(b), changedMs(a)) || newestFirst(a, b);
+// A line's place in a column, smaller first on the heading's first click;
+// undefined when it has nothing there. As the row shows it, so the order is
+// the one on screen.
+function sortKey(sort: TaskSort, { task: t, status, needsYou }: Line, projects: ReadonlyMap<string, string>): number | string | undefined {
+  switch (columnOf(sort)) {
+    case 'title':
+      return t.title.toLowerCase() || undefined;
     case 'priority':
-      return cmp(priorityRank(a.priority), priorityRank(b.priority)) || newestFirst(a, b);
+      return t.priority ? priorityRank(t.priority) : undefined;
+    // Needs you is what the column shows for one that does, so it leads.
+    case 'status':
+      return needsYou ? -1 : STATUS_ORDER.indexOf(status);
+    case 'tags':
+      return t.tags?.join(' ').toLowerCase() || undefined;
+    case 'project': {
+      const id = memberships(t).at(0);
+      return id === undefined ? undefined : (projects.get(id) ?? id).toLowerCase() || undefined;
+    }
+    // Dates are ISO, so they order as text.
     case 'due':
-      // Dates are ISO, so they order as text. Undated tasks come after.
-      if (a.due && b.due) return cmp(a.due, b.due) || newestFirst(a, b);
-      if (a.due) return -1;
-      if (b.due) return 1;
-      return newestFirst(a, b);
+      return t.due?.toLowerCase() || undefined;
+    case 'threads':
+      return -t.threadIds.length || undefined;
+    case 'added':
+      return -addedMs(t);
+    case 'changed':
+      return -changedMs(t);
   }
+}
+
+// The lines in order: ties newest added first, and a line with nothing in the
+// column last, whichever way the column goes.
+function sortLines(list: Line[], sort: TaskSort, projects: ReadonlyMap<string, string>): Line[] {
+  if (sort === 'added') return list.sort((a, b) => newestFirst(a.task, b.task));
+  if (sort === 'oldest') return list.sort((a, b) => newestFirst(b.task, a.task));
+  const way = isReversed(sort) ? -1 : 1;
+  return list
+    .map((line) => ({ line, key: sortKey(sort, line, projects) }))
+    .sort((a, b) => {
+      const order = a.key === undefined || b.key === undefined ? cmp(Number(a.key === undefined), Number(b.key === undefined)) : way * cmp(a.key, b.key);
+      return order || newestFirst(a.line.task, b.line.task);
+    })
+    .map(({ line }) => line);
 }
 
 function memberships(t: ProjectTask): string[] {
@@ -118,6 +136,9 @@ function memberships(t: ProjectTask): string[] {
 }
 
 type Pair = [ProjectTask, Shown];
+
+// Every status in the order its headings take.
+const STATUS_ORDER = HEADED_GROUPS.flatMap(({ statuses }) => statuses);
 
 const isChildOf = (child: ProjectTask, parent: ProjectTask) => child.projectId === parent.projectId && child.parentId === parent.id;
 
@@ -150,8 +171,9 @@ function isQuiet(task: ProjectTask, { status, needsYou }: Shown, all: Pair[], no
 // The list's rows in order. `matching` is what the page's filter lets through
 // and `all` is every task, so a folded parent counts subtasks the filter or
 // the switches hide. A subtask that needs you keeps its own row: folded away,
-// nothing on the page would say so.
-export function lines(matching: Pair[], all: Pair[], show: Show, sort: TaskSort): Line[] {
+// nothing on the page would say so. `projects` gives each project's name, for
+// the order by project.
+export function lines(matching: Pair[], all: Pair[], show: Show, sort: TaskSort, projects: ReadonlyMap<string, string> = new Map()): Line[] {
   const visible = matching.filter(([t, s]) => (show.closed || !isClosed(s.status)) && (show.agentAdded || t.by === undefined || t.by === 'you'));
   const shown = new Set(visible.map(([t]) => `${t.projectId}\n${t.id}`));
   const out = visible
@@ -160,19 +182,24 @@ export function lines(matching: Pair[], all: Pair[], show: Show, sort: TaskSort)
       const subtasks = show.subtaskRows ? undefined : folded(task, all);
       return { task, ...shownAs, ...(subtasks ? { subtasks } : {}) };
     });
-  return out.sort((a, b) => compare(sort, a.task, b.task));
+  return sortLines(out, sort, projects);
 }
 
 // The lines under their headings. `projects` gives each project's name, in
 // the order the headings take; a task in two projects shows under both.
-export function sections(list: Line[], group: TaskGroup, projects: [string, string][]): Section[] {
+export function sections(list: Line[], group: TaskGroup, projects: [string, string][], sort: TaskSort = 'added'): Section[] {
   let out: Section[];
   switch (group) {
     case 'none':
       return [{ key: '', title: '', lines: list }];
-    // A heading per group, its statuses in order and each keeping the sort.
+    // A heading per group, its statuses in order and each keeping the sort. A
+    // sort by status already has them the way it was asked for.
     case 'status':
-      out = HEADED_GROUPS.map(({ title, statuses }) => ({ key: `status:${title}`, title, lines: statuses.flatMap((s) => list.filter((l) => l.status === s)) }));
+      out = HEADED_GROUPS.map(({ title, statuses }) => ({
+        key: `status:${title}`,
+        title,
+        lines: columnOf(sort) === 'status' ? list.filter((l) => statuses.includes(l.status)) : statuses.flatMap((s) => list.filter((l) => l.status === s)),
+      }));
       break;
     case 'priority':
       out = PRIORITY_TITLES.map((title, rank) => ({ key: `priority:${title}`, title, lines: list.filter((l) => priorityRank(l.task.priority) === rank) }));
@@ -252,7 +279,7 @@ function since(then: number, now: number): string {
 // The time on a row, following the sort: when it changed, its due day, or
 // when it was added.
 export function when(t: ProjectTask, sort: TaskSort, now: number): string {
-  if (sort === 'changed') return since(changedMs(t), now);
-  if (sort === 'due' && t.due) return dueDay(t.due) ?? since(addedMs(t), now);
+  if (columnOf(sort) === 'changed') return since(changedMs(t), now);
+  if (columnOf(sort) === 'due' && t.due) return dueDay(t.due) ?? since(addedMs(t), now);
   return since(addedMs(t), now);
 }

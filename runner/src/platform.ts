@@ -33,7 +33,7 @@ export function clicksOnly(env?: NodeJS.ProcessEnv, platform: NodeJS.Platform = 
   return set === '1' || (platform === 'win32' && set !== '0');
 }
 
-export const CLICKS_ONLY_NOTE = "On Windows, a project's hooks, setup and live commands don't run by themselves for now. Its buttons still run when you click them.";
+export const CLICKS_ONLY_NOTE = "On Windows, a project's hooks, teardown and live commands don't run by themselves for now. Its buttons still run when you click them, and a new worktree's setup is run by its agent.";
 
 // %LOCALAPPDATA%, or where Windows puts it when the variable is missing. A
 // home other than this user's (a test's temp folder) gets its own, so a

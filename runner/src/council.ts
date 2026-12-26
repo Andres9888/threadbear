@@ -1479,7 +1479,8 @@ export const COUNCIL_PATCH = 'council';
 
 // Where a running council is up to, for the stage bar every app draws
 // (ThreadSummary.council; Mike picked the bar over the group chat on 20 Dec
-// 2026). Undefined once it has ended. Its Finish now and Stop send
+// 2026, and the bears on it on 25 Dec, each in the `pose` given here).
+// Undefined once it has ended. Its Finish now and Stop send
 // `/council finish` and `/council stop` as a typed message does, so the
 // phone and the website have them too.
 export function councilProgress(c: CouncilRecord | undefined): CouncilProgress | undefined {
@@ -1488,24 +1489,24 @@ export function councilProgress(c: CouncilRecord | undefined): CouncilProgress |
   const e = c.evidence?.at(-1);
   const models: CouncilProgress['models'] = c.seats.map((s) => {
     const name = s.lab;
-    if (s.state === 'gone' || s.state === 'short') return { name, status: `${name} ${s.state === 'short' ? 'ran short' : 'dropped out'}`, out: true };
-    if (s.state === 'working') return { name, status: `${name} working alone`, active: true };
+    if (s.state === 'gone' || s.state === 'short') return { name, status: `${name} ${s.state === 'short' ? 'ran short' : 'dropped out'}`, pose: 'asleep', out: true };
+    if (s.state === 'working') return { name, status: `${name} working alone`, pose: 'writing', active: true };
     if (stage === 'measuring' && e && e.round === (c.round ?? 1) + 1) {
-      if (e.state === 'script' && e.by === s.letter) return { name, status: `${name} writing the measurement`, active: true };
-      if (e.state === 'measuring' && e.runBy === s.letter) return { name, status: `${name} running Evidence ${e.n}`, active: true };
+      if (e.state === 'script' && e.by === s.letter) return { name, status: `${name} writing the measurement`, pose: 'writing', active: true };
+      if (e.state === 'measuring' && e.runBy === s.letter) return { name, status: `${name} running Evidence ${e.n}`, pose: 'measuring', active: true };
     }
     const a = s.attacks?.at(-1);
     if (a && (stage === 'attacks' || stage === 'chair')) {
-      if (a.state === 'working') return { name, status: `${name} reading the others`, active: true };
-      if (a.state === 'answered') return { name, status: `${name} ${a.changed ? 'changed position' : 'held its position'}` };
-      return { name, status: `${name} gave no reply`, out: true };
+      if (a.state === 'working') return { name, status: `${name} reading the others`, pose: 'arguing', active: true };
+      if (a.state === 'answered') return a.changed ? { name, status: `${name} changed position`, pose: 'sitting' } : { name, status: `${name} held its position`, pose: 'holding' };
+      return { name, status: `${name} gave no reply`, pose: 'asleep', out: true };
     }
-    return { name, status: `${name} answered` };
+    return { name, status: `${name} answered`, pose: 'sitting' };
   });
   const lead = stage === 'chair' ? c.chair : c.phase === 'pick' ? c.picker : undefined;
   if (lead?.threadId && lead.state === 'working') {
     const name = lead.who.split(' (')[0];
-    models.push({ name, status: `${name} ${stage === 'chair' ? 'deciding' : 'picking what to measure'}`, active: true });
+    models.push(stage === 'chair' ? { name, status: `${name} deciding`, pose: 'judging', active: true } : { name, status: `${name} picking what to measure`, pose: 'measuring', active: true });
   }
   return {
     stage,

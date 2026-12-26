@@ -197,7 +197,8 @@ test("the runner's side of it: told why while the switch is off, no word of a se
   let now = Date.now();
   const asked: string[] = [];
   const logs: string[] = [];
-  const as = <T>(fn: string, f: () => Promise<T>) => (asked.push(fn), f());
+  let out = 0;
+  const as = <T>(fn: string, f: () => Promise<T>) => (asked.push(fn), out++, f().finally(() => out--));
   const backend = {
     keyed: true,
     search: ({ query, ...a }: { query: string }) => as('search', () => s.search(query, { ...its.reads, ...a })),
@@ -208,8 +209,12 @@ test("the runner's side of it: told why while the switch is off, no word of a se
   const far = new ElsewhereSearch({ backend: () => backend, log: { info: say, warn: say, error: say, debug: () => {} } as never, now: () => now });
   // Its ticks over the next five minutes.
   const tick = async () => {
-    for (let i = 0; i < 5; i++, now += 60_000) await far.look();
-    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 5; i++, now += 60_000) {
+      await far.look();
+      // What it asks behind a look is answered in its own time: a busy machine's took longer than a fixed wait.
+      do await new Promise((r) => setImmediate(r));
+      while (out);
+    }
   };
   const search = async (held?: Held) => {
     const w = writeElsewhere(await far.search(ASKER, { query: 'apple', mode: 'ranked' }, held), { mode: 'ranked', now: Date.now(), here: () => false, brief: (x) => x, label: (k) => k });

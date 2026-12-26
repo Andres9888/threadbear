@@ -1,0 +1,95 @@
+{
+  "release": "2026-12-25",
+  "highlights": [
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Answer with the number keys",
+      "text": "With the message box empty, press a number to pick that answer on a question card, or 0 for something else. Return sends it.",
+      "credit": "Andres Gutierrez",
+      "media": {
+        "type": "clip",
+        "src": "number-keys.mp4",
+        "alt": "A question card with three answers. A number picks one, another number changes it, then Return sends it.",
+        "poster": "numbers.webp",
+        "width": 1056,
+        "height": 1100
+      }
+    },
+    {
+      "kind": "changed",
+      "audience": "public",
+      "title": "⌘W closes the panel you’re in",
+      "text": "In a side panel or the Terminal, ⌘W now closes just that and puts you back in the message box. It used to close the whole window.",
+      "credit": "David Clark",
+      "media": {
+        "type": "clip",
+        "src": "close.mp4",
+        "alt": "A thread open in a side panel closes, and the thread beside it stays open with its message box ready to type in.",
+        "poster": "close.webp",
+        "width": 1600,
+        "height": 1058
+      }
+    },
+    {
+      "kind": "fixed",
+      "audience": "public",
+      "title": "See pictures from your other computers",
+      "text": "A picture in a reply from a thread on another computer now shows in the app. Click it to see it bigger. Before, you only got its name.",
+      "credit": "Ben Whitney",
+      "media": {
+        "type": "clip",
+        "src": "pictures.mp4",
+        "alt": "A thread from a Mac mini opens with a chart in its reply, then a click shows the chart full size.",
+        "poster": "pictures.webp",
+        "width": 1600,
+        "height": 1058
+      }
+    },
+    {
+      "kind": "fixed",
+      "audience": "public",
+      "title": "Read back without losing your place",
+      "text": "On iPhone and the web, scrolling up in a thread now stays put when new messages come in. Scroll back down and it follows along again.",
+      "media": {
+        "type": "clip",
+        "src": "stays.mp4",
+        "alt": "A thread on the website, scrolled up to an earlier reply, stays still while three messages come in, then scrolls down to show them.",
+        "poster": "stays.webp",
+        "width": 860,
+        "height": 1520
+      }
+    },
+    {
+      "kind": "changed",
+      "audience": "public",
+      "title": "See when a plan is waiting for you",
+      "text": "A plan on your phone or the web now says Waiting for you until you’ve answered it, like it does in the desktop app.",
+      "media": {
+        "type": "image",
+        "src": "plan.webp",
+        "alt": "A plan card on the website with three steps, marked Waiting for you.",
+        "width": 860,
+        "height": 350
+      }
+    }
+  ],
+  "added": [
+    "You can now set up Threadbear on Windows or Linux without a Mac. Setup downloads the app ready-made."
+  ],
+  "changed": [],
+  "fixed": [
+    "Passwords and keys that earlier commands printed no longer go along when a thread moves to another login or provider.",
+    "Pictures you copy in Threadbear on Linux now paste into other apps.",
+    "Commands waiting for an offline computer no longer run if you’ve since retired the key that sent them.",
+    "Opening a finished turn’s steps on your phone or the web no longer turns everything grey.",
+    {
+      "text": "A long test run is no longer mistaken for a stuck job while it’s still working.",
+      "credit": "Ben Whitney"
+    },
+    {
+      "text": "Installing your own copy of the iPhone app now opens that copy afterwards.",
+      "credit": "bigwill"
+    }
+  ]
+}

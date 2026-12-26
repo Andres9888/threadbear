@@ -26,7 +26,7 @@ import zlib from 'node:zlib';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { openSqlite } from './sqlite.ts';
 import type { PersistedEvent } from './protocol.ts';
-import { DocBuilder, exactMatch, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, type RawDoc } from './archive-docs.ts';
+import { DocBuilder, exactMatch, inputText, rankedMatch, typedMatch, RECENCY_BOOST, recencyFactor, type RawDoc } from './archive-docs.ts';
 import { ftsTokens } from './archive-segment.ts';
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { firstOwnSeq, MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
@@ -34,7 +34,8 @@ import { dayStart, layout, periodOf, UNDATED_END, type Period } from './archive-
 import { NAMES, type LeftOut } from './archive-progress.ts';
 import { allListed, MOST_REPLACED, replacesFor, type Live } from './archive-put.ts';
 import type { DirtOf, PeriodState, Last } from './archive-schedule.ts';
-import { snippet } from './archive-snippet.ts';
+import { fold, snippet, WORD } from './archive-snippet.ts';
+import { searchLine, whoSaid, type Matched } from './search-line.ts';
 import { prove, type Firsts, type Proof } from './archive-proof.ts';
 import { EARLIER, TOO_LONG } from './withhold.ts';
 import { applySpans, clipSpans, mergeSpans, sameSpans, unionSpans, type Span } from './secret-values.ts';
@@ -190,6 +191,13 @@ const rowsTo = (p: Period) => p.t1 ?? Number.MAX_SAFE_INTEGER;
 export type BuiltAt = Readonly<Record<string, number>>;
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
 type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
+// The user's own search as they type (threads.said): one event a thread, best first.
+export type SaidOptions = { query: string; limit: number; deadline: number };
+export type SaidThread = { threadId: string; seq: number; ts: number; who?: 'you' | 'agent' | 'tool'; line: string };
+// `cut`: it was late, so there may be more, or better ones.
+export type SaidThreads = { threads: SaidThread[]; cut?: true };
+// Not Threadbear's own notes and errors, nor anything withheld.
+const SAID_BY: Readonly<Record<string, 'agent' | 'tool'>> = { agent: 'agent', reasoning: 'agent', plan: 'agent', call: 'tool', result: 'tool', diff: 'tool', action: 'tool' };
 export type SearchOptions = {
   query: string;
   mode?: 'ranked' | 'exact';
@@ -1877,9 +1885,26 @@ export class ArchiveIndex {
 
   // How many events have a word, by the index's list of words, which has it
   // as FTS5 folds it (one it splits, as Hindi's: at most this many).
-  private docsWith(word: string): number {
+  private docsWith(word: string, start = false): number {
+    if (start) return this.docsStarting(word);
     const counts = ftsTokens(word).map((w) => (this.read('SELECT doc FROM docs_v WHERE term = ?').get(w) as { doc?: number } | undefined)?.doc ?? 0);
     return counts.length ? Math.min(...counts) : 0;
+  }
+
+  // The same for the words that start with this one, an event with several of
+  // them counted for each: as many as it takes to be common, and no more, as
+  // a short start has thousands of words.
+  private docsStarting(start: string): number {
+    const parts = ftsTokens(start);
+    const last = parts.pop();
+    if (last === undefined) return 0;
+    const enough = COMMON * this.total();
+    let n = 0;
+    for (const w of this.read('SELECT doc FROM docs_v WHERE term >= ? AND term < ?').iterate(last, `${last}\u{10ffff}`)) {
+      n += (w as { doc: number }).doc;
+      if (n > enough) break;
+    }
+    return Math.min(n, ...parts.map((w) => this.docsWith(w)));
   }
 
   search(o: SearchOptions): SearchAnswer {
@@ -1894,6 +1919,51 @@ export class ArchiveIndex {
     } finally {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
     }
+  }
+
+  /**
+   * What the user's sidebar finds as they type. The last word is the start of
+   * one, and all the events that start of a word is in are read by SQLite in
+   * one go, which nothing stops: with three letters in a big index that alone
+   * can take most of the time there is, and leave nothing found. So that has
+   * two thirds of it, and the words as they stand have the rest.
+   */
+  said(o: SaidOptions): SaidThreads {
+    // As one moment has it, as search().
+    this.db.exec('BEGIN');
+    try {
+      const threads = new Map<string, SaidThread>();
+      const now = Date.now();
+      let cut = false;
+      let common: string[] = [];
+      for (const [typed, deadline] of [
+        [true, now + ((o.deadline - now) * 2) / 3],
+        [false, o.deadline],
+      ] as const) {
+        // What the start of a word was rarer than stays out as that word stands, too.
+        const matchOf = typed ? typedMatch : (query: string, leaveOut: string[] = []) => rankedMatch(query, [...common, ...leaveOut]);
+        const { value, late } = this.timed(deadline, () => this.best({ query: o.query, limit: o.limit, hitsPerThread: 1, deadline }, matchOf));
+        const { start } = value;
+        const matched: Matched = { whole: value.words.filter((w) => w !== start), ...(start === undefined ? {} : { start }), word: WORD, fold };
+        for (const t of value.found) if (threads.size < o.limit && !threads.has(t.threadId)) threads.set(t.threadId, this.saidIn(t.threadId, t.rows[0]!, matched));
+        common = value.leftOut ?? [];
+        const short = late || value.cut === true;
+        // A first pass that ran out of time stays said, however the second went.
+        cut ||= short;
+        if (!short || threads.size >= o.limit || this.asked()) break;
+      }
+      return { threads: [...threads.values()], ...(cut ? { cut } : {}) };
+    } finally {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+    }
+  }
+
+  private saidIn(threadId: string, d: DocRow, matched: Matched): SaidThread {
+    const { kind, ts } = d;
+    const text = kind.startsWith('withheld') ? '' : this.textAt(d.rowid);
+    // The index doesn't have which messages are a schedule's, but they say so.
+    const who = kind === 'user' ? (text.startsWith('[Scheduled: "') ? undefined : whoSaid({ role: 'user', text })) : SAID_BY[kind];
+    return { threadId, seq: Math.floor((d.rowid % THREAD) / PIECES), ts, ...(who ? { who } : {}), line: searchLine(text, matched) };
   }
 
   // Which of these words no event has, of those it was to look in; not one it had no time to look for.
@@ -1982,25 +2052,32 @@ export class ArchiveIndex {
   }
 
   private ranked(o: SearchOptions): SearchAnswer {
-    let q = rankedMatch(o.query);
-    if (!q) return { threads: [], words: [], blank: true };
+    const { found, ...rest } = this.best(o, rankedMatch);
+    return { threads: found.map(({ rows, ...t }) => ({ ...t, hits: rows.map((d) => this.hit(d, rest.words)) })), ...rest };
+  }
+
+  // The best threads for some words, each with its best events' rows.
+  private best(o: SearchOptions, matchOf: typeof typedMatch): Omit<SearchAnswer, 'threads'> & { start?: string; found: { threadId: string; cursor: string; rows: DocRow[] }[] } {
+    let q = matchOf(o.query);
+    if (!q) return { found: [], words: [], blank: true };
     const late = () => o.deadline !== undefined && Date.now() > o.deadline;
     // Common words go when there are rarer ones to rank by.
     let leftOut: string[] = [];
     if (q.words.length > 1) {
       const total = this.total();
-      const counts = q.words.map((w) => this.docsWith(w));
+      const { start } = q;
+      const counts = q.words.map((w) => this.docsWith(w, w === start));
       const common = q.words.filter((_, i) => counts[i] > COMMON * total);
       if (common.length && q.words.some((_, i) => counts[i] > 0 && counts[i] <= COMMON * total)) {
         leftOut = common;
-        q = rankedMatch(o.query, common)!;
+        q = matchOf(o.query, common)!;
       }
     }
-    const unasked = { ...(leftOut.length ? { leftOut } : {}), ...(q.letters.length ? { letters: q.letters } : {}), ...(q.over ? { over: q.over } : {}) };
+    const unasked = { ...(q.start === undefined ? {} : { start: q.start }), ...(leftOut.length ? { leftOut } : {}), ...(q.letters.length ? { letters: q.letters } : {}), ...(q.over ? { over: q.over } : {}) };
     const limit = o.limit ?? 10;
     const skip = Math.max(0, Number.parseInt(o.cursor ?? '0', 10) || 0);
     // As deep as paging goes.
-    if (skip >= MAX_SKIP) return { threads: [], words: q.words, pagedOut: true, ...unasked };
+    if (skip >= MAX_SKIP) return { found: [], words: q.words, pagedOut: true, ...unasked };
     const end = Math.min(skip + limit, MAX_SKIP);
     const per = o.hitsPerThread ?? 3;
     const now = o.now ?? Date.now();
@@ -2020,10 +2097,10 @@ export class ArchiveIndex {
       const params: (number | string)[] = [q.match];
       const where = this.filters(o, params, numbers.n);
       params.push(rows);
-      const found = this.db.prepare(`SELECT rowid, bm25(docs) AS b FROM docs WHERE docs MATCH ?${where} AND tb_live() ORDER BY b LIMIT ?`).all(...params) as { rowid: number; b: number }[];
+      const read = this.db.prepare(`SELECT rowid, bm25(docs) AS b FROM docs WHERE docs MATCH ?${where} AND tb_live() ORDER BY b LIMIT ?`).all(...params) as { rowid: number; b: number }[];
       // Every match, unless it stopped at the deadline or the most it reads.
-      if (this.late || (rows >= MAX_ROWS && found.length >= rows)) cut = true;
-      const all = found.length < rows || rows >= MAX_ROWS || this.late;
+      if (this.late || (rows >= MAX_ROWS && read.length >= rows)) cut = true;
+      const all = read.length < rows || rows >= MAX_ROWS || this.late;
       const order: number[] = [];
       const byThread = new Map<number, DocRow[]>();
       const place = (d: DocRow) => {
@@ -2040,29 +2117,26 @@ export class ArchiveIndex {
       const enough = () => order.length >= end + 1;
       // Read but not yet placed, best (lowest) score first.
       const held = new MinHeap<DocRow>();
-      for (let i = 0; i < found.length && !enough(); i++) {
+      for (let i = 0; i < read.length && !enough(); i++) {
         if ((i & 255) === 255 && late()) {
           cut = true;
           break;
         }
-        const f = found[i];
+        const f = read[i];
         const c = cols.get(f.rowid) as Omit<DocRow, 'rowid'> | undefined;
         if (c) held.push(f.b * recencyFactor(now - c.ts), { rowid: f.rowid, ...c });
-        const bar = i >= EXACT_READS || (all && i + 1 === found.length) ? Infinity : i + 1 < found.length ? found[i + 1].b * boost : f.b * boost;
+        const bar = i >= EXACT_READS || (all && i + 1 === read.length) ? Infinity : i + 1 < read.length ? read[i + 1].b * boost : f.b * boost;
         while (held.size && held.min() < bar && !enough()) place(held.pop()!);
       }
       while (held.size && !enough()) place(held.pop()!);
       if (!enough() && !all && !cut && !late()) continue;
       if (!enough() && !all) cut = true;
       const page = order.slice(skip, end);
-      const threads: ThreadHits[] = [];
-      page.forEach((n, i) => {
-        const id = numbers.id.get(n);
-        if (!id) return;
-        threads.push({ threadId: id, cursor: String(skip + i + 1), hits: byThread.get(n)!.map((d) => this.hit(d, q.words)) });
-      });
       return {
-        threads,
+        found: page.flatMap((n, i) => {
+          const threadId = numbers.id.get(n);
+          return threadId ? [{ threadId, cursor: String(skip + i + 1), rows: byThread.get(n)! }] : [];
+        }),
         words: q.words,
         ...(order.length > end && end < MAX_SKIP ? { next: String(end) } : {}),
         ...(order.length > end && end >= MAX_SKIP ? { pagedOut: true } : {}),

@@ -40,7 +40,9 @@ enum Look {
     }
 
     private static func dynamic(dark: UIColor, light: UIColor) -> Color {
-        Color(UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+        // @Sendable: SwiftUI can ask for the colour on its render thread, and
+        // a main actor closure crashes there (DynamicColorTests).
+        Color(UIColor { @Sendable in $0.userInterfaceStyle == .dark ? dark : light })
     }
 }
 

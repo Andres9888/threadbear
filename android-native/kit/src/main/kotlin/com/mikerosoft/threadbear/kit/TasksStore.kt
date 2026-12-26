@@ -33,7 +33,8 @@ data class TaskChoices(
     val group: TaskGroup = TaskGroup.NONE,
     val show: TaskShow = TaskShow(),
 ) {
-    val isCustomized: Boolean get() = sort != TaskSort.ADDED || group != TaskGroup.NONE || show != TaskShow()
+    /** Whether the page's menu holds anything off its default. The List's headings show its order, so there the menu has none. */
+    val isCustomized: Boolean get() = (layout != TasksLayout.LIST && sort != TaskSort.ADDED) || group != TaskGroup.NONE || show != TaskShow()
 
     fun saved(): Map<String, String> = mapOf(
         "taskFilter" to filter.storageKey, "taskLayout" to layout.wire, "taskSort" to sort.wire, "taskGroup" to group.wire,
@@ -68,6 +69,9 @@ data class TasksInput(
     val inboxThreads: Set<String>? = null,
 )
 
+/** A saved view's order as it was (`own`), and the one picked over it here. */
+data class ViewSort(val own: TaskSort, val picked: TaskSort)
+
 /** One heading's rows, folds applied. */
 data class TaskSectionRows(val section: TaskSection, val rows: List<TaskViewRow>)
 
@@ -83,6 +87,12 @@ data class TasksState(
     /** Why the last change was put back. */
     val editNote: String? = null,
     val query: String = "",
+    /**
+     * How each saved view with an order of its own was sorted here instead.
+     * The phone doesn't change the Mac's views, so this goes when the app
+     * closes, or when the view's order changes.
+     */
+    val viewSorts: Map<String, ViewSort> = emptyMap(),
     val today: LocalDate,
     /** The first of the month shown. */
     val month: LocalDate,
@@ -106,9 +116,11 @@ data class TasksState(
     /** The task each thread in the Inbox stands for there, by thread. */
     val inboxHeld: Map<String, InboxTasks.Held> = emptyMap(),
 ) {
-    /** The saved view picked, if one is. Its own sort and grouping hold while it is, as on the Mac. */
+    /** The saved view picked, if one is. Its own sort and grouping hold while it is, as on the Mac, till it's sorted another way here. */
     val view: SavedTaskView? get() = filter.findView(input.views)
-    val sort: TaskSort get() = view?.sort ?: choices.sort
+    /** The open view's order, while it isn't its own. */
+    val resorted: TaskSort? get() = view?.let { v -> viewSorts[v.id]?.takeIf { it.own == v.sort }?.picked }
+    val sort: TaskSort get() = resorted ?: view?.sort ?: choices.sort
     val group: TaskGroup get() = view?.group ?: choices.group
     val openCount: Int get() = counts[filter] ?: 0
 
@@ -154,6 +166,17 @@ class TasksStore(
     }
 
     fun pick(filter: TaskFilter) = choose(flow.value.choices.copy(filter = filter))
+
+    /** Sorts what's open: a view with an order of its own just here, anything else as the page's choice. */
+    fun sort(by: TaskSort) {
+        val view = flow.value.view
+        val own = view?.sort ?: return choose(flow.value.choices.copy(sort = by))
+        show { it.copy(viewSorts = if (by == own) it.viewSorts - view.id else it.viewSorts + (view.id to ViewSort(own, by))) }
+    }
+
+    /** The open view back in its own order. */
+    fun restoreViewSort() = show { s -> s.copy(viewSorts = s.viewSorts - s.view?.id.orEmpty()) }
+
     fun search(query: String) = show { it.copy(query = query) }
 
     /** Unfolds or folds a task's subtasks (its id) or its quiet line ([TaskView.quietKey]). */
@@ -393,10 +416,10 @@ class TasksStore(
             finished = all.filter { !it.task.isClosed && it.task.id in s.input.agentFinished && it.task.id !in settling }.mapTo(HashSet()) { it.task.id },
         )
         val show = s.choices.show.applying(next.view)
-        val lines = TaskView.lines(matching, kids, show, next.sort)
-        val every = TaskView.lines(matching, kids, show.copy(subtaskRows = true), next.sort)
+        val lines = TaskView.lines(matching, kids, show, next.sort, s.input.projects)
+        val every = TaskView.lines(matching, kids, show.copy(subtaskRows = true), next.sort, s.input.projects)
         return next.copy(
-            sections = TaskView.sections(lines, next.group, s.input.projects).map { TaskSectionRows(it, TaskView.rows(it.lines, kids, unfolded, show, clock.now)) },
+            sections = TaskView.sections(lines, next.group, s.input.projects, next.sort).map { TaskSectionRows(it, TaskView.rows(it.lines, kids, unfolded, show, clock.now)) },
             hiddenClosedCount = if (show.closed) 0 else matching.count { it.status.isClosed },
             columns = TaskFilters.listBoardColumns(lines),
             monthLayout = TaskMonth.getLayout(s.month, every, lines, s.today, clock.zone),

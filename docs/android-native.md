@@ -7,7 +7,7 @@ so that name is his.
 
 Like the iPhone app it talks only to the Convex mirror (`convex/phone.ts`,
 with a phone token), never to a runner, so it works with the Mac asleep.
-Same deliberately small feature set: no search, no sort, no settings beyond
+Same deliberately small feature set: no search, no settings beyond
 what the iPhone has.
 
 - applicationId `com.mikerosoft.threadbear.android` (Keith's wrapper is
@@ -70,7 +70,7 @@ what the iPhone has.
 | DesignReviews.swift, ReviewCanvas.swift (the review, its draft and marks, the board's layout, tour, camera and doodles) | `DesignReviews.kt`, `ReviewCanvas.kt` | 8 |
 | The Mac's note_view.rs (a note's pill and box, from the runner's `noteCard` or its sentence; the wait line's and a schedule's pills) and rows/note.rs's `note_buttons` (Wake now; Should've shown me from API 156; the rest go to screens Android hasn't got) | `Notes.kt` (`NoteButton`), drawn by the app's `NotePills.kt` | 9 |
 | The website's ShareControl (web/src/share.tsx): the link from site and slug, what the sheet shows with a tap on its way | `Share.kt` | 7 |
-| TasksStore.swift, TaskViews and SavedTaskViews.swift, TaskCapture, the activity's words (the Tasks page: its filters, layouts, changes shown at once and new tasks; shared/cases/task-*.json) | `ProjectTasks.kt`, `TaskView.kt`, `TaskFilters.kt`, `TaskMonth.kt`, `SavedTaskViews.kt`, `TaskEdits.kt`, `TaskDates.kt`, `TaskCapture.kt`, `TaskActivityWords.kt`, `TasksStore.kt`, `InboxTasks.kt` (tasks in the Inbox, drawn by the app's `InboxTaskRows.kt`), drawn by the app's `TasksScreen.kt`, `TasksLists.kt`, `TasksMonth.kt`, `TaskSheets.kt` and `NewTaskScreen.kt` | 10 |
+| TasksStore.swift, TaskViews and SavedTaskViews.swift, TaskCapture, the activity's words (the Tasks page: its filters, layouts, changes shown at once and new tasks; shared/cases/task-*.json) | `ProjectTasks.kt`, `TaskView.kt`, `TaskSort.kt`, `TaskFilters.kt`, `TaskMonth.kt`, `SavedTaskViews.kt`, `TaskEdits.kt`, `TaskDates.kt`, `TaskCapture.kt`, `TaskActivityWords.kt`, `TasksStore.kt`, `InboxTasks.kt` (tasks in the Inbox, drawn by the app's `InboxTaskRows.kt`), drawn by the app's `TasksScreen.kt`, `TasksLists.kt`, `TasksMonth.kt`, `TaskSheets.kt` and `NewTaskScreen.kt` | 10 |
 
 Dictation uses Android's own SpeechRecognizer (on-device where the phone
 has it), not Whisper; there's one recognizer, so no "Dictate with" choice.
@@ -234,8 +234,12 @@ for them to be built from source in the recipe.
    and pin tools; each mark's cut-out is uploaded fresh for every Send and
    let go if it fails, as the iPhone's.
 
-The inbox's search is always showing, and after a 300 ms pause asks Convex
-for archived threads past the newest 100 (`phone:search`). Rows swipe left
+The inbox's search is always showing. It matches titles, last replies, the
+librarian's search words and places in what the phone has, and after a 300 ms
+pause asks Convex once (`phone:search` with `everywhere`, from API 74) for
+threads with the words in a message, and archived ones past the newest 100.
+Each goes under the heading its own state gives (`ThreadSearch`); `ThreadAsk`
+asks, asks again when one moves, and says so when it couldn't. Rows swipe left
 to archive and right to hibernate (wake, a starred one that's asleep), and
 a long press has Star, Hibernate, Archive, Mark as read and Copy Thread ID.
 Archive and hibernate hide the row at once and wait for the runner

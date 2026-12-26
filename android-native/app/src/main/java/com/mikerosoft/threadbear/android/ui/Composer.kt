@@ -92,6 +92,7 @@ import com.mikerosoft.threadbear.android.knownThread
 import com.mikerosoft.threadbear.android.retryUpload
 import com.mikerosoft.threadbear.kit.CardMentions
 import com.mikerosoft.threadbear.kit.BackendApi
+import com.mikerosoft.threadbear.kit.PhoneCouncil
 import com.mikerosoft.threadbear.kit.PhotoUpload
 import com.mikerosoft.threadbear.kit.VideoPrep
 import java.io.File
@@ -170,6 +171,9 @@ fun canSendVideos(model: AppModel): Boolean {
  * typed; Stop spins and takes no more taps until the turn has ended. Send
  * waits while a photo's still going up (its tile shows how far) or the mic
  * still has words to give.
+ *
+ * While a [council] runs, the whole of it is one box with a strip along its
+ * top ([CouncilBar]) and the council's bears standing on it ([CouncilBears]).
  */
 @Composable
 fun Composer(
@@ -180,6 +184,8 @@ fun Composer(
     stopping: Boolean,
     onSend: (message: String, photos: List<PickedPhoto>) -> Unit,
     onStop: () -> Unit,
+    council: PhoneCouncil? = null,
+    onCouncil: (PhoneCouncil.Press, failed: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val model = LocalModel.current
     val colors = MaterialTheme.colorScheme
@@ -191,58 +197,65 @@ fun Composer(
     val mic = rememberMicStart(dictation) { dictation.start(box.text) }
     Surface(color = colors.background) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp)) {
-            if (box.photos.isNotEmpty() || box.adding > 0) PhotoStrip(box, Modifier.padding(start = 4.dp, bottom = 8.dp))
-            dictation.problem?.let { DictationNote(it, Modifier.padding(start = 8.dp, bottom = 6.dp)) }
-            // What's typed (or dictated as it goes) stays in sight above the bar.
-            if (hearing && box.text.text.isNotEmpty()) {
-                FieldBox(box, placeholder, photosOn, Modifier.fillMaxWidth().padding(bottom = 6.dp))
-            }
-            Row(verticalAlignment = Alignment.Bottom) {
-                if (hearing) {
-                    // While it's hearing, the whole box is the waveform and its
-                    // stop, as squeezed beside the text it was too cramped to read
-                    // (Mike, 7 Nov, on the iPhone).
-                    ListeningBar(dictation, Modifier.weight(1f))
-                } else {
-                    if (photosOn) {
-                        val videosOn = canSendVideos(model)
-                        PhotoMenu(box) { open ->
-                            IconButton(onClick = open, enabled = box.room > 0, modifier = Modifier.size(44.dp)) {
-                                Icon(ComposeLine.PlusCircle, if (videosOn) "Add photo or video" else "Add a photo", Modifier.size(24.dp), tint = colors.onSurfaceVariant)
-                            }
-                        }
-                    } else {
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    FieldBox(box, placeholder, photosOn, Modifier.weight(1f))
-                    // Grey like Add a photo, as only Send has the accent.
-                    IconButton(onClick = mic, modifier = Modifier.size(44.dp)) {
-                        Icon(ComposeLine.Mic, "Dictate", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
-                    }
+            if (council != null) CouncilBears(council)
+            // The same column with or without a council, so the field keeps its
+            // words, cursor and keyboard as one starts or ends.
+            Column(if (council != null) Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh) else Modifier.fillMaxWidth()) {
+                if (council != null) CouncilBar(council, onCouncil)
+                if (box.photos.isNotEmpty() || box.adding > 0) PhotoStrip(box, if (council != null) Modifier.padding(start = 12.dp, top = 10.dp, bottom = 4.dp) else Modifier.padding(start = 4.dp, bottom = 8.dp))
+                dictation.problem?.let { DictationNote(it, if (council != null) Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp) else Modifier.padding(start = 8.dp, bottom = 6.dp)) }
+                // What's typed (or dictated as it goes) stays in sight above the bar.
+                if (hearing && box.text.text.isNotEmpty()) {
+                    FieldBox(box, placeholder, photosOn, Modifier.fillMaxWidth().padding(bottom = 6.dp))
                 }
-                Spacer(Modifier.width(4.dp))
-                val hasSomething = message.isNotEmpty() || box.photos.isNotEmpty()
-                // Not with a photo still on its way, which would be left behind,
-                // nor with the mic's last words still to come.
-                val canSend = hasSomething && box.photosUp && !dictation.holdsWords
-                val showStop = running && canStop && !hasSomething && box.adding == 0 && !hearing
-                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        showStop && stopping -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.onSurfaceVariant)
-                        showStop -> IconButton(onClick = onStop, modifier = Modifier.size(40.dp).clip(CircleShape).border(1.dp, colors.outline, CircleShape)) {
-                            Icon(Line.Stop, "Stop", Modifier.size(16.dp), tint = colors.onSurface)
+                // In from the council's box, whose round corners cut into Send.
+                Row(if (council != null) Modifier.padding(4.dp) else Modifier, verticalAlignment = Alignment.Bottom) {
+                    if (hearing) {
+                        // While it's hearing, the whole box is the waveform and its
+                        // stop, as squeezed beside the text it was too cramped to read
+                        // (Mike, 7 Nov, on the iPhone).
+                        ListeningBar(dictation, Modifier.weight(1f))
+                    } else {
+                        if (photosOn) {
+                            val videosOn = canSendVideos(model)
+                            PhotoMenu(box) { open ->
+                                IconButton(onClick = open, enabled = box.room > 0, modifier = Modifier.size(44.dp)) {
+                                    Icon(ComposeLine.PlusCircle, if (videosOn) "Add photo or video" else "Add a photo", Modifier.size(24.dp), tint = colors.onSurfaceVariant)
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.width(4.dp))
                         }
-                        canSend -> IconButton(
-                            onClick = {
-                                // Still listening, it would type into the emptied box.
-                                dictation.stop()
-                                onSend(message, box.photos.toList())
-                            },
-                            modifier = Modifier.size(40.dp).clip(CircleShape).background(signals.accent),
-                        ) {
-                            Icon(Line.ArrowUp, "Send", Modifier.size(20.dp), tint = Color.White)
+                        FieldBox(box, placeholder, photosOn, Modifier.weight(1f))
+                        // Grey like Add a photo, as only Send has the accent.
+                        IconButton(onClick = mic, modifier = Modifier.size(44.dp)) {
+                            Icon(ComposeLine.Mic, "Dictate", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
                         }
-                        else -> Icon(Line.ArrowUp, null, Modifier.size(20.dp), tint = signals.faint)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    val hasSomething = message.isNotEmpty() || box.photos.isNotEmpty()
+                    // Not with a photo still on its way, which would be left behind,
+                    // nor with the mic's last words still to come.
+                    val canSend = hasSomething && box.photosUp && !dictation.holdsWords
+                    val showStop = running && canStop && !hasSomething && box.adding == 0 && !hearing
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            showStop && stopping -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.onSurfaceVariant)
+                            showStop -> IconButton(onClick = onStop, modifier = Modifier.size(40.dp).clip(CircleShape).border(1.dp, colors.outline, CircleShape)) {
+                                Icon(Line.Stop, "Stop", Modifier.size(16.dp), tint = colors.onSurface)
+                            }
+                            canSend -> IconButton(
+                                onClick = {
+                                    // Still listening, it would type into the emptied box.
+                                    dictation.stop()
+                                    onSend(message, box.photos.toList())
+                                },
+                                modifier = Modifier.size(40.dp).clip(CircleShape).background(signals.accent),
+                            ) {
+                                Icon(Line.ArrowUp, "Send", Modifier.size(20.dp), tint = Color.White)
+                            }
+                            else -> Icon(Line.ArrowUp, null, Modifier.size(20.dp), tint = signals.faint)
+                        }
                     }
                 }
             }

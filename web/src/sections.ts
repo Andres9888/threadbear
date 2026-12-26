@@ -16,6 +16,8 @@ export type ThreadRow = {
   runnerId?: string;
   title: string;
   preview: string;
+  // The librarian's search words for it.
+  keywords?: string;
   cwd: string;
   status: string;
   needsYou: boolean;
@@ -263,11 +265,12 @@ function placeKeysOf(r: ThreadRow): { key: string; label: string }[] {
   return r.projects?.length ? r.projects.map((p) => ({ key: `project\n${r.runnerId ?? ''}\n${p.id}`, label: p.title })) : [{ key: `folder\n${folderName(r.cwd)}`, label: folderName(r.cwd) }];
 }
 
-// Part of the title or last reply, as on the Mac, or the place, as on the
-// phone. Case and accent insensitive.
+// Part of the title or last reply, as on the Mac, the librarian's search words
+// ("dentist" for a wisdom tooth appointment), or the place, as on the phone.
+// Case and accent insensitive.
 export function matches(r: ThreadRow, query: string): boolean {
   const q = folded(query.trim());
-  return !q || [r.title, r.preview, ...placesOf(r)].some((s) => folded(s).includes(q));
+  return !q || [r.title, r.preview, r.keywords ?? '', ...placesOf(r)].some((s) => folded(s).includes(q));
 }
 
 // `place` is a placeKeysOf key, `placeLabel` its words for the menu.
@@ -289,10 +292,24 @@ export function passes(r: ThreadRow, f: Filter, now = Date.now()): boolean {
 
 // Whether a row is drawn. The open thread stays while it's a status filter
 // that it no longer passes: opening a thread reads it, and it shouldn't drop
-// out from under Mike the moment he does.
-export function shows(r: ThreadRow, query: string, f: Filter, selected?: string): boolean {
-  if (!matches(r, query)) return false;
+// out from under Mike the moment he does. `found`: the threads phone:search
+// found, some by a word in a message, which the row doesn't have to match.
+export function shows(r: ThreadRow, query: string, f: Filter, selected?: string, found?: ReadonlySet<string>): boolean {
+  if (!matches(r, query) && !found?.has(r.threadId)) return false;
   return passes(r, f) || (r.threadId === selected && passes(r, { show: 'all', place: f.place }));
+}
+
+// What phone:search found that no list here has (unlisted in search-once.ts),
+// by the list each belongs in: `live` for build, which puts it under its heading.
+export function placeFound<T extends ThreadRow>(found: T[], now: number): { live: T[]; snoozed: T[]; archived: T[] } {
+  const out: { live: T[]; snoozed: T[]; archived: T[] } = { live: [], snoozed: [], archived: [] };
+  for (const r of found) {
+    const state = waitStateOf(r);
+    if (r.archivedAt || state === 'archived') out.archived.push(r);
+    else if (!r.starredAt && (state ? state === 'hibernating' : isSnoozed(r, now))) out.snoozed.push(r);
+    else out.live.push(r);
+  }
+  return out;
 }
 
 // The places to filter by, most threads first, from whatever's loaded.

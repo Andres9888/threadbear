@@ -25,6 +25,14 @@ Feature: The chips under the message box
     And the composer shows no outside hold
     And the "permission" menu shows "Full access" ticked
 
+  @composer.permission @remote-threads
+  Scenario: Another machine's thread has its access changed from here, but not to Plan first
+    When I open the thread "Check the photo library backup"
+    Then the "permission" menu has no row "[ ] Plan first"
+    When I pick "Ask before edits" from the "permission" menu
+    Then the composer's permission mode is "ask"
+    And the "permission" menu shows "Ask before edits" ticked
+
   @composer.modelpicker
   Scenario: Opening the picker brings in newly available Claude and Codex models
     Given Claude and Codex will each list a new model on the next refresh

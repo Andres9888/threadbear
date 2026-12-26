@@ -160,6 +160,25 @@ test('backend snapshots carry every runner file convex/ and web/ import', async 
   }
 });
 
+// Vite makes nothing of a pattern that matches no files, so a folder left out
+// of the site's list builds without a word: the council's bears went live with
+// no pictures (25 Dec 2026).
+test('every folder the website takes files from by pattern is in the deploy snapshot', async () => {
+  const { SITE_PATHS } = (await import(pathToFileURL(path.resolve(import.meta.dirname, '../../scripts/backend-snapshot.mjs')).href)) as { SITE_PATHS: string[] };
+  const repo = path.resolve(import.meta.dirname, '../../..');
+  const src = path.join(repo, 'web/src');
+  const found: string[] = [];
+  for (const file of fs.readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f))) {
+    const full = path.join(src, file);
+    for (const m of fs.readFileSync(full, 'utf8').matchAll(/import\.meta\.glob(?:<[^(]*>)?\(\s*'([^'*]+)\//g)) {
+      const folder = path.relative(repo, path.resolve(path.dirname(full), m[1]!)).split(path.sep).join('/');
+      found.push(folder);
+      assert.ok(SITE_PATHS.some((p) => folder === p || folder.startsWith(`${p}/`)), `web/src/${file} takes files from ${folder}, missing from backend-snapshot.mjs`);
+    }
+  }
+  assert.ok(found.includes('shared/art/council'), 'the pattern above still finds the bears');
+});
+
 // The deploy copies only FUNCTION_PATHS into its clean folder, so a runner
 // module convex/ imports and the list leaves out breaks the prod deploy
 // after landing (artifact-tables.ts, 1 Dec 2026).

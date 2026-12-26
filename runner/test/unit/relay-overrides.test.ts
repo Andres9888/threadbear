@@ -194,3 +194,11 @@ test('newer coupled confirmation supersedes an older still-pending override on t
   assert.equal(o.confirm(T, 'effort', tokEffort, 'high', 1150, { hasRow: true, rowValue: 'low', hadRow: true, was: 'low' }), false);
   assert.equal(o.apply(T, { effort: 'low' }, true, true, 1200).out.effort, undefined);
 });
+
+test("an access change covers the row's own without dropping what the thread is waiting for", () => {
+  const o = new RelayOverrides();
+  o.begin('t', 'permissionMode', 'full', 0);
+  const r = o.apply('t', { permissionMode: 'ask', waitState: 'approval' }, true, false, 1);
+  assert.equal(r.out.permissionMode, 'full');
+  assert.equal(r.activeNonEffort, false);
+});

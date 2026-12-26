@@ -33,7 +33,7 @@ class SavedTaskView private constructor(
     val builtin: String?,
     private val joinAny: Boolean,
     private val entries: List<JsonElement>,
-    /** A sort or grouping this version doesn't know is left out, as on the Mac. */
+    /** A sort or grouping this version doesn't know is left out, as on the Mac. The exact order, from `order` when `sort` has no word for it. */
     val sort: TaskSort?,
     val group: TaskGroup?,
 ) {
@@ -85,7 +85,7 @@ class SavedTaskView private constructor(
             if (any == null && all != null && all !is JsonArray) return null
             return SavedTaskView(
                 o, id, name, o.str("builtin"), joinAny = any != null, entries = any ?: all as? JsonArray ?: emptyList(),
-                sort = TaskSort.of(o.str("sort")), group = TaskGroup.of(o.str("group")),
+                sort = TaskSort.read(o.str("sort"), o.str("order")), group = TaskGroup.of(o.str("group")),
             )
         }
 

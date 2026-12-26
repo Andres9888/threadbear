@@ -17,7 +17,12 @@ pub const MAX_ROWS: usize = 50;
 /// A row's height: the title over its folder.
 pub const ROW_HEIGHT: f64 = 46.;
 
-/// The "#word" being typed just before the cursor: where its # is (a byte
+/// The most characters after a # that are still a search: longer than any
+/// title someone types out, so the rest of a long message isn't looked for
+/// in every thread at each key.
+const MAX_QUERY: usize = 100;
+
+/// The "#words" being typed just before the cursor: where their # is (a byte
 /// offset into the text) and what's typed after it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Typed {
@@ -25,10 +30,13 @@ pub struct Typed {
     pub query: String,
 }
 
-/// The "#word" just before `cursor` (a byte offset): a # at the start or
-/// after a space or line break, then nothing up to the cursor that ends a
-/// word. None for "a#b", "##", a URL's "/#part", and once a space follows
-/// (so a Markdown heading, "# Title", doesn't open it).
+/// The "#words" just before `cursor` (a byte offset): a # at the start or
+/// after a space or line break, then what's typed up to the cursor, spaces
+/// too, as titles have them ("#photo sync"). Words that match nothing list
+/// nothing, which is what closes it on a sentence after a #. None for "a#b",
+/// "##", a URL's "/#part", a space right after the # (a Markdown heading,
+/// "# Title"), and a space after a number ("#27 "), which is all there is of
+/// a task's or a PR's.
 pub fn typed(text: &str, cursor: usize) -> Option<Typed> {
     if cursor == 0 || cursor > text.len() || !text.is_char_boundary(cursor) {
         return None;
@@ -37,7 +45,8 @@ pub fn typed(text: &str, cursor: usize) -> Option<Typed> {
     let (start, _) = before
         .char_indices()
         .rev()
-        .find(|(_, c)| ends_word(*c))
+        .take(MAX_QUERY + 1)
+        .find(|(_, c)| ends_search(*c))
         .filter(|(_, c)| *c == '#')?;
     if before[..start]
         .chars()
@@ -46,25 +55,36 @@ pub fn typed(text: &str, cursor: usize) -> Option<Typed> {
     {
         return None;
     }
+    let query = &before[start + 1..];
+    if let Some((first, _)) = query.split_once(char::is_whitespace) {
+        // "issue #27: login" too.
+        let first = first.trim_end_matches(|c: char| !c.is_alphanumeric());
+        if first.is_empty() || is_number(first) {
+            return None;
+        }
+    }
     Some(Typed {
         start,
-        query: before[start + 1..].to_owned(),
+        query: query.to_owned(),
     })
 }
 
-/// What can't be in the word after the #: a space, a picture, a chip's link
-/// (its brackets), or a second #.
-fn ends_word(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '#' | '[' | ']' | '(' | ')' | PICTURE_MARK)
+/// What can't be in the words after the #: a line break, a picture, a chip's
+/// link (its brackets) or file (its backticks), or a second #.
+fn ends_search(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '#' | '`' | '[' | ']' | '(' | ')' | PICTURE_MARK
+    )
+}
+
+fn one_line(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The title a row shows: the thread's on one line.
 pub fn shown_title(thread: &ThreadSummary) -> String {
-    let title = thread
-        .title
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let title = one_line(&thread.title);
     if title.is_empty() {
         "Untitled".to_owned()
     } else {
@@ -92,7 +112,7 @@ pub fn matches(
         .filter(|t| !query.is_empty() || t.archived_at.is_none())
         .filter(|t| {
             query.is_empty()
-                || t.title.to_lowercase().contains(&query)
+                || one_line(&t.title).to_lowercase().contains(&query)
                 || ((!number || query.len() >= ID_DIGITS)
                     && t.id.to_lowercase().starts_with(&query))
                 || (!number && folder_name(&t.cwd).to_lowercase().contains(&query))
@@ -226,15 +246,19 @@ impl PickerItem for Arc<ThreadSummary> {
 }
 
 /// What the composer keeps for its # picker: the thread the arrows are on,
-/// the row last drawn as the pick since the text changed, and the text Esc
-/// closed it at (closed until the text changes).
+/// the row last drawn as the pick since the text changed, and where the #
+/// Esc closed it on is: that one stays words however it's carried on, or
+/// each word after it could open the list again.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PickerState {
     pub selected: Option<String>,
     /// Rows come late (a PR's title from GitHub), and one arriving on top
     /// mustn't be what Return takes instead of the row that was highlighted.
     pub shown: Option<String>,
-    pub closed_at: Option<String>,
+    pub closed_at: Option<usize>,
+    /// The box's `values_set` when Esc closed it: a send or a draft put in
+    /// the box has no change to hear of, and its # can be in the same place.
+    pub closed_in: u64,
 }
 
 impl PickerState {
@@ -259,13 +283,13 @@ pub fn picked<'a, T: PickerItem>(matches: &'a [T], state: &PickerState) -> Optio
     matches.get(picked_index(matches, state))
 }
 
-/// What a key does: Up and Down move the pick, Esc closes the picker at
-/// `text`, and Return or Tab give the thread to put in.
+/// What a key does: Up and Down move the pick, Esc closes the picker for
+/// the # at `start`, and Return or Tab give the thread to put in.
 pub fn handle_key<T: PickerItem>(
     key: PaletteKey,
     matches: &[T],
     state: &mut PickerState,
-    text: &str,
+    start: usize,
 ) -> Option<T> {
     let index = picked_index(matches, state);
     let mut select = |i: usize| {
@@ -277,7 +301,7 @@ pub fn handle_key<T: PickerItem>(
     match key {
         PaletteKey::Up => select(index.saturating_sub(1)),
         PaletteKey::Down => select((index + 1).min(matches.len().saturating_sub(1))),
-        PaletteKey::Escape => state.closed_at = Some(text.to_owned()),
+        PaletteKey::Escape => state.closed_at = Some(start),
         PaletteKey::Tab | PaletteKey::Enter => return matches.get(index).cloned(),
     }
     None
@@ -332,8 +356,21 @@ mod tests {
         );
         assert_eq!(typed("é #x", 5), at(3, "x"), "bytes, as the box counts");
         assert_eq!(typed("a#b", 3), None, "inside a word");
-        assert_eq!(typed("# Heading", 9), None, "a space ends it");
-        assert_eq!(typed("#one two", 8), None);
+        assert_eq!(typed("# Heading", 9), None, "a heading");
+        assert_eq!(typed("#one two", 8), at(0, "one two"), "titles have spaces");
+        assert_eq!(typed("see #one ", 9), at(4, "one "));
+        assert_eq!(typed("#one two\nthree", 14), None, "a line break ends it");
+        assert_eq!(typed("#one #two x", 11), at(5, "two x"), "the nearest #");
+        assert_eq!(typed("#27 ", 4), None, "a number ends at its space");
+        assert_eq!(typed("PR #27 is in", 12), None);
+        assert_eq!(typed("issue #27: login", 16), None);
+        let dash = "issue #27\u{2014} login";
+        assert_eq!(typed(dash, dash.len()), None);
+        assert_eq!(typed("`/tmp/Draft #a.pdf` see", 23), None, "a file's chip");
+        let long = format!("#{}", "a ".repeat(MAX_QUERY / 2));
+        assert_eq!(typed(&long, long.len()), at(0, &long[1..]));
+        let longer = long + "b";
+        assert_eq!(typed(&longer, longer.len()), None, "too long for a title");
         assert_eq!(typed("##", 2), None);
         assert_eq!(typed("https://x.dev/#part", 19), None);
         assert_eq!(typed("no hash", 7), None);
@@ -367,6 +404,11 @@ mod tests {
             "an id by its start only"
         );
         assert!(matches(&all, "zzz", None).is_empty());
+        assert_eq!(ids(&matches(&all, "storage ", None)), ["bbb-2"]);
+        assert_eq!(ids(&matches(&all, "storage pl", None)), ["bbb-2"]);
+        assert!(matches(&all, "storage is full", None).is_empty());
+        let split = vec![thread("d", "Photo\n sync", "/x", "1")];
+        assert_eq!(ids(&matches(&split, "photo sync", None)), ["d"], "as shown");
     }
 
     #[test]
@@ -436,9 +478,9 @@ mod tests {
         };
         let all = vec![thread("a", "A", "/x", "3"), b];
         assert_eq!(picked(&all, &state).map(|t| t.id.as_str()), Some("b"));
-        let enter = handle_key(PaletteKey::Enter, &all, &mut state, "");
+        let enter = handle_key(PaletteKey::Enter, &all, &mut state, 0);
         assert_eq!(enter.map(|t| t.id.clone()).as_deref(), Some("b"));
-        assert_eq!(handle_key(PaletteKey::Up, &all, &mut state, ""), None);
+        assert_eq!(handle_key(PaletteKey::Up, &all, &mut state, 0), None);
         assert_eq!(picked(&all, &state).map(|t| t.id.as_str()), Some("a"));
     }
 
@@ -502,18 +544,18 @@ mod tests {
         let all = vec![thread("a", "A", "/x", "3"), thread("b", "B", "/x", "2")];
         let mut state = PickerState::default();
         assert_eq!(picked(&all, &state).map(|t| t.id.as_str()), Some("a"));
-        assert_eq!(handle_key(PaletteKey::Up, &all, &mut state, ""), None);
+        assert_eq!(handle_key(PaletteKey::Up, &all, &mut state, 0), None);
         assert_eq!(state.selected.as_deref(), Some("a"), "stays at the top");
-        assert_eq!(handle_key(PaletteKey::Down, &all, &mut state, ""), None);
-        assert_eq!(handle_key(PaletteKey::Down, &all, &mut state, ""), None);
+        assert_eq!(handle_key(PaletteKey::Down, &all, &mut state, 0), None);
+        assert_eq!(handle_key(PaletteKey::Down, &all, &mut state, 0), None);
         assert_eq!(state.selected.as_deref(), Some("b"), "stays at the bottom");
         assert_eq!(picked(&all, &state).map(|t| t.id.as_str()), Some("b"));
-        let enter = handle_key(PaletteKey::Enter, &all, &mut state, "");
+        let enter = handle_key(PaletteKey::Enter, &all, &mut state, 0);
         assert_eq!(enter.map(|t| t.id.clone()).as_deref(), Some("b"));
-        let tab = handle_key(PaletteKey::Tab, &all, &mut state, "");
+        let tab = handle_key(PaletteKey::Tab, &all, &mut state, 0);
         assert_eq!(tab.map(|t| t.id.clone()).as_deref(), Some("b"));
-        assert_eq!(handle_key(PaletteKey::Escape, &all, &mut state, "#x"), None);
-        assert_eq!(state.closed_at.as_deref(), Some("#x"));
+        assert_eq!(handle_key(PaletteKey::Escape, &all, &mut state, 4), None);
+        assert_eq!(state.closed_at, Some(4));
         // A pick no longer listed falls back to the first.
         state.selected = Some("gone".into());
         assert_eq!(picked(&all, &state).map(|t| t.id.as_str()), Some("a"));

@@ -125,7 +125,9 @@ enum NoteStyle {
         func ui(_ hex: UInt32) -> UIColor {
             UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
-        return Color(UIColor { $0.userInterfaceStyle == .dark ? ui(dark) : ui(light) })
+        let dark = ui(dark), light = ui(light)
+        // @Sendable, as in Look.dynamic: SwiftUI can ask on its render thread.
+        return Color(UIColor { @Sendable in $0.userInterfaceStyle == .dark ? dark : light })
     }
 }
 

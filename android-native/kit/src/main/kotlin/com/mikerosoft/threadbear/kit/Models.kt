@@ -197,6 +197,8 @@ data class PhoneThread(
     val needsYou: Boolean = false,
     val unread: Boolean = false,
     val preview: String = "",
+    /** The librarian's search words for it (backend API 74): "dentist" for a wisdom tooth appointment. */
+    val keywords: String? = null,
     val lastActivityAt: Instant,
     val snoozedUntil: Instant? = null,
     val snoozedUntilRestart: Boolean? = null,
@@ -327,6 +329,7 @@ data class PhoneThread(
             needsYou = o.needBool("needsYou"),
             unread = o.needBool("unread"),
             preview = o.needStr("preview"),
+            keywords = o.str("keywords"),
             lastActivityAt = o.needDate("lastActivityAt"),
             snoozedUntil = o.date("snoozedUntil"),
             snoozedUntilRestart = o.bool("snoozedUntilRestart"),
@@ -702,6 +705,8 @@ object BackendApi {
     const val NOTIFICATION_SETTING = 3
     /** From 16 phone:search looks through archived threads past the newest 100. */
     const val SEARCH = 16
+    /** From 74 phone:search takes `everywhere`: threads in any list, and by a word said in a message. */
+    const val SEARCH_EVERYWHERE = 74
     /** From 56 runners have an order (phone:setRunnerOrder). */
     const val RUNNER_ORDER = 56
     /** A message or new thread can carry photos (phone:imageUploadUrl). */

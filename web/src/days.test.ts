@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, addMonths, describeDay, describeDays, findPlainDay, getMonday, getToday, listQuickDays, listWeeks, nameDay, nameMonth } from './days.ts';
+import { addDays, addMonths, describeDay, describeDays, findPlainDay, getMonday, getToday, listQuickDays, listWeeks, nameDay, nameMonth, sayDay } from './days.ts';
 
 test('days and months move across a year end and a leap February', () => {
   assert.equal(addDays('2026-12-31', 1), '2027-01-01');
@@ -63,4 +63,9 @@ test('only a real day written YYYY-MM-DD is one, and today is the local day', ()
   assert.equal(findPlainDay('1970-01-02'), 1);
   assert.equal(getToday(new Date(2026, 11, 31, 23, 59).getTime()), '2026-12-31');
   assert.equal(getToday(new Date(2027, 0, 1, 0, 1).getTime()), '2027-01-01');
+});
+
+test("a due day reads as the Mac's table has it", () => {
+  const says = (day: string) => sayDay(day, '2026-12-25');
+  assert.deepEqual(['2026-12-25', '2026-12-26', '2026-12-21', '2027-02-09', '2026-02-31', 'soon'].map(says), ['Today', 'Tomorrow', 'Mon 21 Dec', 'Tue 9 Feb', undefined, undefined]);
 });

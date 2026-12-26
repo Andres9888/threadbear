@@ -1,7 +1,8 @@
 import SwiftUI
 import ThreadbearKit
 
-/// The List: every task full width under the sort's and group's headings,
+/// The List: every task full width under the group's headings, in the order
+/// the headings over it say (TaskHeadings), with what that goes by in bold,
 /// subtasks folding under their parent. Swipe a row left for Due, Priority
 /// and More, right to tick it off (before iOS 26; see `TickSwipe`).
 struct TasksListLayout: View {
@@ -9,6 +10,16 @@ struct TasksListLayout: View {
     let actions: TaskActions
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                // Another order starts at its top.
+                .onChange(of: store.shownSort) {
+                    if let first = store.sections.first?.rows.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
+        }
+    }
+
+    private var list: some View {
         List {
             ForEach(store.sections) { group in
                 Section {
@@ -80,7 +91,7 @@ private struct TaskListRow: View {
             TaskTickButton(task: t, status: line.status, actions: actions)
                 .padding(.top, -7)
             Button { actions.open(t) } label: {
-                TaskRowLabel(line: line, actions: actions, projectTitle: store.projectTitle, depth: depth)
+                TaskRowLabel(line: line, actions: actions, projectTitle: store.projectTitle, depth: depth, sort: store.shownSort)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -118,7 +129,8 @@ private struct TaskListRow: View {
         .modifier(TickSwipe(task: t, actions: actions))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(t.title)
-        .accessibilityValue(TaskQuietLine.spoken(line, today: actions.today, projectTitle: store.projectTitle, finished: actions.finished(line.task)))
+        .accessibilityValue(TaskQuietLine.spoken(line, today: actions.today, projectTitle: store.projectTitle, finished: actions.finished(line.task),
+                                                   sort: store.shownSort))
         .accessibilityHint("Opens the task")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { actions.open(t) }

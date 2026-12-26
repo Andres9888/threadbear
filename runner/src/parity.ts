@@ -36,7 +36,7 @@ export const THREAD_REQUESTS: Record<string, Row> = {
   'threads.heldBody': { what: "Opening a tool's output", relay: 'yes', phone: { via: 'eventBody' }, ios: { no: 'The iPhone shows a tool line, not its output.' }, android: { no: 'Android shows a tool line, not its output.' } },
   'threads.send': { what: 'Sending a message, pictures too', relay: 'yes', phone: { via: 'send' } },
   'threads.interrupt': { what: 'Stop', relay: 'yes', phone: { via: 'interrupt' } },
-  'threads.update': { what: 'Rename, archive, star, hibernate, and its pool, login, model or effort', relay: 'yes', phone: { via: 'update' } },
+  'threads.update': { what: 'Rename, archive, star, hibernate, and its pool, login, model, effort or access (access from the Mac only)', relay: 'yes', phone: { via: 'update' } },
   'threads.markSeen': { what: 'Marking it read', relay: 'yes', phone: { via: 'update' } },
   'threads.hibernateWhen': { what: 'Hibernate until something happens', relay: 'yes', phone: { no: 'The phone hibernates until a time only.' } },
   'threads.keepWaiting': { what: '"Not it, keep waiting" on the reply that woke it', relay: 'yes', phone: { no: 'The phone shows the message that woke it, not the way back to waiting.' } },

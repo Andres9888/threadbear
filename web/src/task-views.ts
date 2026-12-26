@@ -13,7 +13,8 @@
 // tests run it bare.
 import { countFromMonday, DAY_MS, dayNumber, findPlainDay } from './days.ts';
 import { isToDo, type ProjectTask, type Shown } from './project-tasks.ts';
-import { GROUPS, SORTS, type TaskGroup, type TaskSort, type View } from './task-view.ts';
+import { isMenuSort, readSortedBy, type TaskSort } from './task-table.ts';
+import { GROUPS, type TaskGroup, type View } from './task-view.ts';
 
 const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', 'owner', 'addedBy', 'threads', 'title', 'added', 'changed'] as const;
 export type ViewField = (typeof FIELDS)[number];
@@ -42,6 +43,7 @@ export type TaskView = {
   // Its open tasks show in the Inbox (inbox-tasks.ts) while it's `true`.
   inbox?: unknown;
   filter: { all: unknown[]; any?: unknown; [key: string]: unknown };
+  // The nearest order every app knows: readSortedBy (task-table.ts) is the one in use.
   sort?: TaskSort;
   group?: TaskGroup;
   [key: string]: unknown;
@@ -69,7 +71,7 @@ function readTaskView(raw: unknown): TaskView | undefined {
   const all: unknown[] = Array.isArray(filter.all) ? filter.all : [];
   const view = { ...raw, id: raw.id, name: raw.name, filter: { ...filter, all } } as TaskView;
   for (const key of ['prompt', 'builtin'] as const) if (view[key] === null) delete view[key];
-  if (!SORTS.some((s) => s.sort === raw.sort)) delete view.sort;
+  if (!isMenuSort(raw.sort)) delete view.sort;
   if (!GROUPS.some((g) => g.group === raw.group)) delete view.group;
   return view;
 }
@@ -340,7 +342,7 @@ export function resolveFilter(filter: string, views: TaskView[] | undefined): st
 export function applySavedView(view: View, saved: TaskView | undefined): View {
   if (!saved) return view;
   return {
-    sort: saved.sort ?? view.sort,
+    sort: readSortedBy(saved) ?? view.sort,
     group: saved.group ?? view.group,
     show: { ...view.show, closed: view.show.closed || showsClosed(saved), agentAdded: view.show.agentAdded || showsAgentAdded(saved) },
   };

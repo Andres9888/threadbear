@@ -126,7 +126,7 @@ struct TasksPage: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Sort, group and which tasks show, in one menu, filled while it's off
+    /// Group, sort and which tasks show, in one menu, filled while it's off
     /// the defaults; the Mac to read from when more than one has Tasks on.
     private var viewMenu: some View {
         Menu {
@@ -136,13 +136,13 @@ struct TasksPage: View {
                 }
                 .pickerStyle(.menu)
             }
-            // A saved view's own sort or grouping holds while it's picked,
-            // and only the Mac changes a view.
-            Picker("Sort by", selection: Binding(get: { store.shownSort }, set: { store.sort = $0 })) {
-                ForEach(TaskSort.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            // The List's headings sort it.
+            if store.layout != .list { TaskSortMenu(store: store) }
+            if store.resortedView != nil {
+                Button("Use the view's own order", systemImage: "arrow.uturn.backward") { store.restoreViewSort() }
             }
-            .pickerStyle(.menu)
-            .disabled(store.activeView?.sort != nil)
+            // A saved view's own grouping holds while it's picked, and only
+            // the Mac changes a view.
             Picker("Group by", selection: Binding(get: { store.shownGroup }, set: { store.group = $0 })) {
                 ForEach(TaskGroup.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
             }
@@ -156,7 +156,7 @@ struct TasksPage: View {
         } label: {
             Image(systemName: store.isCustomized ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
         }
-        .accessibilityLabel("Sort and filter tasks")
+        .accessibilityLabel(store.layout == .list ? "Group and filter tasks" : "Sort and filter tasks")
     }
 
     /// The Mac being offline, or the tasks not loading.
@@ -192,8 +192,11 @@ struct TasksPage: View {
             } else {
                 switch store.layout {
                 case .list:
-                    TasksListLayout(store: store, actions: actions)
-                        .overlay { if store.sections.isEmpty && store.hiddenClosedCount == 0 { emptyNote } }
+                    VStack(spacing: 0) {
+                        TaskHeadings(store: store)
+                        TasksListLayout(store: store, actions: actions)
+                            .overlay { if store.sections.isEmpty && store.hiddenClosedCount == 0 { emptyNote } }
+                    }
                 case .columns:
                     TasksBoardLayout(store: store, actions: actions)
                 case .calendar:

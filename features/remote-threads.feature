@@ -148,7 +148,8 @@ Feature: Other runners' threads
   Scenario: A picture in another Mac's reply that couldn't be got is asked for again by a click
     Given mac-mini's pasted pictures were never put up
     When I open the thread "Tidy the media drive"
-    And mac-mini's pictures are put up
+    Then the reply offers to retry the picture
+    When mac-mini's pictures are put up
     And I click the reply's picture that couldn't be got
     And I click the picture "backblaze.png" in the reply
     Then the viewer shows picture 1 of 1 "backblaze.png"

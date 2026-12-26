@@ -2352,6 +2352,28 @@ impl Threadbear {
         self.open_with(id, None, window, cx);
     }
 
+    /// Opens a thread at the event at `seq`, which search found
+    /// (`ThreadPane::open_at`), or goes to it in one that's open.
+    #[cfg_attr(
+        not(feature = "automation"),
+        expect(
+            dead_code,
+            reason = "the search's rows for what was said will call it, once where they go is picked"
+        )
+    )]
+    pub(crate) fn open_at(
+        &mut self,
+        id: String,
+        seq: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(id.clone(), window, cx);
+        if let Some(pane) = self.pane_for(&id, cx) {
+            pane.update(cx, |pane, cx| pane.open_at(seq, cx));
+        }
+    }
+
     /// `open`, with the pane of a thread brought back from a panel of its own
     /// (thread_panels.rs), which goes on reading it rather than reading it again.
     pub(crate) fn open_with(

@@ -36,6 +36,7 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Open task Relay keys"
     When I press the control "Show in columns"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    And the card "Pick a sidebar layout for tasks" has Needs you under its title
     And the thread has 0 task controls named "Group tasks"
     When I press the control "Show as a table"
     Then the thread has 1 task control named "Group tasks"

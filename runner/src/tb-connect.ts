@@ -10,7 +10,7 @@ import { processInfo, psTable } from './proc.ts';
 import { DEFAULT_PORT, paths, readRunnerJson, readToken, runnerUrl, type Config } from './config.ts';
 import os from 'node:os';
 import { IS_WINDOWS, dataDirFor } from './platform.ts';
-import { MARK_NAMES, procTable, psEnvLines, threadMarksIn } from './peer.ts';
+import { HANDING_OVER, MARK_NAMES, procTable, psEnvLines, threadMarksIn } from './peer.ts';
 import { ErrorCode } from './protocol.ts';
 import { AUTH_TIMEOUT_MS, RpcClientError, RunnerClient, type RunnerClientOptions } from './client.ts';
 import { RunnerNotProvedError, isThreadId, isThreadKey, threadKey } from './rpc-auth.ts';
@@ -228,6 +228,9 @@ export async function connectTb(cfg: Config, url: string = runnerUrl(cfg), opts:
     } catch (e) {
       const closeCode = await resolveCloseCode(client, e, bounded ? Math.min(CLOSE_INFO_WAIT_MS, Math.max(0, deadline - now())) : 0);
       client.close();
+      // Not a slow or broken lookup: over once the new runner has the port,
+      // so only the time limit counts (THREADBEAR-3K).
+      if (closeCode === 4503 && client.closeInfo?.reason === HANDING_OVER) helloAttempts--;
       const left = deadline - now();
       const delay = nextDelay();
       if (!bounded || left <= delay || helloAttempts >= MAX_HELLO_ATTEMPTS || !isTransientHelloError(e, closeCode)) throw e;

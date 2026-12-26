@@ -1,7 +1,7 @@
 // The switch for sending this computer's threads to Convex for the others to
 // search (archive-share.ts): carried over once from thread search's own
 // switch, which did both until 24 Dec 2026, and only ever the user's. What it
-// stops and starts is archive-schedule.test.ts's.
+// stops and starts is archive-schedule-shared.test.ts's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
