@@ -203,6 +203,84 @@ pub struct PanelPage {
     no_copy: bool,
 }
 
+/// What each kind of page may do, and the handlers that hold it to that.
+fn settings_and_client(kind: &Kind, shared: &Arc<Shared>) -> (BrowserSettings, Client) {
+    match kind {
+        // A local page: the sealed rules, with scripts on when enabled by
+        // the caller (mac/preview.rs, preview_rules.rs).
+        Kind::Preview(preview) => {
+            let scripts = if preview.scripts {
+                State::ENABLED
+            } else {
+                State::DISABLED
+            };
+            let settings = BrowserSettings {
+                javascript: scripts,
+                javascript_access_clipboard: State::DISABLED,
+                javascript_dom_paste: State::DISABLED,
+                javascript_close_windows: State::DISABLED,
+                local_storage: State::DISABLED,
+                databases_deprecated: State::DISABLED,
+                ..Default::default()
+            };
+            let client = PreviewClient::new(
+                super::preview::PreviewRequests::new(preview.clone()),
+                super::preview::PreviewLife::new({
+                    let shared = shared.clone();
+                    std::sync::Arc::new(move |why: &str| shared.fail_calls(why))
+                }),
+                PanelLoads::new(shared.clone()),
+                PanelDisplay::new(shared.clone()),
+                super::sealed::NoMenu::new(),
+                super::sealed::NoDownloads::new(),
+                super::preview::NoDrops::new(),
+                super::sealed::NoDialogs::new(),
+                super::sealed::NoFilePicker::new(),
+            );
+            (settings, client)
+        }
+        Kind::Link => {
+            // A link can fetch its page, but has no file picker, downloads,
+            // dialogs, or access to the sign-ins kept for patch panels.
+            let settings = BrowserSettings {
+                javascript_access_clipboard: State::DISABLED,
+                javascript_dom_paste: State::DISABLED,
+                javascript_close_windows: State::DISABLED,
+                ..Default::default()
+            };
+            let client = PreviewClient::new(
+                PanelRequests::new(shared.clone()),
+                PanelLife::new(shared.clone()),
+                PanelLoads::new(shared.clone()),
+                PanelDisplay::new(shared.clone()),
+                super::sealed::NoMenu::new(),
+                super::sealed::NoDownloads::new(),
+                super::preview::NoDrops::new(),
+                super::sealed::NoDialogs::new(),
+                super::sealed::NoFilePicker::new(),
+            );
+            (settings, client)
+        }
+        _ => {
+            // A page reads the clipboard only when Mike pastes, as in a browser.
+            let settings = BrowserSettings {
+                javascript_access_clipboard: State::DISABLED,
+                ..Default::default()
+            };
+            let client = PanelClient::new(
+                PanelRequests::new(shared.clone()),
+                PanelLife::new(shared.clone()),
+                PanelLoads::new(shared.clone()),
+                PanelDisplay::new(shared.clone()),
+                PanelMenu::new(),
+                super::sealed::NoDownloads::new(),
+                PanelPermissions::new(shared.clone()),
+            );
+            (settings, client)
+        }
+    }
+}
+
 impl PanelPage {
     /// Opens `url` in a child view of `parent` (a window's own NSView),
     /// hidden until it's first placed. The receiver hears what the page tells
@@ -253,80 +331,7 @@ impl PanelPage {
                 height: 1,
             },
         );
-        let (settings, mut client) = match &kind {
-            // A local page: the sealed rules, with scripts on when enabled by
-            // the caller (mac/preview.rs, preview_rules.rs).
-            Kind::Preview(preview) => {
-                let scripts = if preview.scripts {
-                    State::ENABLED
-                } else {
-                    State::DISABLED
-                };
-                let settings = BrowserSettings {
-                    javascript: scripts,
-                    javascript_access_clipboard: State::DISABLED,
-                    javascript_dom_paste: State::DISABLED,
-                    javascript_close_windows: State::DISABLED,
-                    local_storage: State::DISABLED,
-                    databases_deprecated: State::DISABLED,
-                    ..Default::default()
-                };
-                let client = PreviewClient::new(
-                    super::preview::PreviewRequests::new(preview.clone()),
-                    super::preview::PreviewLife::new({
-                        let shared = shared.clone();
-                        std::sync::Arc::new(move |why: &str| shared.fail_calls(why))
-                    }),
-                    PanelLoads::new(shared.clone()),
-                    PanelDisplay::new(shared.clone()),
-                    super::sealed::NoMenu::new(),
-                    super::sealed::NoDownloads::new(),
-                    super::preview::NoDrops::new(),
-                    super::sealed::NoDialogs::new(),
-                    super::sealed::NoFilePicker::new(),
-                );
-                (settings, client)
-            }
-            Kind::Link => {
-                // A link can fetch its page, but has no file picker, downloads,
-                // dialogs, or access to the sign-ins kept for patch panels.
-                let settings = BrowserSettings {
-                    javascript_access_clipboard: State::DISABLED,
-                    javascript_dom_paste: State::DISABLED,
-                    javascript_close_windows: State::DISABLED,
-                    ..Default::default()
-                };
-                let client = PreviewClient::new(
-                    PanelRequests::new(shared.clone()),
-                    PanelLife::new(shared.clone()),
-                    PanelLoads::new(shared.clone()),
-                    PanelDisplay::new(shared.clone()),
-                    super::sealed::NoMenu::new(),
-                    super::sealed::NoDownloads::new(),
-                    super::preview::NoDrops::new(),
-                    super::sealed::NoDialogs::new(),
-                    super::sealed::NoFilePicker::new(),
-                );
-                (settings, client)
-            }
-            _ => {
-                // A page reads the clipboard only when Mike pastes, as in a browser.
-                let settings = BrowserSettings {
-                    javascript_access_clipboard: State::DISABLED,
-                    ..Default::default()
-                };
-                let client = PanelClient::new(
-                    PanelRequests::new(shared.clone()),
-                    PanelLife::new(shared.clone()),
-                    PanelLoads::new(shared.clone()),
-                    PanelDisplay::new(shared.clone()),
-                    PanelMenu::new(),
-                    super::sealed::NoDownloads::new(),
-                    PanelPermissions::new(shared.clone()),
-                );
-                (settings, client)
-            }
-        };
+        let (settings, mut client) = settings_and_client(&kind, &shared);
         // The Convex dashboard starts blank, so its credentials answer is in
         // place before its page's first script runs; so does a local page
         // whose scripts run, so its guards are in before them.

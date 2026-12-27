@@ -1294,14 +1294,19 @@ if [ "$RUNNER_ONLY" = 0 ]; then
       # (--part, scripts/check-remote.sh), which builds none of the app's
       # macOS code: its #[cfg(target_os = "macos")] Rust and the Objective-C
       # and Swift shims desktop/gpui/build.rs compiles. So the Mac half
-      # checks both of those on macOS too (Codex's reviews), off the Linux
+      # lints and checks both of those on macOS too (Codex's reviews), off the Linux
       # half's critical path: the Mac half is short. Without --part, a run
       # on a Mac has them in the two above already; --only naming them runs
       # them, as tb land does to find who broke one.
       if [ "$(uname -s)" = Darwin ]; then
-        for name in "desktop macos check" "desktop macos check as installed"; do
+        for name in "desktop macos lint" "desktop macos check" "desktop macos check as installed"; do
           [ "$PART" = mac ] || { [ -n "$ONLY" ] && only_entry "$name" >/dev/null; } || continue
-          if [ "$name" = "desktop macos check" ]; then
+          if [ "$name" = "desktop macos lint" ]; then
+            # The Linux half's "desktop lint" skips the macOS-only code, so a
+            # function too long for Clippy in web/src/mac landed and turned
+            # GitHub's Mac job red (27 Dec 2026). The same command as there.
+            cargo_step "$name" clippy --locked --workspace --all-targets -- -D warnings
+          elif [ "$name" = "desktop macos check" ]; then
             cargo_step "$name" check --locked -p threadbear-gpui --features automation --all-targets
           else
             cargo_step "$name" check --locked -p threadbear-gpui --features frame-stats
