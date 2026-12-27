@@ -4,7 +4,7 @@ import { denySecrets } from '../../secrets-guard.ts';
 import { autoModeRules, type AutoModeRules } from '../../auto-mode-rules.ts';
 import { FOLLOW_CHECKOUT_REFUSED, inProtectedFollowTarget } from '../../main-vouch.ts';
 import { defaultHome } from '../../config.ts';
-import { denyWaitLoop } from '../../wait-loops.ts';
+import { denyWaitLoop, outputFiles, type OwnJob } from '../../wait-loops.ts';
 import os from 'node:os';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { HookInput, McpServerConfig, ModelInfo, Options, PermissionResult, Query, SDKControlGetContextUsageResponse, SDKUserMessage, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
@@ -1206,12 +1206,48 @@ class ClaudeSession implements AgentSession {
     return why ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } } : undefined;
   }
 
+  // The jobs this CLI runs in the background, with the files their commands
+  // write, for onWaitLoop. A command's files are noted as it's called
+  // (shellFiles, by tool call), as the CLI's own events carry only its
+  // description. The CLI sends its whole list at each change.
+  private readonly ownJobs = new Map<string, OwnJob>();
+  private readonly shellFiles = new Map<string, string[]>();
+  private readonly taskFiles = new Map<string, string[]>();
+  private noteOwnJobs(msg: unknown): void {
+    const m = msg as { type?: string; subtype?: string; task_id?: unknown; tool_use_id?: unknown; tasks?: unknown };
+    if (m.type !== 'system') return;
+    if (m.subtype === 'task_started' && typeof m.task_id === 'string' && typeof m.tool_use_id === 'string') {
+      const files = this.shellFiles.get(m.tool_use_id);
+      if (!files) return;
+      this.taskFiles.set(m.task_id, files);
+      // The oldest go, but never one still running.
+      if (this.taskFiles.size > 200) for (const id of this.taskFiles.keys()) {
+        if (this.taskFiles.size <= 200) break;
+        if (id !== m.task_id && !this.ownJobs.has(id)) this.taskFiles.delete(id);
+      }
+      const job = this.ownJobs.get(m.task_id);
+      if (job) job.files = files;
+    } else if (m.subtype === 'background_tasks_changed' && Array.isArray(m.tasks)) {
+      this.ownJobs.clear();
+      for (const t of m.tasks as { task_id?: unknown; ambient?: unknown }[]) {
+        if (typeof t.task_id === 'string' && t.task_id && !t.ambient) this.ownJobs.set(t.task_id, { id: t.task_id, files: this.taskFiles.get(t.task_id) ?? [] });
+      }
+    }
+  }
+
   // A background shell that only waits (wait-loops.ts), in every mode: Full
   // is where it's most often started, and the reason says how to wait instead.
   private onWaitLoop(input: HookInput): { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } | undefined {
-    const call = input as { tool_name?: string; tool_input?: unknown };
+    const call = input as { tool_name?: string; tool_input?: unknown; tool_use_id?: string; agent_id?: string };
     if (typeof call.tool_name !== 'string' || !call.tool_input || typeof call.tool_input !== 'object') return undefined;
-    const why = denyWaitLoop(call.tool_name, call.tool_input as Record<string, unknown>);
+    const args = call.tool_input as Record<string, unknown>;
+    // A sub-agent has no turn to end and be woken from, so it may watch a job.
+    const why = denyWaitLoop(call.tool_name, args, call.agent_id ? [] : [...this.ownJobs.values()]);
+    if (!why && call.tool_name === 'Bash' && typeof call.tool_use_id === 'string' && typeof args.command === 'string') {
+      const files = outputFiles(args.command);
+      if (files.length) this.shellFiles.set(call.tool_use_id, files);
+      while (this.shellFiles.size > 200) this.shellFiles.delete(this.shellFiles.keys().next().value!);
+    }
     return why ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } } : undefined;
   }
 
@@ -1338,6 +1374,7 @@ class ClaudeSession implements AgentSession {
     let error: Error | undefined;
     try {
       for await (const msg of this.q) {
+        this.noteOwnJobs(msg);
         // A turn stopped by hand reports its result with no Stop hook, and
         // its end_turn mustn't count for the next one. Not done on send():
         // a message sent during a turn lands before the Stop that turn still

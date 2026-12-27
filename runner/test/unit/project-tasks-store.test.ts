@@ -6,7 +6,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { ProjectTaskStore, SINCE_OVERLAP_MS, answerParseView, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
 import { taskRouter } from '../../src/handover.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
-import { taskLines } from '../../src/threadbear-mcp.ts';
+import { taskInFull, taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
@@ -931,8 +931,23 @@ test('list_tasks nests subtasks under their parent and marks questions', () => {
   store.create({ projectId: 'p1', title: 'Which way?', type: 'question', parentId: a.id, options: [{ label: 'Left' }, { label: 'Right' }], by: 'librarian' });
   const text = taskLines(store.list({ projectId: 'p1' }), 'Threadbear');
   assert.match(text, /^#1 Parent \(todo · Wayne\)$/m);
-  assert.match(text, /^ {2}#2 Which way\? \(question · todo\)$/m);
-  assert.match(text, /Options: Left \| Right/);
+  assert.match(text, /^ {2}#2 Which way\? \(question · todo\) \+$/m);
+});
+
+// Details were 300 characters a task in every list, and most of read_project.
+test('a list has one line a task and says which have details; one task is shown in full', () => {
+  const { store } = make();
+  const details = `Why it matters.\n\n${'More about it. '.repeat(60)}The end.`;
+  const t = store.create({ projectId: 'p1', title: 'Big one', by: 'you', details, options: [{ label: 'Left' }, { label: 'Right' }], links: [{ title: 'Spec', url: 'https://example.com/spec' }] });
+  for (let i = 0; i < 5; i++) store.create({ projectId: 'p1', title: `Small ${i}`, by: 'you' });
+  const text = taskLines(store.list({ projectId: 'p1' }), 'Threadbear');
+  assert.doesNotMatch(text, /Why it matters|Left/);
+  assert.match(text, /^#1 Big one \(todo\) \+$/m);
+  assert.match(text, /^\+ has details: list_tasks with task shows them\.$/m);
+  const cut = taskLines(store.list({ projectId: 'p1' }), 'Threadbear', false, false, 4);
+  assert.match(cut, /#4 Small 2 .*\n… and 2 more: list_tasks has them all\./);
+  const full = taskInFull(store.get(t.id)!);
+  assert.match(full, /The end\.\nOptions: Left \| Right\nLinks: Spec https:\/\/example\.com\/spec$/);
 });
 
 // The store lists what closed in the last month for the apps. An agent asked

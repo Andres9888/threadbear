@@ -1,4 +1,5 @@
 import type { SpareWeek } from './spare-week.ts';
+import { startedFromOutside } from './from-outside.ts';
 import { sameOwnerSaid } from './owner-said.ts';
 import type { SharedPools } from './shared-pools.ts';
 import { HELD_EXTRA } from './schedule-check.ts';
@@ -2851,6 +2852,25 @@ export class Runner {
     const st = this.threads.get(threadId);
     if (!st || this.adapters[st.rt.sessionProvider ?? st.rec.provider]?.wakesAfterTasks === false) return false;
     return st.rt.tasks.length > 0 || Boolean(st.rec.subagents?.some((a) => a.status === 'running'));
+  }
+
+  // Whether a thread was started from outside (an email, a tool), or by a
+  // thread that was: search_threads always refuses it, so its session isn't
+  // given the tool (main.ts, archiveToolsFor). Only what this runner has
+  // loaded is read; the tool's own check at each call (threadbear-mcp.ts,
+  // heldBack) follows the rest.
+  startedOutside(threadId: string): boolean {
+    const seen = new Set<string>();
+    const visit = (id: string | undefined): boolean => {
+      if (!id || seen.has(id) || seen.size > 256) return false;
+      seen.add(id);
+      const rec = this.threads.get(id)?.rec;
+      if (!rec) return false;
+      if (rec.outsideAt !== undefined || (rec.startedBy && startedFromOutside(rec.startedBy))) return true;
+      const by = rec.startedBy;
+      return Boolean(by) && [by!.threadId, ...(by!.kind === 'schedule' ? [by!.scheduledBy, ...(by!.editedBy ?? [])] : [])].some(visit);
+    };
+    return visit(threadId);
   }
 
   get(threadId: string): ThreadSummary {

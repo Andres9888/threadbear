@@ -292,7 +292,8 @@ answer): only a url that's in what it was sent, never more than 8, and it
 never takes one away. Merging two projects keeps both lots.
 
 **Agents** have tools for projects (see Tools for agents):
-`list_projects`, `read_project`, `create_project`, `update_project`,
+`list_projects` (`query` finds by words in the title, folders, goals and
+state; over 12 results leave out where each is up to), `read_project`, `create_project`, `update_project`,
 `join_project` and `leave_project` (each for their own thread by default).
 `create_project` and `update_project` had a `coordinator` argument until
 project coordinators were removed (16 Dec 2026). A session resumed from
@@ -593,8 +594,9 @@ Tasks has to be on for that runner, or every add is refused.
 
 Agents get two tools: `list_tasks` (a project's tasks, open ones nested,
 done ones only with `all`, though a done parent of an open one shows, and a
-last line counts those left out) and `update_tasks` (`add` and `edit` lists in one
-call). `read_project` lists the open ones, and a thread's brief says how
+last line counts those left out; one line each, a `+` marking one with details,
+which `task` shows in full) and `update_tasks` (`add` and `edit` lists in one
+call). `read_project` lists the first 40 open ones, and a thread's brief says how
 many there are.
 
 Project tasks replaced Notion task boards (2 Dec 2026). A `notion` on a

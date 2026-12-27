@@ -27,6 +27,8 @@ export type Layout = {
   db: string;
   // Files agents upload for email attachments (see uploads.ts).
   uploadsDir: string;
+  // Email attachments waiting for an agent to fetch (see downloads.ts).
+  downloadsDir: string;
   // This install's own config, without secrets: settings.json,
   // upstreams.json, agents.json, policy.json. Any of them may be missing.
   configDir: string;
@@ -65,6 +67,7 @@ export function makeLayout(
     state,
     db: join(state, "connectors.sqlite"),
     uploadsDir: join(state, "uploads"),
+    downloadsDir: join(state, "downloads"),
     configDir,
     examplesDir: options.examplesDir ?? defaultExamplesDir(),
     settingsFile: join(configDir, "settings.json"),

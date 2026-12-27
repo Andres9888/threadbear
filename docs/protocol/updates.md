@@ -837,7 +837,18 @@ something outside the CLI (CI, a deploy, another thread, a time) it waits
 with `schedule_message` on a cron (a one-off whose check prints nothing is
 done for good, which would drop the wait) and a `check` that prints once
 it's ready, then ends its turn with `snooze`, so the thread hibernates and
-the check wakes it. A
+the check wakes it.
+
+Since 27 Dec 2026 a call that watches one of the session's own running
+background jobs is refused in the foreground as well, with or without the mark
+below (`pollsOwnJob`): one that names the job's id (its output file has it) or
+a file the job's command writes (`outputFiles`, whole paths only), and loops with a sleep of 5
+seconds or more or sleeps 20 or more. The CLI starts a turn when the job ends,
+so the reason (`OWN_JOB_REASON`) says to end the turn with needs "nothing" and
+no `snooze`. The jobs are the CLI's own list (`background_tasks_changed`). One
+look without a sleep goes through, as do a quick poll (a server coming up), a
+command carrying `# job stays up` (a server whose end won't come) and a
+sub-agent's call, as it has no turn to end. A
 short wait it will use within its turn (a server starting) goes through
 when the command carries `# short wait`. Codex's shell has no hook to
 refuse a call with, so Codex threads are left to the stuck-job check.

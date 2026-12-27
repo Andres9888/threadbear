@@ -184,7 +184,10 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   result that starts `Not ended: this card hands the user a step`, asking for
   a try if there hasn't been one. A choice, an ask that opens a review, one
   to delete, remove, buy or pay, and one covering a sign-in the turn needs are
-  left out. Called again, it's taken as it is. Nothing reaches the app. It
+  left out. So are, since 27 Dec 2026 (`stepsToTry`), a step that takes a
+  person's hands or voice (unlocking the iPhone, a plug, a captcha, a one-time
+  code, a phone call) and one still unanswered from an earlier card in the
+  thread, which had its note then. Called again, it's taken as it is. Nothing reaches the app. It
   can't tell whether the turn tried, as turns are busy with other work, so it
   asks; and it can't see a hand-over written as plain prose off the card.
 - **A card in plain words.** A card with answers to pick from, or a Done card
@@ -221,9 +224,10 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   run the thread again: a background job or sub-agent of its own still
   going, or a schedule sending to it that isn't paused or finished. Since 22 Dec 2026
   it comes once while there's nothing unanswered to list: not again if a
-  turn it looks back over was told about the same projects and ended plain
-  Done straight after it (`dismissedProjectStep`), as agents sent the same card
-  straight back 9 times in 10. An ask or follow-up left
+  turn it looks back over was told about the same projects and ended with a
+  card of any kind (`toldProjectStep`; until 27 Dec 2026 only one that ended
+  plain Done straight after it), as agents sent the same card straight back
+  19 times in 20. An ask or follow-up left
   unanswered brings it back. Called again, it's taken as it is. Since 20 Nov
   2026: the calendar site's thread said Done twice with its project's state
   saying "Next is Peter's review of the live site" and three follow-ups

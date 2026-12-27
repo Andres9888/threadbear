@@ -1740,7 +1740,10 @@ only to Slack, when you sign in and when the sign-in renews. The log includes ar
 up to 90 days before pruning. For a connected Gmail account available to Codex, Threadbear
 checks the Codex Gmail profile and compares label names and IDs when a
 Codex session starts. [Sharing across runners](shared-connectors.md)
-requires a separate opt-in on the host and each client. With `sendProvider`
+requires a separate opt-in on the host and each client. A file an agent downloads from
+an email (Gmail's `get_attachment`) waits in `state/downloads` there for up to ten minutes, and is
+deleted as it's fetched or when they're up (or, if that server stopped meanwhile, at the next
+download or the daily tidy). With `sendProvider`
 enabled the client includes the provider name in its signed requests so the
 host can apply its private `config/provider-access.json` rules. The runner
 asks the configured HTTPS host for service status. An explicit `existingHost` in `choices.json`

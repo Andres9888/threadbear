@@ -504,6 +504,8 @@ export class UpstreamConnection {
     // Gmail attachments by uploadId: where they are, and the address the
     // tool descriptions tell agents to upload to.
     env.CONNECTORS_UPLOADS_DIR = this.deps.layout.uploadsDir;
+    env.CONNECTORS_DOWNLOADS_DIR = this.deps.layout.downloadsDir;
+    env.CONNECTORS_DOWNLOAD_URL = new URL("/downloads", this.deps.publicUrl).toString();
     env.CONNECTORS_UPLOAD_URL = new URL("/uploads", this.deps.publicUrl).toString();
     this.log.info(`${this.id}: starting the built-in Google server for ${config.service}`);
     return this.watchStderr(

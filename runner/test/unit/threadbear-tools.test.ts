@@ -3839,3 +3839,18 @@ test('end_turn nudges at most once per turn even when tool.result text is empty,
   assert.match(third.text, /read this card as the user will/);
 });
 
+
+// 55 calls in 43 threads, 26 Nov to 26 Dec 2026, all refused: the tool was offered to threads that may never use it.
+test('a thread started from outside, or by one that was, is known as its session starts', () => {
+  const h = makeHarness();
+  const make = (startedBy?: Record<string, unknown>) => h.runner.create({ text: 'Look into it', accountId: 'claude-3', ...(startedBy ? { startedBy: startedBy as never } : {}) }).thread.id;
+  const mine = make();
+  const email = make({ kind: 'runner', label: 'Email' });
+  assert.equal(h.runner.startedOutside(mine), false);
+  assert.equal(h.runner.startedOutside(email), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'tool', label: 'Sentry' })), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'thread', label: 'Agent', threadId: email })), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'schedule', label: 'Nightly', scheduledBy: email })), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'thread', label: 'Agent', threadId: mine })), false);
+  assert.equal(h.runner.startedOutside('not-loaded'), false);
+});

@@ -1111,7 +1111,22 @@ test('end_turn: the project-step note comes once while nothing is left unanswere
   assert.match(r.text, /"Load the rest of the photos"/);
 });
 
-test('end_turn: a project-step note the agent acted on, or about another project, does not silence the next', async () => {
+test('list_projects finds by words, and leaves out where each is up to when there are many', async () => {
+  const { h, projects, create } = setup();
+  const { thread } = create();
+  const list = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects).find((x) => x.name === 'list_projects')!;
+  const say = async (args: Record<string, unknown>) => ((await list.handler(args as never, {} as never)) as { content: { text: string }[] }).content[0].text;
+  for (let i = 0; i < 13; i++) projects.create({ title: `Garden ${i}`, folders: [], goals: i === 7 ? 'Tomatoes in pots' : '', state: `Up to bed ${i}`, by: 'agent' });
+  const all = await say({});
+  assert.equal(all.split('\n').length, 14);
+  assert.doesNotMatch(all, /Up to bed/);
+  assert.match(all, /query narrows this/);
+  const found = await say({ query: 'TOMATOES garden' });
+  assert.match(found, /^\S+ "Garden 7" · 0 threads · state: Up to bed 7$/);
+  assert.match(await say({ query: 'submarine' }), /No project has all of those words, of 13/);
+});
+
+test('end_turn: a project-step note acted on is not repeated, but one about another project is given', async () => {
   const t = projectStepThread();
   await t.start();
   let r = await t.endTurn({ needs: 'nothing' });
@@ -1120,8 +1135,6 @@ test('end_turn: a project-step note the agent acted on, or about another project
   r = await t.endTurn({ needs: 'you', asks: [{ question: 'Deploy the site now?', options: [{ label: 'Deploy', does: 'Puts it live' }, { label: 'Wait', does: 'Leaves it' }] }] });
   assert.equal(r.error, false, r.text);
   t.nextTurn('Deploy the site now? Deploy');
-  r = await t.endTurn({ needs: 'nothing' });
-  assert.ok(r.text.startsWith(PROJECT_STEP_NUDGE), r.text);
   assert.equal((await t.endTurn({ needs: 'nothing' })).error, false);
   t.nextTurn('thanks');
   assert.equal((await t.endTurn({ needs: 'nothing' })).error, false);

@@ -1474,6 +1474,32 @@ test('a background wait loop is refused before it runs, in every mode, and a sho
   }
 });
 
+test("watching the session's own background job is refused while it runs, but not a sub-agent's call", async () => {
+  const { state } = start([], { permissionMode: 'full' });
+  const hook = state.options.hooks.PreToolUse[0].hooks[0];
+  const call = async (id: string, command: string, more: Record<string, unknown> = {}, input: Record<string, unknown> = {}) =>
+    (await hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command, ...input }, ...more }))?.hookSpecificOutput;
+  const tasks = (ids: string[]) => state.frame!({ type: 'system', subtype: 'background_tasks_changed', session_id: 's', tasks: ids.map((task_id) => ({ task_id, task_type: 'local_bash', description: 'Run the checks' })) });
+  await call('b1', './check.sh > /tmp/chk.log 2>&1', {}, { run_in_background: true });
+  await state.frame!({ type: 'system', subtype: 'task_started', session_id: 's', task_id: 'bjob12345', tool_use_id: 'b1', description: 'Run the checks', task_type: 'local_bash' });
+  await tasks(['bjob12345']);
+  const poll = 'sleep 45; tail -3 /tmp/chk.log # short wait';
+  const refused = await call('b2', poll);
+  assert.equal(refused?.permissionDecision, 'deny');
+  assert.match(refused.permissionDecisionReason, /a background job of your own/);
+  assert.equal((await call('b3', 'sleep 45; cat /tmp/x/tasks/bjob12345.output # short wait'))?.permissionDecision, 'deny', 'by its id');
+  assert.notEqual((await call('b4', poll, { agent_id: 'a1' }))?.permissionDecision, 'deny', "a sub-agent can't end the turn");
+  // Two hundred others come and go while it runs.
+  for (let i = 0; i < 210; i++) {
+    await call(`o${i}`, `make > /tmp/other-${i}.log`, {}, { run_in_background: true });
+    await state.frame!({ type: 'system', subtype: 'task_started', session_id: 's', task_id: `bother${i}`, tool_use_id: `o${i}`, description: 'x', task_type: 'local_bash' });
+  }
+  await tasks(['bjob12345', 'bother209']);
+  assert.equal((await call('b6', poll))?.permissionDecision, 'deny', 'its log is still known');
+  await tasks([]);
+  assert.notEqual((await call('b5', poll))?.permissionDecision, 'deny', 'the job is over');
+  state.close!();
+});
 
 // Threadbear sends Claude no sandbox settings, in any mode, on any platform
 // (Mike, 17 Dec 2026): a user's own, from their Claude settings, apply as

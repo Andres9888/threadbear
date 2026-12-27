@@ -1,4 +1,8 @@
 import { test } from 'node:test';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import type { AddressInfo } from 'node:net';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,6 +10,7 @@ import { makeHarness, tmpDir } from '../helpers/fakes.ts';
 import { loadConfig } from '../../src/config.ts';
 import { downgradeFetch } from '../helpers/redirect-trap.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
+import { redactSecrets } from '../../src/redaction.ts';
 import { TRY_FIRST_NUDGE } from '../../src/needs.ts';
 import {
   CLAUDE_AI_CONNECTORS_URL,
@@ -1497,4 +1502,123 @@ test('Tailscale Serve peer lookup retries after a timeout and shares a successfu
   assert.equal(attempts, 2);
   socket.destroy();
   assert.equal(await check(socket), false);
+});
+
+// Agents opened Gmail in a browser for a file on an email, as nothing gave it
+// to them (Dec 2026). The real helper process, on its real heap, against a
+// Gmail of our own.
+test('get_attachment gives a link to the file that works once, soon, and never as a page', async (t) => {
+  const { takeDownload, saveDownload, sweepDownloads, DOWNLOAD_TTL_MS, SEND_MS } = await import('../../src/connector-engine/src/downloads.ts');
+  const { createApp } = await import('../../src/connector-engine/src/http.ts');
+  const dir = path.join(tmpDir(), 'downloads');
+  const pdf = Buffer.from('%PDF-1.7 the real one');
+  const big = Buffer.alloc(15 * 1024 * 1024, 7);
+  const huge = Buffer.alloc(24 * 1024 * 1024, 7);
+  const file = (filename: string, id: string, size: number) => ({ filename, mimeType: 'application/pdf', body: { attachmentId: id, size } });
+  const google = http.createServer((req, res) => {
+    const at = new URL(req.url!, 'http://x').pathname;
+    const id = /\/attachments\/(\w+)$/.exec(at)?.[1];
+    const message = {
+      id: 'm1',
+      payload: { mimeType: 'multipart/mixed', parts: [
+        { mimeType: 'text/plain', body: { data: Buffer.from('See attached').toString('base64url') } },
+        file('lease.pdf', 'a1', pdf.length), file('scan.pdf', 'a2', big.length), file('scan.pdf', 'a3', 3),
+        file('film.mov', 'a4', 24 * 1024 * 1024), file("../x'; id #.pdf", 'a5', 5), { filename: '<b>note</b>.html', mimeType: 'text/html', body: { data: Buffer.from('<script>1</script>').toString('base64url'), size: 18 } },
+      ] },
+    };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(id ? { data: (id === 'a1' ? pdf : id === 'a2' ? big : id === 'a5' ? huge : Buffer.from('two')).toString('base64url') } : message));
+  });
+  t.after(() => { google.closeAllConnections(); google.close(); });
+  await new Promise<void>((done) => google.listen(0, '127.0.0.1', done));
+  const helper = spawn(process.execPath, ['--max-old-space-size=64', path.resolve(import.meta.dirname, '../../src/connector-engine/src/google/server.ts'), 'gmail'], {
+    env: { PATH: process.env.PATH, CONNECTORS_GOOGLE_API_BASE: `http://127.0.0.1:${(google.address() as AddressInfo).port}`, CONNECTORS_DOWNLOADS_DIR: dir, CONNECTORS_DOWNLOAD_URL: `${BASE}/downloads` },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  t.after(() => void helper.kill());
+  const waiting = new Map<number, (text: string) => void>();
+  createInterface({ input: helper.stdout }).on('line', (line) => {
+    const { id, result } = JSON.parse(line) as { id: number; result: { content: { text: string }[] } };
+    waiting.get(id)?.(result.content[0].text);
+  });
+  let n = 0;
+  const call = (name: string, args: Record<string, unknown>) => new Promise<string>((done) => {
+    waiting.set(++n, done);
+    helper.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: n, method: 'tools/call', params: { name, arguments: args, _meta: { 'connectors/google-access-token': 'token' } } })}\n`);
+  });
+
+  const app = createApp({ config: { agents: [], upstreams: [], policy: { default: 'deny', rules: [] } }, publicUrl: BASE, mode: 'tailscale', adminLogins: [], downloadsDir: dir } as unknown as Parameters<typeof createApp>[0]);
+  const lease = JSON.parse(await call('get_attachment', { messageId: 'm1', filename: 'lease.pdf' })) as { url: string; size: number };
+  assert.equal(lease.size, pdf.length);
+  assert.ok(lease.url.startsWith(`${BASE}/downloads/tb_`));
+  assert.equal(redactSecrets(lease.url).text.includes('tb_'), false, 'taken out of what threads are copied to');
+  assert.equal((await app.request(lease.url, { method: 'HEAD' })).status, 405, "a look doesn't use it up");
+  const got = await app.request(lease.url);
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), pdf);
+  assert.equal((await app.request(lease.url)).status, 404, 'once');
+
+  // The admin pages share this origin, so an email's HTML must not open in it.
+  const page = await app.request((JSON.parse(await call('get_attachment', { messageId: 'm1', number: 6 })) as { url: string }).url);
+  assert.equal(page.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(page.headers.get('content-disposition'), 'attachment');
+  assert.match(page.headers.get('content-security-policy') ?? '', /sandbox/);
+
+  // However many of the biggest are asked for at once, they fit the helper's heap.
+  const both = await Promise.all([1, 2, 3, 4, 5, 6].map(() => call('get_attachment', { messageId: 'm1', filename: 'scan.pdf', number: 2 })));
+  for (const r of both) assert.equal((JSON.parse(r) as { size: number }).size, big.length);
+  assert.match(await call('get_attachment', { messageId: 'm1' }), /^Say which attachment, by number\. The message has: 1\. lease\.pdf, 2\. scan\.pdf/);
+  assert.match(await call('get_attachment', { messageId: 'm1', filename: 'scan.pdf' }), /by number/);
+  assert.match(await call('get_attachment', { messageId: 'm1', filename: 'x' }), /^No attachment fits/);
+  assert.match(await call('get_attachment', { messageId: 'm1', filename: 'film.mov' }), /over the 15 MB/);
+
+  // A size that lies, under a name that would be trouble in a command.
+  assert.match(await call('get_attachment', { messageId: 'm1', number: 5 }), /^That's over the 15 MB/);
+  assert.match(await call('get_attachment', { messageId: 'm1' }), /5\. __x__ id _\.pdf/);
+
+  // More than it will hold in line are told so, not left to time out.
+  const many = await Promise.all(Array.from({ length: 12 }, () => call('get_attachment', { messageId: 'm1', filename: 'lease.pdf' })));
+  assert.equal(many.filter((r) => /^Too many attachments are being fetched at once/.test(r)).length, 4);
+
+  const now = Date.now();
+  const late = saveDownload(dir, pdf, now);
+  assert.equal(takeDownload(dir, late.id, now + DOWNLOAD_TTL_MS), undefined, 'expired');
+  for (const id of ['../secrets/csrf-key', 'tb_x', '']) assert.equal(takeDownload(dir, id, now), undefined);
+  // Claimed, with a save's sweep before it's read: the file still comes whole.
+  const slow = saveDownload(dir, pdf, now - 5 * 60_000);
+  const taken = takeDownload(dir, slow.id, now)!;
+  assert.equal(takeDownload(dir, slow.id, now), undefined, 'only one gets it');
+  sweepDownloads(dir, now);
+  const chunks: Buffer[] = [];
+  for await (const c of taken.stream) chunks.push(c as Buffer);
+  assert.deepEqual(Buffer.concat(chunks), pdf);
+
+  // One nobody reads on still counts towards what's kept, and is cut off in the end.
+  sweepDownloads(dir, now + 2 * DOWNLOAD_TTL_MS);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stalled = takeDownload(dir, saveDownload(dir, big, now).id, now)!;
+  assert.deepEqual(sweepDownloads(dir, now), { bytes: big.length, count: 1 });
+  const closed = new Promise<void>((done) => stalled.stream.once('close', () => done()));
+  t.mock.timers.tick(SEND_MS);
+  await closed;
+  t.mock.timers.reset();
+  assert.deepEqual(sweepDownloads(dir, now), { bytes: 0, count: 0 });
+
+  // A file that comes after the gateway has given up on the call isn't kept.
+  const { gmailTools } = await import('../../src/connector-engine/src/google/gmail.ts');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  t.mock.method(globalThis, 'fetch', () => {
+    t.mock.timers.setTime(Date.now() + 56_000);
+    return Promise.resolve(Response.json({ data: 'eA', payload: file('lease.pdf', 'a1', 1) }));
+  });
+  const attachment = gmailTools.find((tool) => tool.name === 'get_attachment')!;
+  await assert.rejects(async () => attachment.run({ messageId: 'm1' }, { token: 'token', urls: { gmail: 'http://127.0.0.1' }, downloadsDir: dir } as unknown as Parameters<typeof attachment.run>[1]), /took too long/);
+  t.mock.restoreAll();
+  t.mock.timers.reset();
+  assert.deepEqual(fs.readdirSync(dir), []);
+
+  sweepDownloads(dir, now + 2 * DOWNLOAD_TTL_MS);
+  for (let i = 0; i < 100; i++) saveDownload(dir, Buffer.from('x'), now);
+  assert.throws(() => saveDownload(dir, Buffer.from('x'), now), /Too many/);
+  sweepDownloads(dir, now + 2 * DOWNLOAD_TTL_MS);
+  assert.deepEqual(fs.readdirSync(dir), [], 'nothing is kept');
 });
