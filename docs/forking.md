@@ -207,7 +207,6 @@ runner, app and phone; it's usually better to hide its entry point.
 
 | Feature | Lives in |
 |---|---|
-| Ready tasks (desktop experiment) | `runner/src/task-ready.ts`, `runner/src/librarian.ts` and `desktop/gpui/src/task_ready.rs`. Requires Tasks. |
 | The librarian (titles, filing threads into projects, waking hibernating threads by topic) | `runner/src/librarian.ts`, `desktop/gpui/src/librarian.rs`, `desktop/core/src/librarian.rs`. Pause it on its page, or set no `models.pool`. |
 | Memory (the memory vault, rules written to `~/.claude`, the Dreamer, shared memory to other runners) | `runner/src/memory-vault.ts`, `vault-rules.ts`, `memory-sync.ts`, `memory-access.ts` and more: Memory, below |
 | Projects | `runner/src/projects.ts`, `project-icons.ts`; desktop `desktop/core/src/projects.rs`, `desktop/gpui/src/projects.rs`, `projects_page.rs`, `project_page.rs`; the project tools in `threadbear-mcp.ts` |

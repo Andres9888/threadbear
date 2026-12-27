@@ -3147,7 +3147,6 @@ impl Render for ThreadPane {
                     entering,
                 )),
             })
-            .children(self.render_task_suggestion(cx))
             .children(
                 self.load
                     .is_shown()

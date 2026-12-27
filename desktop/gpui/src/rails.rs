@@ -823,10 +823,7 @@ impl Threadbear {
             self.dress_tasks_button(&mut button);
             let tasks = rail_button(
                 button,
-                |this, window, cx| {
-                    this.reveal_ready_tasks();
-                    this.show_activity_page(SidebarMode::Tasks, window, cx)
-                },
+                |this, window, cx| this.show_activity_page(SidebarMode::Tasks, window, cx),
                 cx,
             );
             views.push(self.with_tasks_menu(tasks, cx));
@@ -1426,7 +1423,8 @@ impl Threadbear {
                 .iter()
                 .map(|b| json!({ "color": b.color.wire(), "count": b.count, "view": b.view_name }))
                 .collect();
-            activity.push(json!({"title":"Tasks","active":mode==SidebarMode::Tasks,"dot":self.has_unread_tasks(),"badges":badges}));
+            activity
+                .push(json!({"title":"Tasks","active":mode==SidebarMode::Tasks,"badges":badges}));
         }
         if self.schedules_supported {
             activity.push(json!({ "title": "Scheduled", "badge": self.scheduled.active_count(), "active": mode == SidebarMode::Scheduled }));

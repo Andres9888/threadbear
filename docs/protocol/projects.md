@@ -423,6 +423,10 @@ doesn't repeat a review within 7 days unless the task changes.
 | `tasks.update` | `{ taskId, rev?, title?, type?, state?, owner?, parentId?, details?, answer?, options?, due?, list?, priority?, kind?, links?, addThread?, beforeId? }` | `{ task }` |
 | `tasks.delete` | `{ taskId }` | `{ deleted: string[] }` |
 
+`tasks.update` with `dismissReady`, from an app older than 27 Dec 2026 (the
+Ready tasks experiment, taken out), is refused with an error and changes
+nothing. A `ready` key in an old tasks.json is ignored and drops on the next save.
+
 `autoFields` (the New task box) lists the fields Mike left on automatic,
 from `title`, `list`, `priority`, `projects`, `tags`, `due` and `kind`;
 `autoTitle: true` is the older way to say `title` alone. `title` in it

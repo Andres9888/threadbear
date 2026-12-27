@@ -177,7 +177,6 @@ mod task_badge;
 mod task_capture;
 mod task_librarian;
 mod task_pills;
-mod task_ready;
 mod task_receipts;
 mod task_row_menu;
 mod task_view_dialog;

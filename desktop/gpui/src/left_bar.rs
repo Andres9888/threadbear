@@ -52,7 +52,7 @@ impl Threadbear {
     /// and Updates its green Restart to Update, which isn't the dot.
     pub(crate) fn left_bar_needs_you(&self, button: Button) -> bool {
         match button {
-            Button::Tasks => self.has_unread_tasks() || self.tasks_badge_showing(),
+            Button::Tasks => self.tasks_badge_showing(),
             Button::Librarian => self.memory_vault.proposal_count() > 0,
             Button::Recipes => self
                 .recipes

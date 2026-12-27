@@ -5,15 +5,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadyTask {
-    pub id: String,
-    pub why: String,
-    pub inline_thread_id: Option<String>,
-    pub expires_at: i64,
-}
-
 /// One of the user's tasks an agent says it has finished: it stays open, on
 /// that thread's done card, until they tick it there (`on`, which closes it
 /// at once). Local to its runner (docs/protocol/task-workspace.md, "Closing
@@ -40,8 +31,6 @@ impl ProjectTask {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTask {
-    #[serde(default, deserialize_with = "crate::wire::field")]
-    pub ready: Option<ReadyTask>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub closing: Option<TaskClosing>,
     /// The fields the runner's small model filled in from what was typed

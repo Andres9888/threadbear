@@ -706,7 +706,6 @@ async function main(): Promise<void> {
     log,
     on: () => !box && (experimentOn(cfg.home, 'projectTasks') || experimentOn(cfg.home, 'taskWorkspace')),
     workspace: () => experimentOn(cfg.home, 'taskWorkspace'),
-    readyOn: () => experimentOn(cfg.home, 'taskReady'),
     publish: (n) => {
       runner.publish(n);
       if (n.method === 'tasks.updated') tasksChanged();
@@ -742,7 +741,6 @@ async function main(): Promise<void> {
         new Promise<string[]>((done) => realClock.setTimeout(() => done([]), 1_500)),
       ]),
       apply: (changes, adds) => taskStore.applyChanges(changes, 'librarian', adds),
-      ready: () => experimentOn(cfg.home, 'taskReady'),
       alwaysDue: () => peekRunnerJson(cfg.home).tasks?.alwaysDue === true,
     }, taskId, text, turns),
   };

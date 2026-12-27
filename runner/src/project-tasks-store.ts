@@ -8,7 +8,6 @@
 import { createActivity, listMemberships, type ActivityPage, type ActivityQuery, type TaskActivity } from './task-activity.ts';
 import { readCurrentView, VIEW_TEXT_MAX, type ParsedView, type ParseViewResult } from './task-views.ts';
 import type { AskTurn, TaskAskResult } from './task-ask.ts';
-import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type ReadyEntry, type ReadyHint, type TaskMatch } from './task-ready.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -243,7 +242,6 @@ export type ProjectTaskDeps = {
   log: Logger;
   on: () => boolean;
   workspace?: () => boolean;
-  readyOn?: () => boolean;
   publish: (n: Notification) => void;
   // The link to Convex, when the backend keeps tasks (Sync.tasksSource).
   source: () => TasksSource | undefined;
@@ -255,8 +253,13 @@ export type ProjectTaskDeps = {
 // it wasn't written.
 type PutResult = { id: string; rev?: number; conflict?: ProjectTask; full?: boolean };
 
+// A digest of every field of a task: equal digests mean nothing changed,
+// even when a local edit and a phone edit share a revision.
+export function getTaskSnapshot(task: ProjectTask): string {
+  return crypto.createHash('sha256').update(JSON.stringify(Object.entries(task).sort(([a], [b]) => a.localeCompare(b)))).digest('hex');
+}
+
 export class ProjectTaskStore {
-  private ready = new Map<string, ReadyEntry>();
   private closing = new Map<string, TaskClosing>();
   private autoFilled = new Map<string, AutoField[]>();
   // The fields the model is filling in right now (task-autofill.ts): the
@@ -319,10 +322,11 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; autoFillRunning?: [string, string[]][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
+    const saved = readJsonSync<{ closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; autoFillRunning?: [string, string[]][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...withoutAutoFill(t), threadIds: t.threadIds ?? [] });
     for (const [id, rev] of saved?.autoFillHeard ?? []) if (this.items.has(id)) this.fillsHeard.set(id, typeof rev === 'number' ? rev : null);
-    for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
+    // A `ready` key left by the Ready tasks experiment (taken out 27 Dec 2026)
+    // is ignored, and drops on the next save.
     // A tick saved before 20 Dec 2026 meant "closes on archive", on a task
     // still open: that one waits for a tick again. One saved since (it has
     // `was`) on a task that isn't done was overtaken elsewhere, and goes.
@@ -371,7 +375,6 @@ export class ProjectTaskStore {
   start(): void {
     this.unlinkNoters();
     const tick = () => {
-      this.expireReady();
       this.connect();
       void this.flush();
       void this.sendDeletes();
@@ -419,41 +422,11 @@ export class ProjectTaskStore {
     return this.on() && this.deps.workspace?.() === true;
   }
 
-  readyOn(): boolean {
-    return !this.frozen && this.workspace() && this.deps.readyOn?.() === true;
-  }
-
-  private expireReady(): void {
-    if (!this.ready.size) return;
-    const changed: string[] = [];
-    for (const [id, entry] of this.ready) {
-      const task = this.items.get(id);
-      if (!task || !isConditionalTask(task) || entry.snapshot !== getTaskSnapshot(task)
-        || hasExpired(entry, this.deps.clock.now())) {
-        this.ready.delete(id);
-        if (task) changed.push(task.projectId);
-      }
-    }
-    if (changed.length) {
-      this.save();
-      if (this.on()) this.publish(changed);
-    }
-  }
-
-  canSuggest(task: ProjectTask): boolean {
-    if (!isConditionalTask(task)) return false;
-    const entry = this.ready.get(task.id);
-    return !entry || entry.snapshot !== getTaskSnapshot(task) || hasExpired(entry, this.deps.clock.now());
-  }
-
-  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint; closing?: TaskClosing; autoFilled?: AutoField[]; autoFilling?: AutoField[] } {
+  forDisplay(task: ProjectTask): ProjectTask & { closing?: TaskClosing; autoFilled?: AutoField[]; autoFilling?: AutoField[] } {
     const closing = this.closingNote(task);
     const autoFilled = this.autoFilled.get(task.id);
     const autoFilling = this.autoFilling.get(task.id);
-    const shown = closing || autoFilled || autoFilling ? { ...task, ...(closing ? { closing } : {}), ...(autoFilled ? { autoFilled } : {}), ...(autoFilling ? { autoFilling } : {}) } : task;
-    const entry = this.ready.get(task.id);
-    if (entry?.state !== 'ready' || !this.readyOn() || !isConditionalTask(task) || this.canSuggest(task)) return shown;
-    return { ...shown, ready: entry.hint };
+    return closing || autoFilled || autoFilling ? { ...task, ...(closing ? { closing } : {}), ...(autoFilled ? { autoFilled } : {}), ...(autoFilling ? { autoFilling } : {}) } : task;
   }
 
   // How a saved task's automatic fields get filled in (main.ts: fillTask
@@ -647,24 +620,6 @@ export class ProjectTaskStore {
   waitingWhy(threadId: string): string | undefined {
     if (!this.workspace()) return undefined;
     return this.awaitingTick(threadId).length ? TASK_WAIT_WHY : undefined;
-  }
-
-  markReady(shown: ProjectTask, match: TaskMatch): void {
-    const current = this.items.get(shown.id);
-    if (!this.readyOn() || !current || !this.canSuggest(current) || getTaskSnapshot(current) !== getTaskSnapshot(shown)) return;
-    this.ready.set(current.id, createReadyEntry(current, match, this.deps.clock.now()));
-    this.save();
-    this.publish([current.projectId]);
-  }
-
-  dismissReady(id: string, matchId: string): ProjectTask {
-    const task = this.items.get(id);
-    const hint = task && this.forDisplay(task).ready;
-    if (!task || !hint || hint.id !== matchId) throw bad('This suggestion is no longer current.');
-    this.ready.set(id, { state: 'dismissed', snapshot: getTaskSnapshot(task), until: hint.expiresAt });
-    this.save();
-    this.publish([task.projectId]);
-    return task;
   }
 
   private queueActivity(item: TaskActivity): void {
@@ -983,7 +938,6 @@ export class ProjectTaskStore {
       this.pending.delete(t.id);
       this.uploaded.delete(t.id);
       this.activityQueue.delete(t.id);
-      this.ready.delete(t.id);
       this.closing.delete(t.id);
       this.autoFilled.delete(t.id);
       this.autoFilling.delete(t.id);
@@ -1617,7 +1571,7 @@ export class ProjectTaskStore {
     // than freeze waits for mustn't write over its tasks.
     if (this.sealed) return;
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), ...(this.runningPhoneFills().length ? { autoFillRunning: this.runningPhoneFills() } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), ...(this.runningPhoneFills().length ? { autoFillRunning: this.runningPhoneFills() } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -1909,7 +1863,8 @@ export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill
     'tasks.update': (p) => {
       const taskId = str(p.taskId, 'taskId');
       if (!taskId) throw bad('taskId is needed.');
-      if (p.dismissReady !== undefined) return { task: store.dismissReady(taskId, str(p.dismissReady, 'dismissReady') ?? '') };
+      // From an app older than 27 Dec 2026, when Ready tasks were taken out.
+      if (p.dismissReady !== undefined) throw bad('Ready task suggestions were taken out. Update the app.');
       if (p.closing !== undefined) {
         if (typeof p.closing !== 'boolean') throw bad('closing is true or false.');
         return { task: store.forDisplay(store.setClosing(taskId, p.closing)) };

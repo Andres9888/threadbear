@@ -134,6 +134,23 @@ function make(opts: { source?: () => TasksSource | undefined; home?: string; on?
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
+// Ready tasks (taken out 27 Dec 2026) kept hints in tasks.json under `ready`
+// and dismissed them with tasks.update's `dismissReady`.
+test('a tasks.json saved with Ready tasks hints still loads, and drops them on the next save', async () => {
+  const first = make({ workspace: true });
+  const t = first.store.create({ projectId: 'p1', title: 'Check the watcher after Bruce moves', by: 'you' });
+  const file = path.join(first.home, 'tasks.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, ready: [[t.id, { state: 'ready', snapshot: 'x', hint: { id: 'h1', why: 'Moved', expiresAt: 9e15 } }]] }));
+  const { store, home } = make({ workspace: true, home: first.home });
+  assert.equal(store.get(t.id)?.title, t.title);
+  assert.equal('ready' in store.forDisplay(store.get(t.id)!), false);
+  const rpc = taskMethods(store);
+  await assert.rejects(async () => rpc['tasks.update']!({ taskId: t.id, dismissReady: 'h1' }), /taken out/);
+  store.update(t.id, { title: 'Check the watcher' });
+  assert.equal('ready' in JSON.parse(fs.readFileSync(path.join(home, 'tasks.json'), 'utf8')), false);
+});
+
 test('tasks number up per project, nest, and keep titles short and plain', () => {
   const { store, sent } = make();
   const a = store.create({ projectId: 'p1', title: '  Ship the   sidebar. ', by: 'agent', threadId: 'th1' });
@@ -2700,7 +2717,7 @@ test('a resumed fill leaves a field the phone set while the Mac was down, and on
 });
 
 // docs/protocol/task-workspace.md, "Asking the librarian about a task".
-function askBox(opts: { private?: string; ready?: boolean; alwaysDue?: boolean } = {}) {
+function askBox(opts: { private?: string; alwaysDue?: boolean } = {}) {
   const made = make({ workspace: true });
   const { store } = made;
   const prompts: string[] = [];
@@ -2718,7 +2735,6 @@ function askBox(opts: { private?: string; ready?: boolean; alwaysDue?: boolean }
     isPrivate: (id) => id === opts.private,
     comments: async () => ['Waiting on the thumbnail'],
     apply: (changes, adds) => store.applyChanges(changes, 'librarian', adds),
-    ready: () => opts.ready === true,
     alwaysDue: () => opts.alwaysDue === true,
   };
   return { ...made, deps, prompts, say: (a: unknown) => (answer = a), rpc: taskMethods(store, { ask: { warm: () => undefined, ask: (id, text, turns) => askAboutTask(deps, id, text, turns) } }) };

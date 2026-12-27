@@ -641,7 +641,6 @@ impl Threadbear {
         let command = match page {
             Page::Inbox => Command::ShowInbox,
             Page::Tasks => {
-                self.reveal_ready_tasks();
                 return self.show_activity_page(shell::SidebarMode::Tasks, window, cx);
             }
             Page::Scheduled => Command::ShowScheduled,

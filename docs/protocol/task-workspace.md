@@ -85,24 +85,6 @@ a task's state, list, priority, due date, projects, tags, title or details
 as `tasks.update` would (projects.md, "Tasks"). These calls require the
 phone token.
 
-## Ready tasks (taskReady experiment, desktop)
-
-With Tasks and Ready tasks on, the local runner can include
-`ready: { id, why, inlineThreadId?, expiresAt }` on a task in `tasks.list`
-and `tasks.updated`. The id names one suggestion. Only the owner's message
-sets inlineThreadId. An agent report surfaces only in Tasks. These are
-local display hints. They never change a task's list, revision, links or
-state and never go through Convex. Ignore unknown fields and expired hints.
-`tasks.update { taskId, dismissReady: id }` dismisses that suggestion alone,
-returning the unchanged task. A stale id is refused. A dismissal survives
-restarts. Editing the condition can make the task eligible again.
-
-The librarian checks new owner messages and completed turns against open
-todo tasks with a condition in their title. A model must confirm that the
-condition holds. Plans and work already completed do not qualify. A chat
-suggestion and its Tasks entry refer to one match. Opening an existing
-thread or preparing a new draft does not send a message.
-
 ## Which threads are linked
 
 `threadIds` are the threads working on a task: its status, Needs you and the
@@ -255,7 +237,7 @@ checked as a new top-level task's are (Who adds what). Words that aren't in
 what they said this turn leave the task as above, and the tool's answer says
 which it was. From 19 Dec 2026 for `done` and 20 Dec for `dropped`.
 
-The note is local to the runner, like a ready hint: kept beside the task in
+The note is local to the runner: kept beside the task in
 tasks.json and sent as `closing: { threadId, on }` on that task in
 `tasks.list` and `tasks.updated`, never through Convex. The desktop draws
 each one on that thread's Done card, under Tasks, as a Close row, unticked

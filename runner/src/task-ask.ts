@@ -58,8 +58,6 @@ export type TaskAskDeps = {
   // The task's latest comments, oldest first.
   comments(taskId: string): Promise<string[]>;
   apply(changes: TaskChange[], adds: NewTask[]): { undo: TaskChange[]; added: ProjectTask[] };
-  // Ready tasks is on, so a "when ..." title is brought back by itself.
-  ready(): boolean;
   // runner.json's tasks.alwaysDue: a task never goes without a date.
   alwaysDue(): boolean;
 };
@@ -173,7 +171,7 @@ function pickOthers(task: ProjectTask, all: readonly ProjectTask[], text: string
   };
 }
 
-export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'projects' | 'isPrivate' | 'ready' | 'alwaysDue'>, task: ProjectTask, text: string, turns: readonly AskTurn[], comments: readonly string[]): string {
+export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'projects' | 'isPrivate' | 'alwaysDue'>, task: ProjectTask, text: string, turns: readonly AskTurn[], comments: readonly string[]): string {
   const today = localDay(d.now());
   const projects = d.projects().filter((p) => !d.isPrivate(p.id));
   const titles = new Map(projects.map((p) => [p.id, p.title]));
@@ -181,7 +179,7 @@ export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'proje
   const hidden = new Set(all.filter((t) => isPrivateTask(t, d.isPrivate)).map((t) => t.id));
   const others = pickOthers(task, all, text, d.isPrivate);
   const lists = [...new Set(others.open.map((t) => t.list).filter((l): l is string => !!l))];
-  const undated = `Undated conditions: put the condition in the title ("Look at the video again once the launch is out", using when, once or after), shortening the rest of the title rather than the condition if it's over the limit, set list to Backlog and state to todo${d.ready() ? ', and say it comes back when they mention that in Threadbear' : ', and say they will need to bring it back themselves'}. ${d.alwaysDue() ? 'Also set due to a sensible day to look again, two to four weeks from now, and say which. Every task you add needs a due as well: the day they name, else a sensible one.' : 'Set due to null.'}`;
+  const undated = `Undated conditions: put the condition in the title ("Look at the video again once the launch is out", using when, once or after), shortening the rest of the title rather than the condition if it's over the limit, set list to Backlog and state to todo, and say they will need to bring it back themselves. ${d.alwaysDue() ? 'Also set due to a sensible day to look again, two to four weeks from now, and say which. Every task you add needs a due as well: the day they name, else a sensible one.' : 'Set due to null.'}`;
   return [
     `Today is ${today.weekday} ${today.iso}.`,
     undated,

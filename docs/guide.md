@@ -2166,19 +2166,6 @@ no inbox item, no question. A subtask with no linked thread, or one whose
 thread is still going, stays open, and when in doubt it stays open. One
 nobody touches for over two weeks folds into the quiet line instead.
 
-With **Ready tasks** on, the desktop librarian checks new messages from
-you and completed replies for conditions in to-do titles. Try “Read the
-notes when I’m on the bus”. Saying you plan to catch a bus is too early.
-Saying you're on it now can bring the task back above the message box.
-A report from a thread can bring work back in **Tasks** without opening
-a conversation. The blue dot leads to **Ready**, with a reason for each
-match. Dismiss leaves the task alone. Done completes it. You can open a
-linked thread or prepare a draft if there isn't one.
-
-This is a best-effort match on words in Threadbear. It can miss a paraphrase.
-The app doesn't know where you are or watch your other apps for these tasks.
-Short-lived suggestions disappear after 30 minutes and others after a week.
-
 With a connected runner, tap **Tasks** at the bottom of the iPhone Inbox
 or choose **Tasks** on the signed-in website. With an internet connection you can save,
 change or comment on a task there even while the Mac sleeps. Both show the same list as the
