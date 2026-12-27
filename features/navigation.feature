@@ -94,6 +94,16 @@ Feature: Getting around the app
     And the card in the composer says "Needs you"
 
   @nav.nextdecision @nav.sendstack
+  Scenario: Holding an answer for 600 ms and releasing sends the answer and opens the next decision
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I hold answer 2 of ask 1 on the card and release it
+    Then the open thread is "Ship the beta to TestFlight"
+    And the box shows no picked answers
+    When I open the thread "Morning brief"
+    Then the transcript shows my message "Ship the depth cutout prototype? Keep testing"
+
+  @nav.nextdecision @nav.sendstack
   Scenario: Next on a decision sends the answer and opens the next decision
     When I open the thread "Morning brief"
     And the agent there finishes a long reply that asks for a decision

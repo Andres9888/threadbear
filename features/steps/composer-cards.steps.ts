@@ -326,6 +326,15 @@ When('I click answer {int} of ask {int} on the card', async function (this: Thre
   await this.app.do({ cmd: 'click-at', ...(await answerPoint(this, choice, ask)) });
 });
 
+When('I move across answer {int} of ask {int} during a hold', async function (this: ThreadbearWorld, choice: number, ask: number) {
+  const at = await answerPoint(this, choice, ask);
+  await this.app.do({ cmd: 'point', ...at, toX: at.x + 12, toY: at.y, holdMs: 850 });
+});
+
+When('I hold answer {int} of ask {int} on the card and release it', async function (this: ThreadbearWorld, choice: number, ask: number) {
+  await this.app.do({ cmd: 'point', ...(await answerPoint(this, choice, ask)), holdMs: 850 });
+});
+
 When('I double-click answer {int} of ask {int} on the card', async function (this: ThreadbearWorld, choice: number, ask: number) {
   await this.app.do({ cmd: 'click-at', ...(await answerPoint(this, choice, ask)), count: 2 });
 });

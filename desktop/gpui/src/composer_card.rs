@@ -18,8 +18,29 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use threadbear_core::composer::{self, OWN_ANSWER};
-use threadbear_core::decision_keys::{row_click, RowClick};
+use threadbear_core::decision_keys::{answer_release, RowClick};
 use threadbear_core::reducer::{Ask, AskNote, AskRule, AsksCard, RowContent};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoldStage {
+    Down,
+    Holding,
+    Almost,
+    Ready,
+    Cancelled,
+}
+
+struct AnswerPress {
+    thread: Option<String>,
+    row: (i64, usize, i64),
+    started: Instant,
+    stage: HoldStage,
+}
+
+fn moved(from: Point<Pixels>, to: Point<Pixels>) -> bool {
+    let d = to - from;
+    f32::from(d.x).hypot(f32::from(d.y)) > 6.
+}
 
 /// What Mike has picked on the open card, kept with the composer so it
 /// survives moving to another thread and back (AppModel's askPicks, nextPicks
@@ -58,6 +79,7 @@ pub(crate) struct CardState {
     /// The card (its seq), ask and answer the last single click landed on, so
     /// a double-click's second half on anything else is left alone.
     last_click: Option<(i64, usize, i64)>,
+    press: Option<AnswerPress>,
     /// The ask a paged card is showing.
     pub(crate) page: usize,
     /// The answer row ↑ and ↓ have moved to (composer_keys.rs).
@@ -565,13 +587,12 @@ impl Composer {
         }
     }
 
-    /// A click on an answer row: one picks it, two send it
-    /// (`decision_keys::row_click`).
+    /// One click picks, two send, and a held click sends with Next.
     fn click_answer(
         &mut self,
         ask: usize,
         option: i64,
-        clicks: usize,
+        event: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -583,12 +604,37 @@ impl Composer {
         }
         let here = (card.seq, ask, option);
         let same_row = self.card.last_click == Some(here);
-        match row_click(clicks, same_row, option) {
+        let press = self.card.press.take();
+        let elapsed = match (event, press) {
+            (ClickEvent::Mouse(mouse), Some(press)) => {
+                if press.row != here || press.thread != self.thread_id {
+                    return;
+                }
+                cx.notify();
+                if press.stage == HoldStage::Cancelled
+                    || (press.stage != HoldStage::Down
+                        && moved(mouse.down.position, mouse.up.position))
+                {
+                    return;
+                }
+                if press.stage == HoldStage::Ready
+                    && (window.is_window_active() || crate::thread::input_is_scripted())
+                {
+                    press.started.elapsed()
+                } else {
+                    Duration::ZERO
+                }
+            }
+            _ => Duration::ZERO,
+        };
+        let action = answer_release(event.click_count(), same_row, option, elapsed);
+        match action {
             RowClick::Pick => {
                 self.pick_answer(ask, option, window, cx);
                 self.card.last_click = Some(here);
             }
-            RowClick::Send => {
+            RowClick::Send | RowClick::SendNext => {
+                self.card.last_click = None;
                 // The first click took it back if it was picked already.
                 if self.card.picks.get(&(ask as i64)) != Some(&option) {
                     self.pick_answer(ask, option, window, cx);
@@ -600,7 +646,13 @@ impl Composer {
                 {
                     return;
                 }
-                self.return_with_picks(crate::composer_send::SendIntent::Normal, window, cx);
+                use crate::composer_send::SendIntent;
+                let intent = if action == RowClick::SendNext {
+                    SendIntent::NextDecision
+                } else {
+                    SendIntent::Normal
+                };
+                self.return_with_picks(intent, window, cx);
             }
             RowClick::Nothing => {}
         }
@@ -2545,12 +2597,21 @@ pub(crate) trait AskHost: Sized + 'static {
     /// a relative file is in.
     fn ask_place(&self, cx: &App) -> (crate::open_gate::Origin, String);
     fn ask_reading_style(&mut self, cx: &App) -> gpui_kit::base::TextViewStyle;
-    /// `clicks`: 2 for the second half of a double-click.
+    fn ask_press_answer(
+        &mut self,
+        ask: usize,
+        option: i64,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
+    fn cancel_press(&mut self, ask: usize, option: i64, cx: &mut Context<Self>);
+    fn hold_label(&self, ask: usize, option: i64) -> Option<&'static str>;
     fn ask_click_answer(
         &mut self,
         ask: usize,
         option: i64,
-        clicks: usize,
+        event: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     );
@@ -2935,6 +2996,9 @@ pub(crate) trait AskHost: Sized + 'static {
                 .then(|| ask.option_notes.get(n).cloned())
                 .flatten()
                 .filter(|s| !s.is_empty());
+            let press_host = this.clone();
+            let cancel_host = this.clone();
+            let hint = self.hold_label(index, value);
             let row_key = self.ask_row_key(index, n, own);
             let highlighted = self.ask_row_highlighted(index, n);
             rows = rows.child(
@@ -2976,13 +3040,22 @@ pub(crate) trait AskHost: Sized + 'static {
                     .tip(if own {
                         "Answer in your own words"
                     } else {
-                        "Pick this answer, or double-click to send it"
+                        "Click to pick, double-click to send, or hold for 0.6 seconds and release to send and open the next decision"
+                    })
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        if let Some(host) = press_host.upgrade() {
+                            host.update(cx, |host, cx| host.ask_press_answer(index, value, event, window, cx));
+                        }
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        if let Some(host) = cancel_host.upgrade() {
+                            host.update(cx, |host, cx| host.cancel_press(index, value, cx));
+                        }
                     })
                     .on_click(move |event: &ClickEvent, window, cx| {
-                        let clicks = event.click_count();
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |this, cx| {
-                                this.ask_click_answer(index, value, clicks, window, cx)
+                                this.ask_click_answer(index, value, event, window, cx)
                             });
                         }
                     })
@@ -3042,7 +3115,8 @@ pub(crate) trait AskHost: Sized + 'static {
                                 )
                             }),
                     )
-                    .children(row_key.map(|key| crate::composer_keys::key_cap(key, false, cx))),
+                    .children(row_key.map(|key| crate::composer_keys::key_cap(key, false, cx)))
+                    .when_some(hint, |s, text| s.relative().child(div().absolute().right(px(8.)).top(px(4.)).rounded(px(4.)).px(px(6.)).bg(style::control_accent(cx)).text_color(style::on_accent_text(cx)).text_size(px(style::size::SMALL)).child(text))),
             );
         }
         rows.into_any_element()
@@ -3073,15 +3147,104 @@ impl AskHost for Composer {
         self.card_reading_style(cx)
     }
 
+    fn ask_press_answer(
+        &mut self,
+        ask: usize,
+        option: i64,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.card.press = None;
+        if event.first_mouse
+            || event.click_count != 1
+            || option == OWN_ANSWER
+            || event.modifiers != Modifiers::default()
+        {
+            return;
+        }
+        let Some(seq) = self.card.seq else {
+            return;
+        };
+        let started = Instant::now();
+        let origin = event.position;
+        self.card.press = Some(AnswerPress {
+            thread: self.thread_id.clone(),
+            row: (seq, ask, option),
+            started,
+            stage: HoldStage::Down,
+        });
+        // Separate ticks so a single blocked frame cannot arm a short click.
+        cx.spawn_in(window, async move |this, cx| {
+            for stage in [HoldStage::Holding, HoldStage::Almost, HoldStage::Ready] {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        let Some(press) = this.card.press.as_mut().filter(|p| p.started == started)
+                        else {
+                            return false;
+                        };
+                        if moved(origin, window.mouse_position())
+                            || press.thread != this.thread_id
+                            || this.card.seq != Some(seq)
+                        {
+                            press.stage = HoldStage::Cancelled;
+                            cx.notify();
+                            return false;
+                        }
+                        press.stage = stage;
+                        cx.notify();
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn cancel_press(&mut self, ask: usize, option: i64, cx: &mut Context<Self>) {
+        if self
+            .card
+            .press
+            .as_ref()
+            .is_some_and(|p| (p.row.1, p.row.2) == (ask, option))
+        {
+            self.card.press = None;
+            cx.notify();
+        }
+    }
+
+    fn hold_label(&self, ask: usize, option: i64) -> Option<&'static str> {
+        let press = self.card.press.as_ref()?;
+        if press.thread != self.thread_id
+            || self.card.seq != Some(press.row.0)
+            || (press.row.1, press.row.2) != (ask, option)
+        {
+            return None;
+        }
+        match press.stage {
+            HoldStage::Holding => Some("Hold…"),
+            HoldStage::Almost => Some("Keep holding…"),
+            HoldStage::Ready => Some("Release for Next"),
+            _ => None,
+        }
+    }
+
     fn ask_click_answer(
         &mut self,
         ask: usize,
         option: i64,
-        clicks: usize,
+        event: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.click_answer(ask, option, clicks, window, cx);
+        self.click_answer(ask, option, event, window, cx);
     }
 
     fn ask_row_key(&self, ask: usize, row: usize, own: bool) -> Option<SharedString> {

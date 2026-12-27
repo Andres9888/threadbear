@@ -333,7 +333,21 @@ pub enum RowClick {
     Pick,
     /// Picks it if it isn't picked, then sends as Return does.
     Send,
+    SendNext,
     Nothing,
+}
+
+pub fn answer_release(
+    clicks: usize,
+    same_row: bool,
+    answer: i64,
+    held: std::time::Duration,
+) -> RowClick {
+    if clicks == 1 && answer != OWN_ANSWER && held >= std::time::Duration::from_millis(600) {
+        RowClick::SendNext
+    } else {
+        row_click(clicks, same_row, answer)
+    }
 }
 
 /// The mouse's part (Andres's pick, 24 Dec 2026): a double-click on an answer
@@ -352,6 +366,18 @@ pub fn row_click(clicks: usize, same_row: bool, answer: i64) -> RowClick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holding_a_regular_answer_advances_only_on_a_single_press() {
+        use std::time::Duration;
+        let press =
+            |count, answer, ms| answer_release(count, true, answer, Duration::from_millis(ms));
+        assert_eq!(press(1, 0, 599), RowClick::Pick);
+        assert_eq!(press(1, 0, 600), RowClick::SendNext);
+        assert_eq!(press(1, OWN_ANSWER, 800), RowClick::Pick);
+        assert_eq!(press(2, 0, 800), RowClick::Send);
+        assert_eq!(press(3, 0, 800), RowClick::Nothing);
+    }
 
     #[test]
     fn a_double_click_sends_the_answer_it_started_on() {

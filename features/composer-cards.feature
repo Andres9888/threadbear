@@ -75,6 +75,23 @@ Feature: The open card in the composer
     When I press answer 2 of ask 1 on the card
     Then ask 1 on the card is answered "Keep testing"
 
+  @card.hold
+  Scenario: Moving during a hold leaves the existing answer picked
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    And I click answer 2 of ask 1 on the card
+    And I move across answer 2 of ask 1 during a hold
+    Then ask 1 on the card is answered "Keep testing"
+    And the transcript doesn't show my message "Ship the depth cutout prototype?"
+
+  @card.hold
+  Scenario: Holding an answer goes to the unanswered question before sending
+    When I open the thread "Ship the beta to TestFlight"
+    And I hold answer 1 of ask 1 on the card and release it
+    Then ask 1 on the card is answered "done"
+    And the card in the composer asks "2. Check who gets the beta"
+    And the transcript doesn't show my message "1. Accept the new agreement in App Store Connect"
+
   # Andres, 24 Dec 2026: a double-click picks the answer and sends it.
   @card.doubleclick
   Scenario: A double-click on an answer sends it

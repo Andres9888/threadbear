@@ -441,6 +441,8 @@ unseen). Once you reply, the card goes.
 
 Each answer on a Needs you card has its own row. The line underneath
 explains what happens if you pick it. Older cards may have only the answer.
+Hold an answer for 0.6 seconds and release it to send and open the next decision.
+If this card still has unanswered questions, it opens the next one first.
 Click a row to tick it. Your picks go with your next message. Double-click a
 row to pick that answer and send it at once, as Return would: with other asks
 still open it goes on to the next one instead, and the last one's double-click
