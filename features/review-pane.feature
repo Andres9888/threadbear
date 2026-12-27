@@ -125,6 +125,22 @@ Feature: A design review beside its thread
     Then the answer tray's Send says "Send"
 
   @review.tabs
+  Scenario: A narrow review keeps the question menu and second pick in reach
+    Given the window is 900 points wide
+    When I press "Compare 4 images"
+    And I choose "Decide later" for "Account" in the answer tray
+    Then the answer tray says "Account · Decide later" and "Fallback · Pick one"
+    When I tick "B · One picker" in the review beside the thread
+    Then the answer tray says "Account · One picker" and "Fallback · Pick one"
+    When the window is 1150 points wide
+    And I press "=" with "cmd"
+    And I press "=" with "cmd"
+    Then the zoom is 125 percent
+    When I show "C · Account pools" in the review beside the thread
+    And I choose "Decide later" for "Fallback" in the answer tray
+    Then the answer tray's Send says "Send"
+
+  @review.tabs
   Scenario: Both answers go as one reply from the tray
     When I press "Compare 4 images"
     And I tick "B · One picker" in the review beside the thread

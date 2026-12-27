@@ -89,14 +89,10 @@ const TRAY_ROW_FIXED: f32 =
 
 /// How big a tray picture is in a pane this wide: full size while two fit
 /// beside the label at its least, else as narrow as it takes, down to
-/// `TRAY_THUMB_MIN_WIDTH`, the same shape. 0 (not drawn yet) is full size.
+/// `TRAY_THUMB_MIN_WIDTH`, the same shape. Start at the minimum until measured.
 fn tray_thumb_size(pane_width: f32) -> (f32, f32) {
     let room = (pane_width - TRAY_ROW_FIXED - TRAY_THUMB_GAP) / 2.;
-    let w = if pane_width <= 0. {
-        TRAY_THUMB.0
-    } else {
-        room.clamp(TRAY_THUMB_MIN_WIDTH, TRAY_THUMB.0)
-    };
+    let w = room.clamp(TRAY_THUMB_MIN_WIDTH, TRAY_THUMB.0);
     (w, (w * TRAY_THUMB.1 / TRAY_THUMB.0).round())
 }
 const NOTE_PLACEHOLDER: &str = "Add a note for the agent…";
@@ -1451,8 +1447,15 @@ impl ReviewPane {
         // another Mac's review.
         let can_say = pending && !self.is_remote;
         let current = review.options[self.option].question.clone();
+        // Once even two minimum-size pictures would push the menu out
+        // of the pane, keep it next to the question above the pictures.
+        let width = f32::from(self.drawn.get().1.size.width) / style::zoom_scale();
+        let stacked = width < TRAY_ROW_FIXED + 2. * TRAY_THUMB_MIN_WIDTH + TRAY_THUMB_GAP;
+        let thumb = tray_thumb_size(width);
         let mut list = v_flex()
             .id("review-tray-rows")
+            .min_h_0()
+            .overflow_y_scroll()
             .track_focus(&self.tray_focus)
             .on_key_down(cx.listener(Self::tray_key));
         for (row_ix, (q, indices)) in self.tray_rows().into_iter().enumerate() {
@@ -1465,6 +1468,7 @@ impl ReviewPane {
                 .w(px(TRAY_LABEL_WIDTH))
                 .flex_shrink(1.)
                 .min_w(px(TRAY_LABEL_MIN_WIDTH))
+                .when(stacked, |s| s.flex_1().min_w_0())
                 .child(
                     div()
                         .line_clamp(2)
@@ -1491,11 +1495,14 @@ impl ReviewPane {
                     )
                 });
             let shown = indices.len().min(2) as f32;
-            let thumb = tray_thumb_size(f32::from(self.drawn.get().1.size.width));
             let mut thumbs = h_flex()
                 .id(("review-tray-thumbs", row_ix))
                 .flex_1()
-                .min_w(px(shown * thumb.0 + (shown - 1.).max(0.) * TRAY_THUMB_GAP))
+                .when(stacked, |s| s.w_full().flex_none().min_w_0())
+                .when(!stacked, |s| {
+                    // Round each part just as the pictures and gap do at zoom.
+                    s.min_w(px(thumb.0) * shown + px(TRAY_THUMB_GAP) * (shown - 1.).max(0.))
+                })
                 .gap(px(TRAY_THUMB_GAP))
                 // The pictures stay level when only some titles take two lines.
                 .items_start()
@@ -1504,8 +1511,9 @@ impl ReviewPane {
                 thumbs = thumbs
                     .child(self.render_tray_thumb(index, thumb, &review, &draft, pending, cx));
             }
-            let mut line = h_flex()
+            let line = h_flex()
                 .id(("review-tray-row", row_ix))
+                .flex_none()
                 .group(group.clone())
                 .w_full()
                 .items_center()
@@ -1514,17 +1522,23 @@ impl ReviewPane {
                 .pr(px(6.))
                 .py(px(2.))
                 .rounded(px(10.))
-                .when(active, |s| s.bg(p.hover))
-                .child(label)
-                .child(thumbs);
-            if let (Some(q), true) = (q.as_deref(), can_say) {
+                .when(active, |s| s.bg(p.hover));
+            let more = if let (Some(q), true) = (q.as_deref(), can_say) {
                 let set = answer
                     .as_ref()
                     .is_some_and(|a| matches!(a, TrayAnswer::None | TrayAnswer::Later));
-                line =
-                    line.child(self.render_tray_more(q, row_ix, active || set, &draft, group, cx));
-            }
-            list = list.child(line);
+                Some(self.render_tray_more(q, row_ix, active || set, &draft, group, cx))
+            } else {
+                None
+            };
+            list = list.child(if stacked {
+                line.flex_col()
+                    .gap(px(2.))
+                    .child(h_flex().w_full().gap(px(6.)).child(label).children(more))
+                    .child(thumbs)
+            } else {
+                line.child(label).child(thumbs).children(more)
+            });
         }
         // The note and Send, while there's an answer to send.
         let footer = (review.is_pending() || self.session.submitting()).then(|| {
@@ -1559,6 +1573,7 @@ impl ReviewPane {
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_tray(cx)));
             h_flex()
+                .flex_none()
                 .w_full()
                 .gap(px(8.))
                 .items_center()
@@ -1587,8 +1602,13 @@ impl ReviewPane {
                 ))
                 .child(send)
         });
-        div()
+        // Scroll only the questions so long reviews leave room for
+        // the preview above and the note and Send below.
+        v_flex()
             .flex_none()
+            .max_h(relative(0.65))
+            .px(px(6.))
+            .py(px(4.))
             .mx(px(style::COMPOSER_PADDING))
             .mt(px(4.))
             .mb(px(20.))
@@ -1604,7 +1624,8 @@ impl ReviewPane {
                     .border(px(0.5))
                     .border_color(p.hairline),
             )
-            .child(v_flex().px(px(6.)).py(px(4.)).child(list).children(footer))
+            .child(list)
+            .children(footer)
             .into_any_element()
     }
 
@@ -2068,12 +2089,16 @@ impl Render for ReviewPane {
             .unwrap_or((false, String::new(), self.is_remote));
         self.is_remote = is_remote;
         let drawn = self.drawn.clone();
+        let has_tray = self.uses_tray();
         let track_drawn = move || {
             let drawn = drawn.clone();
             canvas(
                 move |bounds, window, _| {
                     // A drag's dimmed copy of the panel places nothing.
                     if window.element_opacity() >= 0.999 {
+                        if has_tray && drawn.get().1.size.width != bounds.size.width {
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
                         drawn.set((crate::web_panels::frame_now(), bounds));
                     }
                 },
@@ -2842,7 +2867,7 @@ mod tests {
 
     #[test]
     fn tray_pictures_are_full_size_where_two_fit_and_narrow_in_a_narrow_pane() {
-        assert_eq!(tray_thumb_size(0.), TRAY_THUMB);
+        assert_eq!(tray_thumb_size(0.).0, TRAY_THUMB_MIN_WIDTH);
         assert_eq!(tray_thumb_size(520.), TRAY_THUMB);
         // CI's pane, about 300 pt: two pictures still fit beside the label.
         let (w, h) = tray_thumb_size(300.);
