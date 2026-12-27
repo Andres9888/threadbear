@@ -859,6 +859,9 @@ computer until you paste it somewhere.
 Deleting threads or missing a day never takes a square away. The iPhone app, the
 Android app and the website don't have the quilt.
 
+To do without it, put `"experiments": { "quilt": false }` in `runner.json`. It's
+read as the runner starts. Squares you've earned are kept.
+
 #### Live pages
 
 The app keeps one list of every HTML page an agent has shown you in a reply or

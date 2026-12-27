@@ -17,7 +17,8 @@ Params: `{ threads?: number }`, how many threads the app counts across every
 runner, samples left out. This runner only holds its own, so the thread-count
 squares go by the highest number it has ever been given or counted.
 
-Answers `{ on: false }` on a cloud box, which has no one at it, otherwise a
+Answers `{ on: false }` on a cloud box, which has no one at it, and where
+`runner.json` has `"experiments": { "quilt": false }`. Otherwise a
 **Quilt**:
 
 ```json

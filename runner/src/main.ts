@@ -73,7 +73,7 @@ import { fillTask, tagExamples } from './task-autofill.ts';
 import { askAboutTask, TASK_ASK_SYSTEM } from './task-ask.ts';
 import { parseView, viewContext } from './task-views.ts';
 import { prStates } from './github-pr.ts';
-import { Quilt, quiltMethods } from './quilt.ts';
+import { Quilt, quiltMethods, quiltSwitchedOff } from './quilt.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage, type LivePagesDeps } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { SharedConnectors } from './shared-connectors.ts';
@@ -1654,12 +1654,13 @@ async function main(): Promise<void> {
   // Pages an agent shows (a reply's ![title](page.html), a pinned .html)
   // go on the Live pages list with their thread, opened or not.
   wireLivePages(runner, livePages, livePagesOn);
-  // The quilt's squares (quilt.ts). Not in a box, which has no one at it.
+  // The quilt's squares (quilt.ts). Not in a box, which has no one at it,
+  // or where runner.json switches it off.
   const quilt = new Quilt({
     file: path.join(cfg.home, 'quilt.json'),
     clock: realClock,
     log,
-    on: !box,
+    on: !box && !quiltSwitchedOff(cfg.home),
     threads: () => [...runner.threads.values()].map((t) => t.rec),
     eventsFile: (id) => path.join(store.threadDir(id), 'events.ndjson'),
     inboxCount: () => runner.inboxCount(),

@@ -20,6 +20,7 @@ import type { RemoteThreads } from './thread-index.ts';
 import type { ThreadRecord } from './store.ts';
 import { ErrorCode, RpcError, type Account } from './protocol.ts';
 import { fromMike } from './runner/messages.ts';
+import { peekRunnerJson } from './config.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
 import { inboxStep, NEW_WATCH } from './inbox-empty.ts';
 import { findFirsts, fromAway, writesPlugin } from './quilt-scan.ts';
@@ -206,11 +207,18 @@ export type QuiltAnswer =
 // thread the user brought back from the archive.
 export type QuiltMoment = 'moved' | 'shared' | 'merged' | 'revived';
 
+// Ours, not Mike's: his 27 Dec release made the quilt standard with no switch.
+// `"experiments": { "quilt": false }` in runner.json, from when it was one,
+// still turns it off here. Only a plain false does. Read as the runner starts.
+export function quiltSwitchedOff(home: string): boolean {
+  return peekRunnerJson(home).experiments?.quilt === false;
+}
+
 export type QuiltDeps = {
   file: string;
   clock: Clock;
   log: Logger;
-  // False on a cloud box, which has no one at it.
+  // False on a cloud box, which has no one at it, and where it's switched off.
   on: boolean;
   threads: () => readonly QuiltThread[];
   eventsFile: (threadId: string) => string;

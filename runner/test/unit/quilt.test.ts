@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
-import { moveSquare, Quilt, quiltMethods, workOut, type QuiltDeps, type QuiltAnswer, type QuiltThread } from '../../src/quilt.ts';
+import { moveSquare, Quilt, quiltMethods, quiltSwitchedOff, workOut, type QuiltDeps, type QuiltAnswer, type QuiltThread } from '../../src/quilt.ts';
 import type { Notification, ThreadActivity } from '../../src/runner.ts';
 import type { Account, PersistedEvent } from '../../src/protocol.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -152,6 +152,20 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
   return Object.assign(s, { quilt, make, m, get, square, tell, event, turnEnd, saved: () => JSON.parse(fs.readFileSync(file, 'utf8')) });
 }
 const settle = () => new Promise((r) => setImmediate(r));
+
+test("quilt: runner.json's old switch still turns it off, and only a plain false does", () => {
+  const home = tmpDir();
+  const says = (json: object) => fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify(json));
+  assert.equal(quiltSwitchedOff(home), false, 'no runner.json');
+  says({ experiments: { archive: true } });
+  assert.equal(quiltSwitchedOff(home), false, 'on unless it says');
+  says({ experiments: { quilt: true } });
+  assert.equal(quiltSwitchedOff(home), false);
+  says({ experiments: { quilt: 'no' } });
+  assert.equal(quiltSwitchedOff(home), false, 'only a true or false counts');
+  says({ experiments: { quilt: false } });
+  assert.equal(quiltSwitchedOff(home), true);
+});
 
 test('quilt: off, as on a cloud box, it answers only that and records nothing', async () => {
   const s = setup({ on: false, threads: many(100, local(3)), idle: 9e9 });
