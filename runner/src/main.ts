@@ -2212,7 +2212,7 @@ async function main(): Promise<void> {
   });
   // The New task box's automatic fields, from the Mac (tasks.create) and
   // from the phone (a heard row's autoFill, API 153), filled in by the model.
-  taskStore.setAutoFill((task, fields) =>
+  taskStore.setAutoFill((task, fields, canFillDue) =>
     fillTask({
       generate: (p) => models.generate(p),
       find: (id) => taskStore.find(id),
@@ -2227,6 +2227,7 @@ async function main(): Promise<void> {
         return cwd !== undefined && models.isPrivateFolder(cwd);
       }),
       cwd: (t) => projects.find(t.projectId)?.folders[0],
+      canFillDue,
       alwaysDue: () => peekRunnerJson(cfg.home).tasks?.alwaysDue === true,
     }, task, fields)
       .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) })));

@@ -2085,12 +2085,13 @@ its list, priority, tags, due date and kind as the New task box does (a
 new title only for a long one cut short). Set a new hash to turn an old
 key off.
 
-With `"tasks": { "alwaysDue": true }` in runner.json, every unfiled task
-saved with its due date on automatic (from the box or a shortcut) gets a
-date even when your words name none: the soonest sensible day (today or
-tomorrow for a quick message or call, the coming weekend for chores and
-errands), or the coming weekend if the model can't say (Saturday, or Sunday
-when it's Saturday). Ideas stay undated.
+With `"tasks": { "alwaysDue": true }` in runner.json, every task you save
+with its due date on automatic gets a date, including project tasks and
+tasks added by shortcut. Name a day or let Threadbear pick one. It gives
+you eight weeks to revisit an idea, picks today or tomorrow for quick calls
+and uses the coming weekend for chores. If the model can't choose, tasks
+on Ideas still get eight weeks and other tasks get the coming weekend
+(Saturday, or Sunday if today is Saturday).
 
 Open a task to read its changes and comments together. On desktop, each
 entry shows how long ago it happened. Hover over the time for the exact

@@ -41,7 +41,7 @@ export type TaskClosing = { threadId: string; on: boolean; was?: OpenTaskState; 
 // this runner only, like a closing note.
 export type AutoField = (typeof TASK_AUTO_FIELDS)[number];
 // Fills a saved task's automatic fields in (task-autofill.ts fillTask).
-export type AutoFill = (task: ProjectTask, fields: AutoField[]) => unknown;
+export type AutoFill = (task: ProjectTask, fields: AutoField[], canFillDue: () => boolean) => unknown;
 function autoFields(v: unknown): AutoField[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (!Array.isArray(v) || v.some((f) => typeof f !== 'string' || !(TASK_AUTO_FIELDS as readonly string[]).includes(f))) throw bad(`autoFields is a list of ${TASK_AUTO_FIELDS.join(', ')}.`);
@@ -265,6 +265,9 @@ export class ProjectTaskStore {
   // The fields the model is filling in right now (task-autofill.ts): the
   // app greys them out until they land. Not saved: a restart drops the fill.
   private autoFilling = new Map<string, AutoField[]>();
+  // A late answer can still supply the date after the UI stops waiting.
+  // A manual edit cancels that request even if the date is cleared again.
+  private dueRequests = new Map<string, symbol>();
   private fill?: AutoFill;
   // Tasks the phone saved with autoFields (the row's `autoFill`, API 153)
   // whose fill has started, with the rev their row last asked at (null once
@@ -454,7 +457,14 @@ export class ProjectTaskStore {
     const end = () => setTimeout(() => this.endAutoFilling(task.id), 0);
     const giveUp = setTimeout(end, AUTO_FILL_GIVE_UP_MS);
     giveUp.unref?.();
-    void Promise.resolve(fill(task, auto)).catch(() => undefined).finally(() => { clearTimeout(giveUp); end(); });
+    const request = Symbol();
+    if (filling.includes('due')) this.dueRequests.set(task.id, request);
+    const canFillDue = () => this.dueRequests.get(task.id) === request;
+    void Promise.resolve(fill(task, auto, canFillDue)).catch(() => undefined).finally(() => {
+      if (canFillDue()) this.dueRequests.delete(task.id);
+      clearTimeout(giveUp);
+      end();
+    });
   }
 
   // The model has answered, or given up: whatever it didn't fill stays as
@@ -490,6 +500,7 @@ export class ProjectTaskStore {
   // True when that changed what the task shows.
   private forgetAutoFields(id: string, edited: readonly AutoField[]): boolean {
     let noted = false;
+    if (edited.includes('due')) this.dueRequests.delete(id);
     // A fill a restart cut short, still to start again: not for these.
     const resume = this.resumeFills.get(id);
     if (resume) {
@@ -941,6 +952,7 @@ export class ProjectTaskStore {
       this.closing.delete(t.id);
       this.autoFilled.delete(t.id);
       this.autoFilling.delete(t.id);
+      this.dueRequests.delete(t.id);
       this.fillsHeard.delete(t.id);
       this.resumeFills.delete(t.id);
       this.held.delete(t.id);

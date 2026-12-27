@@ -1495,9 +1495,9 @@ test('the fallback due date is the coming weekend, in local time', () => {
   assert.equal(weekendDue(Date.parse('2026-12-19T00:01:00')), '2026-12-20');
 });
 
-// runner.json tasks.alwaysDue: every personal task saved with due on
-// automatic gets a date, except an idea (Mike, 19 Dec 2026).
-test('with alwaysDue, a personal task always gets a due date, but not an idea, and the model failing still gives one', async () => {
+// runner.json tasks.alwaysDue: every open task saved with due on
+// automatic gets a date, including parked ideas and project work.
+test('with alwaysDue, Ideas get review dates and project tasks get dates even if the model fails', async () => {
   const { store } = make({ workspace: true });
   const rpc = taskMethods(store, { autoFill: () => {} });
   const add = (title: string, extra: Record<string, unknown> = {}) => (rpc['tasks.create']({ title, autoFields: ['list', 'tags', 'due'], ...extra }) as { task: ProjectTask }).task;
@@ -1544,16 +1544,20 @@ test('with alwaysDue, a personal task always gets a due date, but not an idea, a
   await fillTask(deps, both, ['list', 'tags', 'due']);
   assert.match(prompts.at(-1)!, /Call the plumber\n\nabout the leak/);
 
-  // An idea stays undated: put on Ideas by the model, or there already.
+  // An idea gets a review date whether the model files it or it was already parked.
   answer = '{"list":"Ideas","due":null}';
   const idea = add('Maybe learn the banjo');
-  assert.deepEqual(await fillTask(deps, idea, ['list', 'tags', 'due']), ['list']);
+  assert.deepEqual(await fillTask(deps, idea, ['list', 'tags', 'due']), ['list', 'due']);
   assert.equal(store.get(idea.id)!.list, 'Ideas');
-  assert.equal(due(idea), undefined);
+  assert.equal(due(idea), '2027-02-12');
   answer = '{"due":null}';
   const parked = add('A shed with a green roof', { list: 'Ideas' });
-  assert.equal(await fillTask(deps, parked, ['tags', 'due']), undefined);
-  assert.equal(due(parked), undefined);
+  assert.deepEqual(await fillTask(deps, parked, ['tags', 'due']), ['due']);
+  assert.equal(due(parked), '2027-02-12');
+  answer = '{"list":"Ideas","due":"2027-01-05"}';
+  const named = add('Think about banjo lessons on January 5');
+  await fillTask(deps, named, ['list', 'due']);
+  assert.equal(due(named), '2027-01-05');
 
   // The model out of room, unreadable, or throwing: still the fallback.
   for (const failure of [undefined, 'Sure! Saturday sounds good.', new Error('cli crashed')]) {
@@ -1574,20 +1578,41 @@ test('with alwaysDue, a personal task always gets a due date, but not an idea, a
   store.update(mine.id, { due: '2027-01-05', by: 'you' });
   assert.equal(await fillTask(deps, mine, ['list', 'tags', 'due']), undefined);
   assert.equal(due(mine), '2027-01-05');
+  // The UI giving up on a slow model is different from clearing the date.
+  for (const clear of [false, true]) {
+    let canFillDue!: () => boolean;
+    let finish!: () => void;
+    const slow = taskMethods(store, { autoFill: (_task, _fields, allowed) => {
+      canFillDue = allowed;
+      return new Promise<void>((resolve) => { finish = resolve; });
+    } });
+    const { task } = slow['tasks.create']({ title: 'Maybe buy a tent', list: 'Ideas', autoFields: ['due'] }) as { task: ProjectTask };
+    store.endAutoFilling(task.id);
+    if (clear) {
+      store.update(task.id, { due: '2027-01-05', by: 'you' });
+      store.update(task.id, { due: null, by: 'you' });
+    }
+    await fillTask({ ...deps, canFillDue }, task, ['due']);
+    finish();
+    assert.equal(due(task), clear ? undefined : '2027-02-12');
+  }
   const picked = add('Pay the window cleaner', { due: '2026-12-22', autoFields: ['list', 'tags'] });
   assert.equal(await fillTask(deps, picked, ['list', 'tags']), undefined);
   assert.equal(due(picked), '2026-12-22');
 
-  // A project's task, or the setting off, keeps the plain rule: no date
-  // unless the words name one, and a failed model changes nothing.
+  answer = new Error('unavailable');
   const work = add('Tidy the uploader logs', { projectId: 'p1' });
-  assert.equal(await fillTask(deps, work, ['list', 'tags', 'due']), undefined);
-  assert.doesNotMatch(systems.at(-1)!, /always a date/);
-  assert.equal(due(work), undefined);
+  assert.deepEqual(await fillTask(deps, work, ['list', 'tags', 'due']), ['due']);
+  assert.match(systems.at(-1)!, /always a date/);
+  assert.equal(due(work), '2026-12-19');
+
+  // Without the setting, only date tasks when the words name a day.
   on = false;
+  answer = '{"due":null}';
   const off = add('Mow the lawn');
   assert.equal(await fillTask(deps, off, ['list', 'tags', 'due']), undefined);
   assert.equal(due(off), undefined);
+  assert.doesNotMatch(systems.at(-1)!, /always a date/);
   answer = new Error('cli crashed');
   await assert.rejects(fillTask(deps, add('Wash the car'), ['due']), /cli crashed/, 'with nothing to fall back on, a throw goes to main.ts as before');
 });
