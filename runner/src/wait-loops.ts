@@ -268,7 +268,7 @@ function sleepInLoop(command: string): number {
 }
 
 // Whether a command sits watching one of the session's own running jobs.
-export function pollsOwnJob(command: string, jobs: OwnJob[]): boolean {
+function pollsOwnJob(command: string, jobs: OwnJob[]): boolean {
   const names = (text: string) => jobs.some((j) => text.includes(j.id) || j.files.some((f) => namesFile(text, f)));
   if (!names(command)) return false;
   if (sleepInLoop(command) >= OWN_JOB_POLL) return true;
