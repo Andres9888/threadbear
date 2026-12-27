@@ -288,6 +288,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `card.returnflow` | Return flow | Next unanswered, ⌘Return sends, beep when stuck | Key handling, with the beep sharing the ding's audio in `settings.general`. | build | S | `TranscriptController` |
 | `card.answers` | Answer and follow-up state | Picks persisted until sent, ticked items sent with words | Port the logic. | build | M | `AppModel+ThreadActions`, `Decisions` |
 | `card.doubleclick` | Double-click an answer to send it | None in the Swift app | One click picks, a second straight after sends, or goes to the next open ask when one is left (`row_click` in `threadbear_core::decision_keys`, `click_answer` in `composer_card.rs`). GPUI only. | build | S | none |
+| `card.hold` | Hold an answer to send and open the next decision | None in the Swift app | Hold for 0.6 seconds and release to use Next. Moving away cancels the hold. Unanswered questions on this card come first (`composer_card.rs`). GPUI only. | build | S | none |
 | `card.keys` | Answering with the number keys | None in the Swift app | With the message box empty and the card on screen, 1 to 9 pick an answer of the ask in front and 0 is Something else, each shown at the end of its row (`threadbear_core::card_keys`, `composer_card.rs` `number_key`). GPUI only. | build | S | none |
 | `card.opencomparison` | Open comparison from card | Button opens the review | Drawn. | build | S | `TranscriptController` |
 
