@@ -133,6 +133,10 @@ function make(opts: { source?: () => TasksSource | undefined; home?: string; on?
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
+// For what a busy machine can take longer over than settle.
+async function until(f: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !f(); i++) await settle();
+}
 
 // Ready tasks (taken out 27 Dec 2026) kept hints in tasks.json under `ready`
 // and dismissed them with tasks.update's `dismissReady`.
@@ -1227,7 +1231,7 @@ test('a task shows the fields the model is still filling, from its first update 
   assert.deepEqual((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, ['title', 'due']);
 
   answer();
-  await settle();
+  await until(() => !(store.forDisplay(store.get(task.id)!) as Shown).autoFilling);
   assert.equal((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, undefined);
   assert.equal(shownIn(task.id).at(-1), undefined, 'an update says it is done');
 
@@ -1235,7 +1239,7 @@ test('a task shows the fields the model is still filling, from its first update 
   const failing = taskMethods(store, { autoFill: () => Promise.reject(new Error('boom')) });
   const short = failing['tasks.create']({ title: 'Call the bank', autoFields: ['title', 'due'] }) as { task: Shown };
   assert.deepEqual(short.task.autoFilling, ['due']);
-  await settle();
+  await until(() => !(store.forDisplay(store.get(short.task.id)!) as Shown).autoFilling);
   assert.equal((store.forDisplay(store.get(short.task.id)!) as Shown).autoFilling, undefined);
 
   // Nothing automatic, or no model: nothing shows as filling.

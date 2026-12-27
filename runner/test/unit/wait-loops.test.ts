@@ -74,29 +74,38 @@ test('the reason keeps a job the turn started apart from a wait on something out
   assert.doesNotMatch(WAIT_LOOP_REASON.slice(outside), /landing/);
 });
 
-// CPU time of fn, the best of up to five runs while it's over limit: the
-// clock alone fails on a busy machine (a Linux follower's update build took
-// 78 ms, 18 Nov; Ville's Mac at a load of 37 took 169 ms, 20 Nov), and a
-// quadratic read of these inputs would take seconds.
-function cpuMs(fn: () => void, limit: number): number {
-  let ms = Infinity;
-  for (let i = 0; i < 5 && ms >= limit; i++) {
-    const t = process.cpuUsage();
-    fn();
-    const d = process.cpuUsage(t);
-    ms = Math.min(ms, (d.user + d.system) / 1000);
+// CPU time of fn: the clock alone fails on a busy machine (a Linux follower's
+// update build took 78 ms, 18 Nov; Ville's Mac at a load of 37, 169 ms, 20 Nov).
+function cpuMs(fn: () => void): number {
+  const t = process.cpuUsage();
+  fn();
+  const d = process.cpuUsage(t);
+  return (d.user + d.system) / 1000;
+}
+
+// Fails unless fn's time grows in line with n. Under `limit` passes at once;
+// over it, a slow core (an update build at background priority on an M1's
+// efficiency cores took over 250 ms, 27 Dec) is told from a slow read by a
+// quarter of the input: about 4 times the time when linear, 16 when quadratic.
+function assertLinear(fn: (n: number) => void, n: number, what: string, limit = 250): void {
+  let big = Infinity;
+  let small = Infinity;
+  for (let i = 0; i < 5; i++) {
+    big = Math.min(big, cpuMs(() => fn(n)));
+    if (big < limit) return;
+    small = Math.min(small, cpuMs(() => fn(n / 4)));
+    if (big < small * 8) return;
   }
-  return ms;
+  assert.fail(`${what}: ${big} ms of CPU, ${small} ms for a quarter of it`);
 }
 
 test('a long command is read in linear time', () => {
   // 10 KB of unclosed loops took 300 ms with the first regex (Codex's review).
-  const big = 'while x; do '.repeat(5000);
-  const ms = cpuMs(() => {
+  assertLinear((n) => {
+    const big = 'while x; do '.repeat(n);
     isWaitCommand(big);
     isWaitCommand(big + ' sleep 5');
-  }, 500);
-  assert.ok(ms < 500, `took ${ms} ms of CPU`);
+  }, 5000, 'unclosed loops', 500);
 });
 
 test('the reason says to poll on a cron, never a one-off that would drop the wait', () => {
@@ -122,9 +131,7 @@ test('foreground timers are refused; quick polls and CI watches in the turn are 
 });
 
 test('many gh pr checks without --watch are read in linear time', () => {
-  const big = 'gh pr checks '.repeat(4000);
-  const ms = cpuMs(() => isWaitCommand(big), 250);
-  assert.ok(ms < 250, `took ${ms} ms of CPU`);
+  assertLinear((n) => isWaitCommand('gh pr checks '.repeat(n)), 4000, 'gh pr checks');
 });
 
 test('round 3: here-strings, bash -lc, ssh commands, substitutions, quoted lengths, printed text in a script', () => {
@@ -141,9 +148,7 @@ test('round 3: here-strings, bash -lc, ssh commands, substitutions, quoted lengt
 });
 
 test('a long line before a heredoc is read in linear time', () => {
-  const big = 'true;'.repeat(8000) + 'cat <<EOF\nx\nEOF';
-  const ms = cpuMs(() => isWaitCommand(big), 250);
-  assert.ok(ms < 250, `took ${ms} ms of CPU`);
+  assertLinear((n) => isWaitCommand('true;'.repeat(n) + 'cat <<EOF\nx\nEOF'), 8000, 'a long line');
 });
 
 // Commands from the week to 27 Dec 2026, when the mark was on most of them.
@@ -179,10 +184,9 @@ test("the files a command writes are read from its redirects and tee", () => {
 });
 
 test('a huge command full of heredoc marks is read in linear time', () => {
-  const big = '<<a '.repeat(100_000);
-  assert.ok(cpuMs(() => shellCode(big), 250) < 250);
-  for (const c of ['\n'.repeat(300_000), ' '.repeat(300_000), 'while '.repeat(60_000), '; '.repeat(150_000)]) {
-    assert.ok(cpuMs(() => denyWaitLoop('Bash', { command: `${c}x bjob12345` }, [{ id: 'bjob12345', files: [] }]), 250) < 250, JSON.stringify(c.slice(0, 6)));
+  assertLinear((n) => shellCode('<<a '.repeat(n)), 100_000, 'heredoc marks');
+  for (const [c, n] of [['\n', 300_000], [' ', 300_000], ['while ', 60_000], ['; ', 150_000]] as const) {
+    assertLinear((k) => denyWaitLoop('Bash', { command: `${c.repeat(k)}x bjob12345` }, [{ id: 'bjob12345', files: [] }]), n, JSON.stringify(c));
   }
 });
 

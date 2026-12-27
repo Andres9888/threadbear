@@ -68,6 +68,10 @@ function setup(values: string[] = []) {
     scrub: (t) => redactSecrets(known.mask(t)).text,
     maskSpans: (t, b, a) => known.maskSpans(t, b, a),
   });
+  // All of a thread in one go: the 100 ms it has by default ran out part way
+  // on a slow Mac's update build (27 Dec).
+  const catchUp = index.catchUp.bind(index);
+  index.catchUp = (id, cuts, maxMs = 60_000) => catchUp(id, cuts, maxMs);
   return { home, threadsDir, index, known };
 }
 
