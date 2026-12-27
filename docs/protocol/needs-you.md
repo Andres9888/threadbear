@@ -211,7 +211,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   (`turn.completed`, the last ten turns or 10,000 events) that no message
   from Mike answered since (`unansweredItems`: a card answer naming the
   ask, a message with its words, or his pick in a show_options review the
-  ask links to; not the runner's, a schedule's or
+  ask links to; a rule card is left out, as it waits in Librarian and can be
+  settled there; not the runner's, a schedule's or
   another agent's, and nothing an edit cut out; items an earlier note
   already listed before a plain Done turn are dropped unless raised
   again later, as the agent saw them and judged them settled), leaving

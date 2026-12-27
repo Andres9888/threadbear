@@ -874,7 +874,7 @@ test('unansweredItems: cards Mike saw, less what he answered by card, words or a
   let seq = 0;
   const ev = (body: Record<string, unknown>) => ({ seq: ++seq, ts: '', threadId: 't', turnId: 'x', ...body }) as unknown as PersistedEvent;
   const done = (next: string[]) => ev({ type: 'turn.completed', turnId: 'x', outcome: 'completed', durationMs: 1, needs: 'nothing', next });
-  const asks = (list: { action: string; links?: { title: string; url: string }[] }[]) => ev({ type: 'turn.completed', turnId: 'x', outcome: 'completed', durationMs: 1, needs: 'you', asks: list });
+  const asks = (list: { action: string; links?: { title: string; url: string }[]; rule?: { title: string; add: string[] } }[]) => ev({ type: 'turn.completed', turnId: 'x', outcome: 'completed', durationMs: 1, needs: 'you', asks: list });
   const said = (text: string, extra: Record<string, unknown> = {}) => ev({ type: 'user.message', text, images: [], ...extra });
   const events = [
     done(['Email Peter the link', 'Load the rest of the photos']),
@@ -889,6 +889,8 @@ test('unansweredItems: cards Mike saw, less what he answered by card, words or a
   assert.deepEqual(unansweredItems(events), ['Email Peter the link', 'Send it to the list now?']);
   // A card answer names the ask; what the new card already carries isn't listed again.
   assert.deepEqual(unansweredItems([...events, said('x', { answers: [{ action: 'Send it to the list now?', answer: 'Wait' }] })], ['Email Peter the link']), []);
+  // A rule card can be settled in Librarian, with no message here to say so.
+  assert.deepEqual(unansweredItems([asks([{ action: 'Add this rule?', rule: { title: 'Add this rule?', add: ['- Be kind.'] } }])]), []);
 });
 
 test('unansweredItems: items an earlier project-step note listed before a Done turn are dropped unless raised again', () => {

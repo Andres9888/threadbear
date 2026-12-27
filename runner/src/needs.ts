@@ -1076,7 +1076,8 @@ function listedInEarlier(earlier: string, item: string): boolean {
 // Items an earlier project-step note already listed before a plain Done
 // turn are dropped unless raised again later: the agent saw them and
 // judged them settled (e.g. answered in other words, David Clark, 24 Nov).
-// What `now` already lists is left out.
+// A rule card isn't one: it waits in Librarian, and settling it there leaves
+// no message here (27 Dec 2026). What `now` already lists is left out.
 const plainKey = (t: string) => t.toLowerCase().replace(/\s+/g, ' ').trim();
 export function unansweredItems(events: PersistedEvent[], now: string[] = []): string[] {
   const { open } = readEarlierCards(events);
@@ -1133,7 +1134,7 @@ function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text:
       notedThisTurn = [];
       endCalls.clear();
       doneAfterNote = false;
-      const items = e.needs === 'you' ? (e.asks ?? []).map((a) => ({ text: a.action, asked: handsOverAStep([a]), reviews: (a.links ?? []).flatMap((l) => (l.url.startsWith('review:') ? [l.url.slice('review:'.length)] : [])) })) : e.needs === 'nothing' ? (e.next ?? []).map((t) => ({ text: t, asked: false, reviews: [] })) : [];
+      const items = e.needs === 'you' ? (e.asks ?? []).filter((a) => !a.rule).map((a) => ({ text: a.action, asked: handsOverAStep([a]), reviews: (a.links ?? []).flatMap((l) => (l.url.startsWith('review:') ? [l.url.slice('review:'.length)] : [])) })) : e.needs === 'nothing' ? (e.next ?? []).map((t) => ({ text: t, asked: false, reviews: [] })) : [];
       for (const item of items) {
         open.delete(plainKey(item.text));
         open.set(plainKey(item.text), item);
