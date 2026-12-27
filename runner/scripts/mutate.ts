@@ -50,6 +50,9 @@
 //                    themselves)
 //   --concurrency N  test files at once (default: up to 4)
 //   --times FILE     check.sh's test times, for picking tests before any ran
+//   --give-way DIR   stop as soon as a run that goes first waits for the host (a
+//                    mark held in DIR, scripts/host-turn.sh) and exit 75: a
+//                    later run with the same --night adds to its record
 //   --glue           after everything else, the process-starting glue too
 //   --redo           run files again though nothing they depend on changed
 import fs from 'node:fs';
@@ -482,11 +485,13 @@ export type MutantResult = {
 // One module's results. done: every sampled mutant was run. partial: the
 // time ran out, and the next run carries on. uncovered: no test file
 // reaches it. untestable: its tests fail with nothing changed (`why`).
+// had: the survivors on record when it began to be done again, until it's
+// done, so one found again on a later run isn't news.
 export type FileResult = {
   key: string; at: string; status: 'done' | 'partial' | 'uncovered' | 'untestable'; why?: string;
   // How many test files reach it, the ones run (and the nearest ones that
   // were too slow to), how many mutants were to run.
-  covering: number; tests: string[]; tooSlow?: string[]; mutants: number; results: MutantResult[];
+  covering: number; tests: string[]; tooSlow?: string[]; mutants: number; results: MutantResult[]; had?: string[];
 };
 // state.json, in the results folder: what's known of each module, and each
 // test file's time with nothing changed.
@@ -518,9 +523,13 @@ const listSurvivors = (state: State): Survivor[] =>
 
 // The survivors `after` has that `before` didn't: what a night found.
 export function listNewSurvivors(before: State, after: State): Survivor[] {
-  const had = new Set(listSurvivors(before).map((s) => `${s.file} ${s.sig}`));
-  return listSurvivors(after).filter((s) => !had.has(`${s.file} ${s.sig}`)).sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column);
+  const had = new Set(Object.entries(before.files).flatMap(([file, f]) => listKnownSurvivors(f).map((sig) => nameSurvivor({ file, sig }))));
+  return sortSurvivors(listSurvivors(after).filter((s) => !had.has(nameSurvivor(s))));
 }
+
+const nameSurvivor = (s: Pick<Survivor, 'file' | 'sig'>) => `${s.file} ${s.sig}`;
+const sortSurvivors = (list: Survivor[]) => list.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column);
+const listKnownSurvivors = (f: FileResult): string[] => [...new Set([...(f.had ?? []), ...f.results.filter((r) => r.outcome === 'survived').map((r) => r.sig)])];
 
 export type Settings = { cap: number; seed: number; budgetMs: number; slowestMs: number; line?: number };
 
@@ -698,14 +707,50 @@ function startTest(cwd: string, test: string, env: NodeJS.ProcessEnv, timeoutMs:
 export type Options = {
   source: string; scratch: string; results: string; files: string[];
   night?: string; minutes?: number; cap?: number; seed?: number; line?: number; budgetMs?: number; slowestMs?: number; concurrency?: number; times?: string; glue?: boolean; redo?: boolean; quiet?: boolean;
+  // The folder of marks to give way to, and how often to look in it.
+  giveWay?: string; lookEveryMs?: number;
 };
 export type RanFile = Counts & { file: string; status: FileResult['status']; why?: string; mutants: number; of: number; tests: number; covering: number; seconds: number };
 // A run's summary: nights/<date>/mutation.json. `totals` is everything on
-// record (a night only redoes what changed), `ran` what this run did.
+// record (a night only redoes what changed), `ran` what this run did. A
+// night that gave way partway is several runs, and this is all of them:
+// `gaveWay` says how many times it did.
 export type Night = {
-  version: 1; started: string; ended: string; commit: string; settings: Settings; stopped: 'finished' | 'out of time' | 'interrupted';
-  ran: RanFile[]; carried: number; totals: Counts; newSurvivors: Survivor[]; problems: string[];
+  version: 1; started: string; ended: string; commit: string; settings: Settings; stopped: 'finished' | 'out of time' | 'interrupted' | 'gave way';
+  ran: RanFile[]; carried: number; totals: Counts; newSurvivors: Survivor[]; problems: string[]; gaveWay?: number;
 };
+
+function readNight(dir: string): Night | undefined {
+  try {
+    const night = JSON.parse(fs.readFileSync(path.join(dir, 'mutation.json'), 'utf8')) as Night;
+    if (night.version === 1 && night.ran && night.newSurvivors && night.problems) return night;
+  } catch {
+    // none yet
+  }
+  return undefined;
+}
+
+// A run added to the ones before it the same night. A module both worked on
+// has one row, the later one: its counts take in what the earlier run found.
+function joinNights(earlier: Night, night: Night, state: State): Night {
+  const ran = new Map(earlier.ran.map((r) => [r.file, r]));
+  for (const r of night.ran) ran.set(r.file, { ...r, seconds: r.seconds + (ran.get(r.file)?.seconds ?? 0) });
+  const isNew = new Set([...earlier.newSurvivors, ...night.newSurvivors].map(nameSurvivor));
+  const gaveWay = (earlier.gaveWay ?? 0) + (night.gaveWay ?? 0);
+  return {
+    ...night, started: earlier.started, ran: [...ran.values()], carried: Math.max(earlier.carried, night.carried), ...(gaveWay ? { gaveWay } : {}),
+    newSurvivors: sortSurvivors(listSurvivors(state).filter((s) => isNew.has(nameSurvivor(s)))), problems: [...new Set([...earlier.problems, ...night.problems])],
+  };
+}
+
+// Whether a run that goes first is waiting for the host (a landing's check,
+// the app's update build, Mike's pendant transcriber).
+function isFirstWaiting(source: string, marks: string): boolean {
+  return spawnSync('/bin/bash', [path.join(source, 'scripts/host-turn.sh'), 'waiting', marks], { stdio: 'ignore', timeout: 10_000 }).status === 0;
+}
+// A mark has to be there this many looks in a row: a check that finds the
+// host free holds one for a moment too.
+const LOOKS_TO_GIVE_WAY = 2;
 
 export async function runMutation(options: Options): Promise<Night> {
   const started = new Date();
@@ -724,6 +769,9 @@ export async function runMutation(options: Options): Promise<Night> {
   const graph = buildReverseGraph(runnerDir, fs.globSync('test/unit/**/*.test.ts', { cwd: runnerDir }).map(slashed).sort());
   const state = readState(options.results);
   const before = structuredClone(state);
+  // What earlier runs of the same night did.
+  const earlier = options.night ? readNight(options.night) : undefined;
+  const ranEarlier = new Map(earlier?.ran.map((r) => [r.file, r.status]));
   const times = mergeTimes(readTimes(options.times), state.times);
   const save = () => writeJson(path.join(options.results, 'state.json'), state);
 
@@ -790,8 +838,26 @@ export async function runMutation(options: Options): Promise<Night> {
     interrupted = true;
     for (const stop of running) stop();
   };
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', interrupt);
+  // Partway through a mutant, not at its end: one that survives can take
+  // four minutes, and all that's lost is that one, which is run again.
+  let gaveWay = false;
+  let looks = 0;
+  const looking = options.giveWay === undefined ? undefined : setInterval(() => {
+    looks = isFirstWaiting(source, options.giveWay!) ? looks + 1 : 0;
+    if (looks < LOOKS_TO_GIVE_WAY) return;
+    clearInterval(looking);
+    gaveWay = true;
+    say('a run that goes first is waiting for the host: giving way to it');
+    interrupt();
+  }, options.lookEveryMs ?? 3000);
+  // Told to stop, whether or not it was giving way: it isn't to be started again.
+  const stopForGood = () => {
+    gaveWay = false;
+    clearInterval(looking);
+    interrupt();
+  };
+  process.on('SIGINT', stopForGood);
+  process.on('SIGTERM', stopForGood);
 
   const ran: RanFile[] = [];
   // A module renamed or deleted drops out of the priority list without a word otherwise.
@@ -816,21 +882,26 @@ export async function runMutation(options: Options): Promise<Night> {
       const prior = state.files[file];
       const fresh = pickTests(reach, times, settings);
       // A test of its own that was too slow to run and now isn't: its
-      // survivors may be that test's to catch, so it's all run again.
-      const regained = (prior?.tooSlow ?? []).some((t) => fresh.tests.includes(t));
+      // survivors may be that test's to catch, so it's all run again. Another
+      // night, though, not a later run of the same one: check.sh's times change
+      // with every landing, and the night would keep starting over.
+      const regained = earlier === undefined && (prior?.tooSlow ?? []).some((t) => fresh.tests.includes(t));
       const priorHolds = prior !== undefined && !options.redo && !regained && prior.tests.every((t) => reach?.has(t) && isFile(path.join(runnerDir, t))) && prior.key === getFileKey(runnerDir, file, prior.tests, settings, nearest);
-      if (priorHolds && (prior.status === 'done' || prior.status === 'uncovered')) {
-        carried++;
+      // (One found untestable earlier the same night isn't tried again until the next.)
+      if (priorHolds && (prior.status === 'done' || prior.status === 'uncovered' || (prior.status === 'untestable' && ranEarlier.get(file) === 'untestable'))) {
+        if (!ranEarlier.has(file)) carried++;
         continue;
       }
       // Carrying on a module the last run left partway: with the tests it had.
       const picked = priorHolds && prior.status === 'partial' ? { ...fresh, tests: prior.tests } : fresh;
+      const had = prior ? listKnownSurvivors(prior) : [];
       const entry: FileResult = priorHolds && prior.status === 'partial' ? prior
-        : { key: getFileKey(runnerDir, file, picked.tests, settings, nearest), at: '', status: 'partial', covering: picked.covering, tests: picked.tests, ...(picked.tooSlow.length > 0 ? { tooSlow: picked.tooSlow } : {}), mutants: sampled.length, results: [] };
+        : { key: getFileKey(runnerDir, file, picked.tests, settings, nearest), at: '', status: 'partial', covering: picked.covering, tests: picked.tests, ...(picked.tooSlow.length > 0 ? { tooSlow: picked.tooSlow } : {}), mutants: sampled.length, results: [], ...(had.length > 0 ? { had } : {}) };
       state.files[file] = entry;
       const finish = (status: FileResult['status'], why?: string) => {
         entry.status = status;
         entry.at = new Date().toISOString();
+        if (status === 'done') delete entry.had;
         if (why === undefined) delete entry.why;
         else entry.why = why;
         save();
@@ -856,7 +927,12 @@ export async function runMutation(options: Options): Promise<Night> {
       for (const [test, run] of baseline) {
         if (run.outcome !== 'passed' && !interrupted) baseline.set(test, (await runTests([test], 1, () => 330_000, () => false)).get(test) ?? run);
       }
-      if (interrupted) break;
+      if (interrupted) {
+        // Nothing was learnt of it, so what was on record stays.
+        if (prior) state.files[file] = prior;
+        else delete state.files[file];
+        break;
+      }
       const failing = [...baseline].find(([, run]) => run.outcome !== 'passed');
       if (failing) {
         finish('untestable', `${failing[0]} fails with nothing changed, in the scratch copy (${failing[1].tail.trim().split('\n').slice(-3).join(' | ').slice(-300)})`);
@@ -904,19 +980,21 @@ export async function runMutation(options: Options): Promise<Night> {
       if (!isDone) break;
     }
   } finally {
-    process.off('SIGINT', interrupt);
-    process.off('SIGTERM', interrupt);
+    clearInterval(looking);
+    process.off('SIGINT', stopForGood);
+    process.off('SIGTERM', stopForGood);
     removeTmp();
   }
-  if (interrupted) stopped = 'interrupted';
+  if (interrupted) stopped = gaveWay ? 'gave way' : 'interrupted';
   save();
 
   // (Only a checkout that's a repo itself: a plain copy inside another repo would give that one's.)
   const head = fs.existsSync(path.join(source, '.git')) ? spawnSync('git', ['-C', source, 'log', '-1', '--format=%h %s'], { encoding: 'utf8' }) : undefined;
-  const night: Night = {
+  const own: Night = {
     version: 1, started: started.toISOString(), ended: new Date().toISOString(), commit: head?.status === 0 ? head.stdout.trim().slice(0, 100) : '', settings, stopped,
-    ran, carried, totals: countOutcomes(Object.values(state.files)), newSurvivors: listNewSurvivors(before, state), problems: [...new Set(problems)],
+    ran, carried, totals: countOutcomes(Object.values(state.files)), newSurvivors: listNewSurvivors(before, state), problems: [...new Set(problems)], ...(gaveWay ? { gaveWay: 1 } : {}),
   };
+  const night = earlier ? joinNights(earlier, own, state) : own;
   if (options.night) writeJson(path.join(options.night, 'mutation.json'), night);
   return night;
 }
@@ -964,7 +1042,7 @@ export function formatReport(results: string, most = 10): string {
   if (latest) {
     const night = JSON.parse(fs.readFileSync(path.join(results, latest), 'utf8')) as Night;
     const minutes = Math.round((Date.parse(night.ended) - Date.parse(night.started)) / 60_000);
-    lines.push(`Mutation testing, night ${latest.split('/')[1]}${night.commit ? ` (main at ${night.commit})` : ''}: ${night.ran.length} modules run in ${minutes} min (${night.stopped}), ${night.carried} unchanged since an earlier night.`);
+    lines.push(`Mutation testing, night ${latest.split('/')[1]}${night.commit ? ` (main at ${night.commit})` : ''}: ${night.ran.length} modules run in ${minutes} min (${night.stopped}${night.gaveWay ? `; gave way to a run that goes first ${night.gaveWay === 1 ? 'once' : `${night.gaveWay} times`}` : ''}), ${night.carried} unchanged since an earlier night.`);
     const sum = (pick: (r: RanFile) => number) => night.ran.reduce((n, r) => n + pick(r), 0);
     const [killed, survived] = [sum((r) => r.killed), sum((r) => r.survived)];
     lines.push(`That night: ${showScore({ killed, survived, timedOut: sum((r) => r.timedOut), uncovered: 0, untestable: 0, score: killed + survived === 0 ? null : Math.round((killed / (killed + survived)) * 1000) / 10 })}.`);
@@ -991,7 +1069,7 @@ export function formatReport(results: string, most = 10): string {
 async function main(argv: string[]): Promise<number> {
   const flags = new Map<string, string>();
   const files: string[] = [];
-  const WITH_VALUE = ['source', 'results', 'scratch', 'night', 'minutes', 'cap', 'seed', 'line', 'budget', 'slowest', 'concurrency', 'times'];
+  const WITH_VALUE = ['source', 'results', 'scratch', 'night', 'minutes', 'cap', 'seed', 'line', 'budget', 'slowest', 'concurrency', 'times', 'give-way'];
   const ALONE = ['list', 'report', 'survivors', 'glue', 'redo'];
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i]!.startsWith('--') ? argv[i]!.slice(2) : undefined;
@@ -1043,6 +1121,7 @@ async function main(argv: string[]): Promise<number> {
   if (line !== undefined && files.length !== 1) throw new Error('--line goes with the one file it is a line of');
   if (night !== undefined) options.night = path.resolve(night);
   if (times !== undefined) options.times = times;
+  if (flags.has('give-way')) options.giveWay = path.resolve(flags.get('give-way')!);
   if (minutes !== undefined) options.minutes = minutes;
   if (cap !== undefined) options.cap = cap;
   if (seed !== undefined) options.seed = seed;
@@ -1053,7 +1132,7 @@ async function main(argv: string[]): Promise<number> {
   const done = await runMutation(options);
   console.log(`${done.ran.length} modules run, ${done.carried} unchanged (${done.stopped}). On record: ${showScore(done.totals)}; ${done.newSurvivors.length} new survivors. Results in ${results}.`);
   for (const problem of done.problems) console.log(`problem: ${problem}`);
-  return done.stopped === 'interrupted' ? 130 : 0;
+  return done.stopped === 'interrupted' ? 130 : done.stopped === 'gave way' ? 75 : 0;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

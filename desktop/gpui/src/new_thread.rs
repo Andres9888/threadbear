@@ -634,6 +634,13 @@ impl Threadbear {
         })
     }
 
+    /// The link after that note, to Cloud's setup window, until it's ready.
+    fn cloud_hint_link(&self) -> Option<&'static str> {
+        (self.new_thread.picks.service.as_deref() == Some(cloud::CLOUD))
+            .then(|| cloud::hint_link(self.cloud.answer.state()))
+            .flatten()
+    }
+
     /// Default ▸ a virtual runner: new threads start there.
     pub(crate) fn set_default_service(&mut self, service: String, cx: &mut Context<Self>) {
         self.new_thread.prefs.remembered.default_runner = None;
@@ -1067,7 +1074,29 @@ impl Threadbear {
             .when_some(error, |s, e| {
                 s.child(div().text_size(px(size::LABEL)).text_color(danger).child(e))
             })
-            .child(note_text)
+            .child(
+                h_flex()
+                    .max_w_full()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(6.))
+                    .child(note_text)
+                    .children(self.cloud_hint_link().map(|label| {
+                        div()
+                            .id("new-thread-cloud-setup")
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .cursor_pointer()
+                            .text_size(px(size::LABEL))
+                            .text_color(style::link_text(cx))
+                            .hover(|s| s.underline())
+                            .child(label)
+                            .tip("Open Cloud's setup")
+                            .on_click(cx.listener(|t, _: &ClickEvent, window, cx| {
+                                t.press_cloud(None, cloud::Press::Show, window, cx)
+                            }))
+                    })),
+            )
             .when(show_usage && !pool_groups.is_empty(), |s| {
                 s.child(self.render_pool_room_groups(pool_groups, cx))
             });
@@ -1743,6 +1772,7 @@ fn new_thread_dump_line(app: &Entity<Threadbear>, cx: &App) -> String {
 pub(crate) fn runner_menu_command(
     app: &Entity<Threadbear>,
     cmd: &Value,
+    window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
     if app.read(cx).selected.is_some() {
@@ -1778,7 +1808,13 @@ pub(crate) fn runner_menu_command(
     }
     if let Some(title) = cmd["click"].as_str() {
         if let Some(id) = service(title, cx) {
-            app.update(cx, |t, cx| t.choose_new_thread_service(id, true, cx));
+            app.update(cx, |t, cx| {
+                if id == cloud::CLOUD {
+                    t.pick_cloud(window, cx)
+                } else {
+                    t.choose_new_thread_service(id, true, cx)
+                }
+            });
             return Ok(json!("ok"));
         }
         let runner = if title == "This Mac" {
@@ -1834,6 +1870,7 @@ pub(crate) fn page_dump(t: &Threadbear, _cx: &App) -> Value {
     json!({
         "heading": draft_rules::HEADING,
         "note": note,
+        "noteLink": t.cloud_hint_link(),
         "project": project,
         "rooms": rooms.iter().map(|r| json!({ "label": r.label, "line": r.line, "selected": r.selected, "note": r.note })).collect::<Vec<_>>(),
     })

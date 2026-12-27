@@ -9,6 +9,8 @@
 //   node scripts/test-windows.mjs --gate     the files a runner's update must pass
 //                                            (test/windows-update-gate.txt)
 //   node scripts/test-windows.mjs a.test.ts  just those files
+//   node scripts/test-windows.mjs --part=1/3 every third file of the ones above, from the
+//                                            first: CI runs each part on its own machine
 //
 // Each test gets 30 seconds (60 on CI), not the package's five minutes, so a
 // test waiting on something Windows can't give fails fairly quickly. The
@@ -48,7 +50,16 @@ const args = process.argv.slice(2);
 const wantKnown = args.includes('--known');
 const wantGate = args.includes('--gate');
 const named = args.filter((a) => !a.startsWith('--'));
-const files = named.length ? named : wantGate ? gate : all.filter((f) => known.has(f) === wantKnown);
+const chosen = named.length ? named : wantGate ? gate : all.filter((f) => known.has(f) === wantKnown);
+// Dealt out in turn, so files that sit together by name (upstream-*,
+// archive-*, the slow ones) don't all land in one part.
+const partArg = args.find((a) => a.startsWith('--part'));
+const [, part, parts] = (partArg?.match(/^--part=(\d+)\/(\d+)$/) ?? []).map(Number);
+if (partArg && !(part >= 1 && part <= parts)) {
+  console.error(`${partArg}: give a part as --part=1/3, from 1/3 to 3/3`);
+  process.exit(2);
+}
+const files = partArg ? chosen.filter((_, i) => i % parts === part - 1) : chosen;
 
 const perTest = Number(process.env.THREADBEAR_TEST_TIMEOUT_MS) || (process.env.CI ? 60_000 : 30_000);
 // Files run side by side (Node's default is one fewer than the cores). On a
@@ -57,7 +68,7 @@ const perTest = Number(process.env.THREADBEAR_TEST_TIMEOUT_MS) || (process.env.C
 // in five (8 Nov), so CI runs two at a time. THREADBEAR_TEST_CONCURRENCY sets it anywhere.
 const concurrency = Number(process.env.THREADBEAR_TEST_CONCURRENCY) || (process.env.CI ? 2 : 0);
 
-console.log(`${wantGate ? 'update gate' : wantKnown ? 'known-failing' : 'expected-to-pass'}: ${files.length} files, ${perTest / 1000} s a test${concurrency ? `, ${concurrency} files at a time` : ''}`);
+console.log(`${wantGate ? 'update gate' : wantKnown ? 'known-failing' : 'expected-to-pass'}${partArg ? `, part ${part} of ${parts}` : ''}: ${files.length} files, ${perTest / 1000} s a test${concurrency ? `, ${concurrency} files at a time` : ''}`);
 // node --test with no files would run whatever it finds in the folder.
 if (!files.length) process.exit(0);
 const r = spawnSync(

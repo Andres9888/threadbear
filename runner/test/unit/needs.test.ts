@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PersistedEvent } from '../../src/protocol.ts';
 import { AGENT_MESSAGE_PREFIX } from '../../src/protocol.ts';
-import { dismissedProjectStep, EMPTY_STOP_NOTE, endTurnMessageStands, oneReplyAlreadyWritten, handsOverAStep, offersToTakeItBack, PLAIN_CARD_NUDGE, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, TRY_IT_FIRST, tryFirstNudge, archiveFromTool, snoozeFromTool, bylineFromTool, endedThisTurn, CODEX_END_TURN_DESCRIPTION, CODEX_ONE_REPLY_DESCRIPTION, END_TURN_DESCRIPTION, END_TURN_FULL_NAME, endTurnDescription, needsFromText, needsFromTool, ONE_REPLY_DESCRIPTION, replyAsks, replyAsksNudge, replyWithoutRepeat, splitReplySection, projectStepNudge, summaryFromTool, summaryMarkdown, turnReply, unansweredItems } from '../../src/needs.ts';
+import { isMissingApprovalChoices, dismissedProjectStep, EMPTY_STOP_NOTE, endTurnMessageStands, oneReplyAlreadyWritten, handsOverAStep, offersToTakeItBack, PLAIN_CARD_NUDGE, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, TRY_IT_FIRST, tryFirstNudge, archiveFromTool, snoozeFromTool, bylineFromTool, endedThisTurn, CODEX_END_TURN_DESCRIPTION, CODEX_ONE_REPLY_DESCRIPTION, END_TURN_DESCRIPTION, END_TURN_FULL_NAME, endTurnDescription, needsFromText, needsFromTool, ONE_REPLY_DESCRIPTION, replyAsks, replyAsksNudge, replyWithoutRepeat, splitReplySection, projectStepNudge, summaryFromTool, summaryMarkdown, turnReply, unansweredItems } from '../../src/needs.ts';
 import { END_TURN_TOOL } from '../../src/needs.ts';
 import { SERVER_NAME } from '../../src/threadbear-mcp.ts';
 import { ClaudeNormalizer, fileContext } from '../../src/adapters/claude/normalize.ts';
@@ -987,4 +987,25 @@ test('oneReplyAlreadyWritten tells the agent to answer "Done." if nudged for no 
     assert.ok(text.includes(EMPTY_STOP_NOTE), text);
     assert.equal(endTurnMessageStands({ ok: true, text }), true);
   }
+});
+
+test('a yes/no question needs answers to press, and one to type an answer to does not', () => {
+  const missing = (action: string, options?: string[]) => isMissingApprovalChoices({ action, ...(options ? { options } : {}) });
+  for (const q of [
+    'Open this test review on your iPhone, swipe and circle something, then answer both questions. Does it feel right?',
+    'Is the new icon better?',
+    'Do these colours match?',
+    'Listen to the clip: can you hear the hiss?',
+  ]) {
+    assert.equal(missing(q), true, q);
+    assert.equal(missing(q, ['Yes', 'No']), false, q);
+  }
+  for (const q of [
+    'What size is the gate?',
+    'Which one feels right?',
+    'Is there anything else to add?',
+    'Are any of these wrong?',
+    'Do you have the gate\'s size?',
+    'Dictate a sentence on your phone and tell me what it typed.',
+  ]) assert.equal(missing(q), false, q);
 });

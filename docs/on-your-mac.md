@@ -52,16 +52,18 @@ Removing the web copy deletes the row and its stored file.
 The Live pages list is this Mac's own record, `live-pages.json` in the runner's
 data folder: the path of each HTML page an agent showed in a reply or pinned,
 or that you opened in the side pane, the title the agent gave it, which threads
-it came up in and how many times you opened it. None of that is uploaded: the
-path, the threads and the count stay on this Mac. To show each page's link the
+it came up in and how many times you opened it. The path, the threads and the
+count stay on this Mac. For a page with a web copy, the runner tells your own
+deployment which project it's under (`sync:fileArtifacts`: the hash of the path
+and the project's id), so your phones can show it. To show each page's link the
 owner runner reads the list of your web copies from your own deployment
-(`sync:artifactsList`: link, title, visibility, size and the hash of the path)
+(`sync:artifactsList`: link, title, visibility, size, project and the hash of the path)
 when it starts and when the list is refreshed. If the local file is missing,
 opening the page asks the runner for that page alone (`sync:artifactPreview`).
 The viewer keeps the HTML in memory and runs it as a single file without
 network access.
 
-The quilt's squares (an experiment) are in `quilt.json` in the same folder: which
+The quilt's squares are in `quilt.json` in the same folder: which
 you've earned, when, and the most threads you've had. For the second quilt it also
 counts your schedules' runs and your messages in each thread, and keeps the last day
 you used Threadbear. To find two of them it looks
@@ -1464,6 +1466,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   runs `osascript` to count the windows of macOS's UserNotificationCenter, so
   it can tell you when a dialog has been left waiting. It sees how many, not
   what they say. `THREADBEAR_MAC_SCREEN=off` stops it.
+- **Pictures of a design review's HTML pages** (`runner/src/page-stills.ts`): when
+  an agent shows you pages with `show_options`, the runner runs `osascript` once to
+  draw them in macOS's own WebKit, scripts on, with no window. The pages can't use
+  the network, read files outside their own folder, open other apps or write to the
+  clipboard (`sandbox-exec` stops those two), and make no sound. It works on copies in a
+  `threadbear-page-stills-*` folder under the system temporary folder, removed after.
 - **Patches** (`.threadbear/patches/`): code from a folder runs only after
   you trust that folder (`runner/src/patch-trust.ts`). A folder's Claude
   Code hooks, other commands, `env` settings and (in Ask and Auto threads)

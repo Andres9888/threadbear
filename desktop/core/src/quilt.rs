@@ -250,7 +250,7 @@ pub enum Moment {
 }
 
 impl Quilt {
-    /// The runner's answer, or None while the experiment's off. A square this
+    /// The runner's answer, or None if it has no quilt. A square this
     /// build doesn't know is skipped; one the runner doesn't is not earned.
     pub fn decode(v: &Value) -> Option<Self> {
         if v["on"] != true {

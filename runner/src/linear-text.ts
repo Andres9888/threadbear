@@ -215,3 +215,21 @@ export function cssUrlCaptures(text: string): string[] {
   }
   return out;
 }
+
+// Whether a page's HTML has a script: `<script`, an `on...=` handler or a `javascript:` link.
+// A handler counts inside a tag: after a "<" with no ">" since, which is what
+// `<[^>]*` before it allowed.
+export function hasScriptMarks(html: string): boolean {
+  if (/<script|javascript:/i.test(html)) return true;
+  let lastOpen = -1;
+  let lastClose = -1;
+  let read = 0;
+  for (const m of html.matchAll(/\son[a-z]+\s*=/gi)) {
+    for (; read < m.index; read++) {
+      if (html[read] === '<') lastOpen = read;
+      else if (html[read] === '>') lastClose = read;
+    }
+    if (lastOpen > lastClose) return true;
+  }
+  return false;
+}

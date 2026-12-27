@@ -7,6 +7,8 @@ import type { ThreadbearWorld } from '../support/world.ts';
 
 type Card = { title: string; text: string; orgs: string[]; code: string | null; buttons: string[]; busy: string | null; error: string | null } | null;
 const card = (d: unknown): Card => (d as { cloudCard?: Card }).cloudCard ?? null;
+type Setup = (NonNullable<Card> & { step: string; rows: string[] }) | null;
+const setup = (d: unknown): Setup => (d as { cloudSetup?: Setup }).cloudSetup ?? null;
 type Section = { busy: boolean; state: string; facts: string[]; buttons: string[]; error: string | null } | null;
 const section = (d: unknown): Section => (d as { settingsWindow?: { cloud?: Section } | null }).settingsWindow?.cloud ?? null;
 
@@ -48,7 +50,9 @@ When('I send {string} on Cloud', async function (this: ThreadbearWorld, text: st
   await this.app.do({ cmd: 'new' });
   await this.until('the new-thread page', (d) => !d.selection && d.composer.draft === 'new');
   await runsOnUntil(this, 'no Cloud', (lines) => lines.some((l) => l.includes('Cloud')));
-  await this.app.do({ cmd: 'composer-menu', menu: 'runner', click: 'Cloud' });
+  // Before it's set up a pick opens the setup, and only the default sends there.
+  await this.app.do({ cmd: 'composer-menu', menu: 'runner', setDefault: 'Cloud' });
+  await runsOnUntil(this, 'Cloud not picked', (lines) => lines.some((l) => l.startsWith('[x] Cloud')));
   await sendWithCard(this, text);
 });
 
@@ -74,7 +78,7 @@ When("Fly won't delete Cloud", async function (this: ThreadbearWorld) {
 
 When('Fly says who can pay', async function (this: ThreadbearWorld) {
   await mock(this, 'cloud', { fly: { step: 'choose' } });
-  await this.until('who pays', (d) => card(d)?.title === 'Who pays for Cloud?');
+  await this.until('who pays', (d) => setup(d)?.step === 'Who pays');
 });
 
 When('the cloud experiment is turned off', async function (this: ThreadbearWorld) {
@@ -107,22 +111,6 @@ Then('the cloud card says {string} with {string}', async function (this: Threadb
   await this.until(`the cloud card saying ${title}`, (d) => card(d)?.title === title && card(d)?.buttons.join(', ') === buttons && card(d)?.busy === null);
 });
 
-Then('the cloud card mentions {string}', async function (this: ThreadbearWorld, words: string) {
-  await this.until(`the cloud card mentioning ${words}`, (d) => card(d)?.text.includes(words) === true);
-});
-
-Then('the cloud card lists {string}', async function (this: ThreadbearWorld, orgs: string) {
-  await this.until(`the cloud card's ${orgs}`, (d) => card(d)?.orgs.join(', ') === orgs);
-});
-
-Then('the cloud card is busy with {string}', async function (this: ThreadbearWorld, label: string) {
-  await this.until(`the cloud card busy with ${label}`, (d) => card(d)?.busy === label);
-});
-
-Then("the cloud card's error is {string}", async function (this: ThreadbearWorld, error: string) {
-  await this.until(`the error ${error}`, (d) => card(d)?.error === error && card(d)?.busy === null);
-});
-
 Then('the cloud card shows the code {string}', async function (this: ThreadbearWorld, code: string) {
   await this.until(`the code ${code}`, (d) => card(d)?.code === code);
 });
@@ -136,8 +124,58 @@ When('I press {string} on the cloud card', async function (this: ThreadbearWorld
   okValue(await this.app.do({ cmd: 'cloud-card', press }));
 });
 
-When('I choose {string} on the cloud card', async function (this: ThreadbearWorld, org: string) {
-  okValue(await this.app.do({ cmd: 'cloud-card', org }));
+Then("Cloud's setup is closed", async function (this: ThreadbearWorld) {
+  await this.until("Cloud's setup closed", (d) => setup(d) === null);
+});
+
+Then("Cloud's setup is at {string} saying {string} with {string}", async function (this: ThreadbearWorld, step: string, title: string, buttons: string) {
+  await this.until(`Cloud's setup saying ${title}`, (d) => {
+    const s = setup(d);
+    return s?.step === step && s.title === title && s.buttons.join(', ') === buttons && s.busy === null;
+  });
+});
+
+Then("Cloud's setup mentions {string}", async function (this: ThreadbearWorld, words: string) {
+  await this.until(`Cloud's setup mentioning ${words}`, (d) => setup(d)?.text.includes(words) === true);
+});
+
+Then("Cloud's setup lists {string}", async function (this: ThreadbearWorld, row: string) {
+  await this.until(`Cloud's setup listing ${row}`, (d) => setup(d)?.rows.includes(row) === true);
+});
+
+Then("Cloud's setup offers {string}", async function (this: ThreadbearWorld, orgs: string) {
+  await this.until(`Cloud's setup with ${orgs}`, (d) => setup(d)?.orgs.join(', ') === orgs);
+});
+
+Then("Cloud's setup is busy with {string}", async function (this: ThreadbearWorld, label: string) {
+  await this.until(`Cloud's setup busy with ${label}`, (d) => setup(d)?.busy === label);
+});
+
+Then("the error in Cloud's setup is {string}", async function (this: ThreadbearWorld, error: string) {
+  await this.until(`the error ${error}`, (d) => setup(d)?.error === error && setup(d)?.busy === null);
+});
+
+When("I press {string} in Cloud's setup", async function (this: ThreadbearWorld, press: string) {
+  await this.until(`${press} in Cloud's setup`, (d) => setup(d)?.buttons.includes(press) === true && setup(d)?.busy === null);
+  okValue(await this.app.do({ cmd: 'cloud-setup', press }));
+});
+
+When("I choose {string} in Cloud's setup", async function (this: ThreadbearWorld, org: string) {
+  okValue(await this.app.do({ cmd: 'cloud-setup', org }));
+});
+
+When("I close Cloud's setup", async function (this: ThreadbearWorld) {
+  okValue(await this.app.do({ cmd: 'cloud-setup', close: true }));
+});
+
+When("I open Cloud's setup from the note under the box", async function (this: ThreadbearWorld) {
+  await this.until('the link to it', (d) => noteLink(d) !== null);
+  okValue(await this.app.do({ cmd: 'cloud-setup', show: true }));
+});
+
+const noteLink = (d: unknown) => (d as { newThread?: { noteLink?: string | null } | null }).newThread?.noteLink ?? null;
+Then('the note under the box links to {string}', async function (this: ThreadbearWorld, label: string) {
+  await this.until(`the link ${label}`, (d) => noteLink(d) === label);
 });
 
 Then('the browser is sent to {string}', async function (this: ThreadbearWorld, url: string) {

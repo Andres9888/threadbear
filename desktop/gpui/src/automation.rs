@@ -1280,7 +1280,7 @@ fn step(
                 return Ok(json!("ok"));
             }
             if text(cmd, "menu") == "runner" {
-                return crate::new_thread::runner_menu_command(app, cmd, cx);
+                return crate::new_thread::runner_menu_command(app, cmd, window, cx);
             }
             // The limit box's Continue now picker: its pool and logins, or
             // a pick from them (composer_chips.rs, limit_menu_command).
@@ -1804,6 +1804,11 @@ fn step(
         // The card of a thread waiting for Cloud (cloud_card.rs).
         "cloud-card" => {
             app.update(cx, |t, cx| t.cloud_card_command(cmd, window, cx))?;
+            Ok(json!("ok"))
+        }
+        // The window that sets Cloud up (cloud_setup.rs).
+        "cloud-setup" => {
+            app.update(cx, |t, cx| t.cloud_setup_command(cmd, window, cx))?;
             Ok(json!("ok"))
         }
         "menu" => {

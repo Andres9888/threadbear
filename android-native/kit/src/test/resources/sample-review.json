@@ -1,0 +1,54 @@
+{
+  "review": {
+    "id": "sample",
+    "title": "How questions show",
+    "status": "pending",
+    "revision": 1,
+    "canMark": true,
+    "perQuestion": true,
+    "note": "Two things to settle: where a question sits on the phone, and what the slash menu opens with.",
+    "draft": { "notes": {}, "pickedIds": ["A"], "nextMark": 0, "markCount": 0 },
+    "options": [
+      {
+        "id": "A", "title": "Card · Card in the chat ★", "question": "Card", "optionTitle": "Card in the chat", "suggested": true,
+        "note": "The question sits in the thread, with its answers under it.\n\n**After you answer:** The card folds to one line.",
+        "ownNote": "The question sits in the thread, with its answers under it.",
+        "shots": [
+          { "src": "review:sample:question", "kind": "image", "title": "Waiting", "marks": [{ "kind": "circle", "box": [0.36, 0.23, 0.71, 0.48], "note": "The answers are big enough to tap.", "ink": "yellow" }] },
+          { "src": "review:sample:done", "kind": "image", "title": "After you answer", "note": "The card folds to one line.", "marks": [{ "kind": "underline", "box": [0.35, 0.1, 0.62, 0.16], "note": "The answer stays readable.", "ink": "green" }] }
+        ]
+      },
+      {
+        "id": "B", "title": "Card · Card over the message box", "question": "Card", "optionTitle": "Card over the message box",
+        "note": "It stays put while you scroll back through the thread.",
+        "shots": [{ "src": "review:sample:needs-you", "kind": "image", "marks": [
+          { "kind": "arrow", "box": [0.42, 0.72, 0.62, 0.84], "note": "Always in reach of your thumb.", "ink": "rose" },
+          { "kind": "highlight", "box": [0.03, 0.17, 0.3, 0.22], "note": "The row says it's waiting on you.", "ink": "yellow" }
+        ] }]
+      },
+      {
+        "id": "C", "title": "Card · One line, opens up", "question": "Card", "optionTitle": "One line, opens up",
+        "note": "Takes the least room, but one more tap to answer.",
+        "shots": [
+          { "src": "review:sample:approval", "kind": "video", "title": "Opening it", "media": "review:sample:clip" },
+          { "src": "review:sample:missing", "kind": "image", "preview": false }
+        ]
+      },
+      {
+        "id": "D", "title": "Menu · Full list ★", "question": "Menu", "optionTitle": "Full list", "suggested": true,
+        "note": "Every command at once.",
+        "shots": [{ "src": "review:sample:slash-commands", "kind": "image" }]
+      },
+      {
+        "id": "E", "title": "Menu · Nothing until you type", "question": "Menu", "optionTitle": "Nothing until you type",
+        "note": "Quieter, but you need to know the name.",
+        "shots": [{ "src": "review:sample:new-thread", "kind": "image" }]
+      },
+      {
+        "id": "F", "title": "Menu · Today", "question": "Menu", "optionTitle": "Today", "reference": true,
+        "note": "What it does now.",
+        "shots": [{ "src": "review:sample:question", "kind": "image" }]
+      }
+    ]
+  }
+}

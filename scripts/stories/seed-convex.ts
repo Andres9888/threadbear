@@ -443,6 +443,8 @@ export async function seedConvex(url: string, key: string, opts: { empty?: boole
     });
   }
 
+  if (!opts.empty && process.env.TB_SAMPLE_PICTURES) await uploadSamplePictures(post, key, process.env.TB_SAMPLE_PICTURES);
+
   const { code } = (await post('mutation', 'sync:issuePairingCode', {
     key,
     kind: 'browser',
@@ -451,6 +453,43 @@ export async function seedConvex(url: string, key: string, opts: { empty?: boole
   const { token } = (await post('mutation', 'tokens:claim', { code })) as { token: string };
 
   return { token, runnerId, projectId, empty: Boolean(opts.empty), threads };
+}
+
+// The design review the phone apps are shown (its words and marks, checked by
+// the Android kit's tests), once with its two questions and once with one.
+const SAMPLE_FILE = new URL('../../android-native/kit/src/test/resources/sample-review.json', import.meta.url);
+const reviewSrc = (src: string) => src.replace(/^(review:[^:]+):(.*)$/, (_, id, name) => `${id}:${crypto.createHash('sha256').update(name).digest('hex')}`);
+const sampleReview = JSON.parse(fs.readFileSync(SAMPLE_FILE, 'utf8')).review;
+const sampleNames = new Set<string>();
+for (const option of sampleReview.options) for (const shot of option.shots) for (const key of ['src', 'media']) {
+  if (!shot[key]) continue;
+  sampleNames.add(shot[key].split(':')[2]);
+  shot[key] = reviewSrc(shot[key]);
+}
+const SAMPLE_REVIEWS = [
+  sampleReview,
+  {
+    ...sampleReview, id: 'sample-one', title: 'Where a question shows', recommended: 'A', perQuestion: undefined,
+    draft: { notes: {}, nextMark: 0, markCount: 0 },
+    options: sampleReview.options.slice(0, 3).map(({ question: _q, optionTitle, suggested: _s, ...o }: Record<string, unknown>) => ({ ...o, title: optionTitle })),
+  },
+];
+SAMPLE_REVIEWS.push(
+  { ...SAMPLE_REVIEWS[1], id: 'sample-none', title: 'Said none already', draft: { notes: {}, none: true, nextMark: 0, markCount: 0 } },
+  { ...sampleReview, id: 'sample-answered', title: 'Answered already', status: 'answered', draft: { notes: {}, pickedIds: ['B'], later: ['Menu'], nextMark: 0, markCount: 0 } },
+);
+
+/** The sample's pictures, from a folder of <name>.jpg and .mp4. One that isn't there stays on its way from the Mac. */
+async function uploadSamplePictures(post: ConvexPost, key: string, folder: string): Promise<void> {
+  for (const name of sampleNames) {
+    const file = ['jpg', 'mp4'].map((e) => `${folder}/${name}.${e}`).find((f) => fs.existsSync(f));
+    if (!file) continue;
+    const mediaType = file.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg';
+    const url = (await post('mutation', 'sync:iconUploadUrl', { key })) as string;
+    const { storageId } = (await (await fetch(url, { method: 'POST', headers: { 'Content-Type': mediaType }, body: fs.readFileSync(file) })).json()) as { storageId: string };
+    const src = reviewSrc(`review:sample:${name}`);
+    await post('mutation', 'sync:addReplyImage', { key, threadId: 'story_review', seq: 0, path: src, src, storageId, mediaType, ...(mediaType === 'image/jpeg' ? { width: 1000, height: 640 } : {}) });
+  }
 }
 
 export async function drainStoryCommands(post: ConvexPost, key: string, runnerId: string): Promise<void> {
@@ -467,6 +506,7 @@ export async function drainStoryCommands(post: ConvexPost, key: string, runnerId
       attempt: `stories_${crypto.randomBytes(6).toString('hex')}`,
     });
     if (!taken) continue;
+    if (process.env.TB_COMMAND_LOG) fs.appendFileSync(process.env.TB_COMMAND_LOG, `${JSON.stringify({ kind: cmd.kind, args: cmd.args })}\n`);
     if (cmd.kind === 'slashCommands') {
       await post('mutation', 'sync:finishCommand', {
         key,
@@ -476,21 +516,8 @@ export async function drainStoryCommands(post: ConvexPost, key: string, runnerId
       });
     } else if (cmd.kind === 'designReviews') {
       const reviewId = typeof cmd.args?.reviewId === 'string' ? cmd.args.reviewId : undefined;
-      const result = reviewId
-        ? {
-            review: {
-              id: 'review_account_picker',
-              title: 'Compare account picker designs',
-              note: 'Pick a layout direction for the account picker.',
-              recommended: 'A',
-              revision: 1,
-              options: [
-                { id: 'A', title: 'Compact list with usage bars', note: 'Shows remaining 5-hour and weekly headroom inline.', shots: [] },
-                { id: 'B', title: 'Grouped cards by provider', note: 'Separates Claude and Codex accounts into cards.', shots: [] },
-              ],
-            },
-          }
-        : { reviews: [{ id: 'review_account_picker', title: 'Compare account picker designs' }], truncated: false };
+      const review = SAMPLE_REVIEWS.find((r) => r.id === reviewId);
+      const result = review ? { review } : { reviews: SAMPLE_REVIEWS.map((r) => ({ id: r.id, title: r.title })), truncated: false };
       await post('mutation', 'sync:finishCommand', {
         key,
         commandId: cmd.commandId,

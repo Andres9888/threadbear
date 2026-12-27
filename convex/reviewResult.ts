@@ -7,17 +7,19 @@ const count = (v: unknown, max: number) => v === undefined || (typeof v === 'num
 
 export function boundedReviewResult(value: unknown): boolean {
   if (!object(value)) return false;
-  let text = 0;
-  let lines = 0;
-  let syntax = 0;
-  const string = (v: unknown, max: number, required = false): boolean => {
+  // Words an older app reads in place of others (`again`) are counted by
+  // themselves, to the same limits: no app draws both.
+  const drawn = { text: 0, lines: 0, syntax: 0 };
+  const older = { text: 0, lines: 0, syntax: 0 };
+  const string = (v: unknown, max: number, required = false, again = false): boolean => {
     if (v === undefined) return !required;
     if (typeof v !== 'string' || v.length > max) return false;
-    text += v.length;
-    lines += (v.match(/\r\n|\r|\n/g) ?? []).length;
+    const sum = again ? older : drawn;
+    sum.text += v.length;
+    sum.lines += (v.match(/\r\n|\r|\n/g) ?? []).length;
     const fieldSyntax = (v.match(/[\[\]*_`#|<>~]/g) ?? []).length;
-    syntax += fieldSyntax;
-    return text <= REVIEW_LIMITS.text && lines <= REVIEW_LIMITS.lines && fieldSyntax <= REVIEW_LIMITS.fieldSyntax && syntax <= REVIEW_LIMITS.syntax;
+    sum.syntax += fieldSyntax;
+    return sum.text <= REVIEW_LIMITS.text && sum.lines <= REVIEW_LIMITS.lines && fieldSyntax <= REVIEW_LIMITS.fieldSyntax && sum.syntax <= REVIEW_LIMITS.syntax;
   };
   if (value.review === undefined) {
     if (!Array.isArray(value.reviews) || value.reviews.length > REVIEW_LIMITS.reviews) return false;
@@ -36,7 +38,10 @@ export function boundedReviewResult(value: unknown): boolean {
   let shots = 0;
   let marks = 0;
   for (const o of r.options) {
-    if (!object(o) || !id(o.id) || seen.has(o.id) || !string(o.title, 200) || !string(o.note, 8000) || !Array.isArray(o.shots)) return false;
+    if (!object(o) || !id(o.id) || seen.has(o.id) || !string(o.title, 200) || !string(o.question, 200, false, true) || !string(o.optionTitle, 200, false, true) || !Array.isArray(o.shots)) return false;
+    // With an `ownNote`, `note` is the same words over again for an older app
+    // (runner/src/phone-reviews.ts), so only one of the two counts.
+    if (!string(o.note, 8000, false, o.ownNote !== undefined) || !string(o.ownNote, 8000) || !(o.suggested === undefined || typeof o.suggested === 'boolean')) return false;
     seen.add(o.id);
     shots += o.shots.length;
     if (shots > REVIEW_LIMITS.shots) return false;
@@ -57,6 +62,9 @@ export function boundedReviewResult(value: unknown): boolean {
     if (!object(d) || !string(d.reply, 8000) || !count(d.nextMark, 1_000_000) || !count(d.markCount, 20)) return false;
     if (d.pickedId !== undefined && (!id(d.pickedId) || !seen.has(d.pickedId))) return false;
     if (d.pickedIds !== undefined && (!Array.isArray(d.pickedIds) || d.pickedIds.length > REVIEW_LIMITS.options || !d.pickedIds.every((i) => id(i) && seen.has(i)))) return false;
+    for (const names of [d.noneFor, d.later]) {
+      if (names !== undefined && (!Array.isArray(names) || names.length > REVIEW_LIMITS.options || !names.every((q) => string(q, 200, true, true)))) return false;
+    }
     if (d.notes !== undefined) {
       if (!object(d.notes) || Object.keys(d.notes).length > REVIEW_LIMITS.options) return false;
       for (const [key, note] of Object.entries(d.notes)) if (!seen.has(key) || !string(note, 8000, true)) return false;

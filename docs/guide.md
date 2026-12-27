@@ -492,32 +492,35 @@ without Full access can't make a button that does more than it could
 itself, and that's checked again when you press it.
 
 On the iPhone and the Android app, tap Reviews in the thread's top bar, or a
-review link in a reply. The board shows the options, their notes and a still of each
-picture, with the agent's marks drawn on it. Videos and sounds play there
-too, up to 10 MB each. On iPhone, a delivered HTML option has **Interact**:
-it opens full screen in the sealed offline view, with **Stop** at the top.
-Android keeps HTML static. Bigger media shows its still, so open it on the Mac. You can mark a picture as you can on the Mac
-(a circle, a highlight or a pin) and put the mark in your reply. Pick any
-options, None of them, or write a reply, then Send. Reference
-options are there to compare and can't be picked. The thread's Mac has to
-be on to load the review and take the answer, and it sends the stills,
-videos, sounds and single HTML files only once you open the review, so they can take a moment
-to turn up. Pictures pasted into an answer on the Mac stay with it, though
-the phone doesn't show them, and so do marks made on the Mac: yours from
-the phone are added to them, up to 20 in all. Reviews need your backend on API 86 or newer;
-marks, videos and sounds need API 106 or newer. If the review changes on
-the Mac while you're answering, your answer stays in the sheet while it
-reloads, ready for you to check and send again.
+review link in a reply. You see one option at a time, as in the Mac's pane: its
+pictures one under the other, with the agent's marks drawn on them and its notes
+underneath. Swipe sideways, or tap a small picture along the bottom, for the next
+option, and tap a picture to see it full screen and zoom in. Tap the ring on a
+small picture to pick that option, write a reply if you like, then Send. A star
+is the agent's pick. Reference options are there to compare and can't be picked.
+The pen at the top hides the agent's marks, and then tapping a note shows just its
+own. When the thread runs on a Mac, an HTML option's still is the page once its
+scripts have run and its fades have finished. Videos and sounds play in place, up
+to 10 MB each. On iPhone, a delivered HTML option has **Interact**: it opens full
+screen in the sealed offline view, with **Stop** at the top. Android keeps HTML
+static. Bigger media shows its still, so open it on the Mac.
 
-On the website it's the same board, over the whole window: click Reviews in
-the thread's header, a review link in a reply, or the card's button. Drag to
-move it, scroll a mouse wheel or pinch a trackpad to zoom (two fingers on a
-trackpad move it), or on a phone drag with one finger and pinch with two.
-Click a picture to fly to it, and again to look closer; the arrows at the
-bottom, or ← and →, step through the agent's order. The tools at the top
-circle, highlight or pin part of a picture as on the iPhone, and ⌘Return
-sends. Your answer stays while the board is closed, until you reload the
-page.
+The mark button at the top puts a circle, a highlight or a pin on a picture and
+its number in your reply, as on the Mac. The thread's Mac has to be on to load
+the review and take the answer, and it sends the stills, videos, sounds and
+single HTML files only once you open the review, so they can take a moment to
+turn up. Pictures pasted into an answer on the Mac stay with it, though the phone
+doesn't show them, and so do marks made on the Mac: yours from the phone are added
+to them, up to 20 in all. Reviews need your backend on API 86 or newer; marks,
+videos and sounds need API 106 or newer. If the review changes on the Mac while
+you're answering, your answer stays in the sheet while it reloads, ready for you
+to check and send again.
+
+The website has the same pane over the whole window: click Reviews in the thread's
+header, a review link in a reply, or the card's button. In a wide window it's laid
+out as on the Mac, and in a narrow one as on the phone. ← and → go between
+options, and ⌘Return sends. Your answer stays while the review is closed, until
+you reload the page.
 
 In the thread, a review's card shows the agent's lead and each option's
 small picture and name. Click one to open the review pane on that
@@ -565,8 +568,11 @@ and Return picks the one on show. Under the rows, write a note for the agent
 if you like; **Send** says how many questions are left and sends every answer
 and the note together once each has a pick, None or Decide later. The thread's
 own message box stays an ordinary one: a message sent there leaves the review
-waiting, and says your picks so far rather than the option on show. The phone and website show each question in the option names. Pick
-one per question to send there.
+waiting, and says your picks so far rather than the option on show. On the phone,
+and on the website in a narrow window, you go through the questions one at a time:
+the numbers along the bottom go between them, with a tick on the ones you've
+answered, and the **⋯** beside them has None of these and Decide later (both need
+your backend on API 189 or newer).
 
 Short tables in replies stay aligned with the prose and as wide as their words
 need. Wide tables, wide Mermaid diagrams, and wide or expanded HTML pages grow
@@ -823,12 +829,12 @@ file.
 
 #### The quilt
 
-An experiment (Settings > Advanced > Experiments), in the desktop app. You have
-two quilts of 16 felt squares to earn. On the first: your 100th, 1,000th,
-5,000th and 10,000th thread, a thread every day for 30 or 100 days, one started
-at 3 am, and so on. Ones you managed before it was switched on are already
-there. The second starts empty and counts from the day you get it: ask the
-council, finish 100 tasks, take a whole day off. Switch between them at the top.
+The desktop app keeps two quilts for you, with 16 felt squares to earn on each.
+On the first: your 100th, 1,000th, 5,000th and 10,000th thread, a thread every
+day for 30 or 100 days, one started at 3 am, and so on. Ones you managed before
+you had the quilt are already there. The second starts empty and counts from
+the day you get it: ask the council, finish 100 tasks, take a whole day off.
+Switch between them at the top.
 
 A new square is a small note at the top, and **Quilt** shows in the left bar
 with a blue dot. Open it and the square drops in and is sewn on, with confetti.
@@ -878,6 +884,14 @@ When a Live page on the web offers a file, its name and size appear at the
 bottom of the window. Choose **Save** or **Dismiss** for each file. Only
 save files you recognise. The tray holds up to eight files (32 MiB each,
 64 MiB together). Reloading the page clears it.
+
+On the iPhone, **Live pages** in the bar at the bottom of the Inbox lists the
+pages that have a web copy, newest first. On Android it's the window button at
+the top of the Inbox. Each shows its project, as on the Mac. Search by title, and tap a page to run it on the phone,
+with no internet. A page that saves data says so: **Open on web** opens it with
+its data. Share sends its link, and someone opening a private page's link has to
+ask you first. Pages you've never opened on the Mac have no web copy, so they
+aren't on the phone.
 
 A project's Live pages panel opens local files beside the thread. A page
 with only a web copy opens in the main area. Open Anything (⌘K) finds a
@@ -2073,26 +2087,33 @@ one whose name and tasks share a word with what you typed; the model can
 still change it if your words clearly name another. Command-Return saves
 from anywhere in the box. A task can also have subtasks.
 
-Click a task to open its panel. **Start**, under the title, puts an agent on
-it in the background and leaves you where you are. Beside it are the folder
-and model it will use; click them to choose another folder. The card then
-follows the agent: what it's doing, with Stop and Open; its question, with a
-button for each answer that sends as you click it; and, when it says the task
-is finished, a button to close it. A question that needs more than one click
-says so, and Open takes you to the thread. The card's ⋯ lists every thread on
-the task, to open, unlink or start another. A task still in To do or Backlog
-shows Start even when it has threads, because a thread that only added or
-edited the task is linked to it too. **Draft…** opens a message holding
-the task's chip instead, for you to add to; only sending it starts a thread,
-and it's linked to the task if the chip is still in it. Either way the agent
-reads the task itself. Start is in a task's right-click menu too, as Start
-work on it.
+Click a task to open its panel. The band across the top says whose move it
+is. Amber is yours: the task is due today or late, an agent left it for you,
+or the agent on it is asking you something. Blue means an agent is on it, and
+green that it has finished: its own part, or the whole task when it says so. With no colour it's nobody's move
+yet, or it's with someone else. The buttons in the band are the ones for that
+move, and it stays in view as you scroll. **Ask librarian**, the ⋯ menu and
+close are at its right.
 
-Below the description, the task's fields are a row of chips. The + adds one
-that's empty, such as a priority, an owner or a link. Its status is there too,
-unless the card already says it or it's a plain To do, and so is the Needs you
-badge, unless the card is already asking you. Everything else, such as Status
-and Delete, is in the ⋯ at the top.
+**Start** puts an agent on the task in the background and leaves you where
+you are. Beside it are the folder and model it will use; click them to choose
+another folder. The band then follows the agent: what it's doing, with Stop
+and Open thread; its question, with a button for each answer that sends as
+you click it; and, when it says the task is finished, **Mark complete**. A
+question that needs more than one click says so, and Open thread takes you to
+it. The band's ⋯ lists every thread on the task, to open, unlink or start
+another. A task still in To do or Backlog shows Start even when it has
+threads, because a thread that only added or edited the task is linked to it
+too. **Draft…** opens a message holding the task's chip instead, for you to
+add to; only sending it starts a thread, and it's linked to the task if the
+chip is still in it. Either way the agent reads the task itself. Start is in a
+task's right-click menu too, as Start work on it.
+
+The task's fields are in a column at the right, or under the title in a
+narrow panel. Click one to change it. **Add field** adds one that's empty,
+such as a priority, an owner or a link. More than three finished subtasks fold
+into one line under the open ones; click it to see them. Everything else, such
+as Delete, is in the ⋯ at the top.
 
 To add tasks from an iPhone Shortcut or a script, give it a key that can
 only add tasks: pick a long random key, set `TASK_CAPTURE_KEY_SHA256` (its
@@ -2114,7 +2135,8 @@ when it's Saturday). Ideas stay undated.
 
 Open a task to read its changes and comments together. On desktop, each
 entry shows how long ago it happened. Hover over the time for the exact
-date and time. Status changes show the icon for the new status. A comment stays on
+date and time. Two or more changes in a row with no comment between them
+fold into one line; click it to see them. A comment stays on
 the task without waking a thread. Return posts it, as in the message box;
 Shift-Return starts a new line. On desktop, a task an agent names in a reply
 (#12) is a pill with its status and the first words of its title, so it
@@ -2673,7 +2695,7 @@ five minutes. An active schedule can keep it running. Fly charges about
 2 cents an hour while it works and about US$1.50 a month for its disk.
 
 To set it up, start a new thread and pick Cloud under Runs on (it says "Set
-up…" until it's ready). A card on the message box takes you through it:
+up…" until it's ready). A window takes you through it:
 
 1. Connect Fly opens fly.io in your browser, to sign in or make an account.
 2. Pick which of your Fly organizations pays. One with no card on file
@@ -2681,15 +2703,17 @@ up…" until it's ready). A card on the message box takes you through it:
 3. Say whether Cloud may use this Mac's Claude logins. Without them, add a
    login for it in Settings > Runners.
 
-Making the machine takes a few minutes. You can send your message at any
-point: the thread waits, with the same card, and starts by itself when
-Cloud's ready. After that a thread for Cloud
+Making the machine takes about 2 minutes. You can close the window and carry
+on: Show setup, under the message box, opens it again. A message you send
+meanwhile waits in its thread and goes by itself when Cloud's ready. New
+threads go on starting where they did until Cloud is being made, so closing
+the window before then changes nothing. After that a thread for Cloud
 says "Starting on Cloud" for a moment, then opens there. Cloud works on its
 own copy of the folder's repo, so work you haven't pushed stays on your Mac.
-The first time it needs a private repo, the card shows a code: Copy code and
-open GitHub takes you to the page to type it on. Run on this Mac, on the
-first card and wherever something needs you or went wrong, starts the thread
-here instead: Back and Cancel take you to it.
+The first time it needs a private repo, a card on the thread's message box
+shows a code: Copy code and open GitHub takes you to the page to type it on.
+Run on this Mac, on that card and while a thread waits for the setup, starts
+the thread here instead.
 
 Settings > Runners says how Cloud is, who pays for it and where it is.
 Delete Cloud… there deletes the machine and everything on its disk, so push
@@ -4109,7 +4133,7 @@ up to read back and it stays where you are, whatever comes in, until you
 scroll back down or send something. The website does the same.
 
 The bar at the bottom of the iPhone Inbox opens **Settings**, **Tasks**
-(when enabled) and **Projects**, with a round **New** beside it. With Tasks
+(when enabled), **Projects** and **Live pages**, with a round **New** beside it. With Tasks
 on, **New** asks whether you want a new thread or a new task. It hides while you search.
 In the sample app, **Settings** is where you can **Leave the demo**.
 
@@ -4128,7 +4152,7 @@ letting go lands. A code block or table that can still scroll keeps the
 swipe. The search at the top of the inbox finds any thread, hibernating
 and archived ones too, by its title, last reply, project, the librarian's
 search words for it, or a word said anywhere in it. What a thread needs from you shows under its reply with the
-likely answers as buttons (type in the box to say something else; the one you tap spins until the runner has it, and the card comes back if it's refused). To add details to an answer, write them in the card's Add details box under the answers before you tap one: they go after your pick in the same message, as words typed in the Mac's message box do. On the website, pick on the card and write in the message box, and Send takes both.
+likely answers as buttons (type in the box to say something else; the one you tap spins until the runner has it, and the card comes back if it's refused). To add details to an answer, write them in the card's Add details box under the answers before you tap one: they go after your pick in the same message, as words typed in the Mac's message box do. To answer in your own words instead, write them there and send them without tapping an answer (the arrow in the box on an iPhone, **Send** under it on Android or when there are several questions). On the website, pick on the card and write in the message box, and Send takes both.
 A thread that's done offers its suggested next steps and Archive, which takes you back to the inbox as its row slides away. Hibernate from a thread's ... menu does the same, with its row sinking towards the Hibernating heading. Archiving or hibernating a thread pops a short toast at the bottom with Undo (for six seconds, or swipe it away). Clear the last thread from the inbox and the bear waves at you, the once. Pull the inbox down and let go to reconnect to your Mac's mirror, if the list ever looks stuck. A new thread from the phone or the website starts in your default folder; pick its model and effort under the message, or leave them on Default. With more than one runner it starts on the first one that's online in your order, so a sleeping Mac doesn't hold it up; pick another under Runner, or change the order in Settings > Runners > Change the order.
 
 On your phone, pick a sleeping Mac and tap **Queue**. The Inbox shows **Waiting for** that Mac. You can close the app while it waits. The Mac has up to 14 days to take the request.

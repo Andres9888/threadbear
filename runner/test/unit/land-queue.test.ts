@@ -336,6 +336,12 @@ if test -f b.txt; then touch '${root}/group-checking'; ${holdUntil(`${root}/grou
       const running = readRunning(common);
       assert.deepEqual(running?.branches, [b.branch, c.branch, d.branch]);
       assert.notEqual(running?.pid, tb.child.pid, 'the check runs in a process of its own');
+      // Leading its own session: the runner refuses one whose session's leader
+      // has gone (thread-keys.test.ts), so no thread on Linux could land.
+      if (process.platform === 'linux') {
+        const stat = fs.readFileSync(`/proc/${running!.pid}/stat`, 'utf8');
+        assert.equal(Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[3]), running!.pid, 'it leads its own session');
+      }
       // As a tool's time limit does: a signal, then everything in its group.
       tb.child.kill('SIGTERM');
       const { code, out } = await tb.done;

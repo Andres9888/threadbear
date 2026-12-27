@@ -75,7 +75,7 @@ export async function phoneReviewScenario(tabbed = false) {
     const read = await request('designReviews', { reviewId: review.id.slice(0, 8) });
     assert.equal(read.state, 'done');
     // As JSON text: its notes are keyed by option ids Convex can't take as keys.
-    assert.deepEqual(JSON.parse(read.result).review, phoneReview(review));
+    assert.deepEqual(JSON.parse(read.result).review, phoneReview(review, new Set(), new Set(), true));
     await sync.flushNow();
     const images = await call(b.ctx, modules.phone.reviewImages, { token, threadId: thread.id, sources });
     assert.equal(images.length, new Set(sources).size, JSON.stringify({ refused, uploads, expected: sources.length }));
@@ -90,8 +90,12 @@ export async function phoneReviewScenario(tabbed = false) {
     if (tabbed) {
       assert.equal(JSON.parse(read.result).review.options[0].title,'Theme · Dark ★');
       assert.equal((await request('respondReview',{reviewId:review.id,revision:saved.revision,draft:{pickedIds:['A'],notes:[]}})).state,'failed');
+      // Every question put off, or one the review doesn't have, is refused.
+      for (const draft of [{ notes: [], later: ['Theme', 'Layout'] }, { pickedIds: ['A'], notes: [], later: ['Other'] }, { pickedIds: ['A', 'B'], notes: [], noneFor: ['Theme'] }]) {
+        assert.equal((await request('respondReview', { reviewId: review.id, revision: saved.revision, draft })).state, 'failed');
+      }
     }
-    const response = { pickedIds: tabbed ? ['A','B'] : ['A'], notes: [{ id: 'Café', text: 'Keep its spacing' }], reply: 'Build the first one' };
+    const response = { pickedIds: ['A'], ...(tabbed ? { later: ['Theme'] } : {}), notes: [{ id: 'Café', text: 'Keep its spacing' }], reply: 'Build the first one' };
     assert.equal((await request('respondReview', { reviewId: review.id, revision: saved.revision, draft: response })).state, 'done');
     const count = () => h.runner.events(thread.id, {}).events.filter(e => e.type === 'user.message' && e.reviewId === review.id).length;
     const before = count();
@@ -99,7 +103,10 @@ export async function phoneReviewScenario(tabbed = false) {
     assert.equal(count(), before, 'retry does not deliver another answer');
     assert.equal(h.runner.getReview(thread.id, review.id).review.status, 'answered');
     assert.equal(h.runner.getReview(thread.id, review.id).review.response?.notes['Café'], 'Keep its spacing');
-    assert.equal(JSON.parse((await request('designReviews', {})).result).reviews.length, 0);
+    // Decide later keeps that question open in a review of its own.
+    const open = JSON.parse((await request('designReviews', {})).result).reviews as { id: string }[];
+    assert.equal(open.length, tabbed ? 1 : 0);
+    if (tabbed) assert.deepEqual(h.runner.getReview(thread.id, open[0]!.id).review.options.map((o) => o.question), ['Theme']);
     // An answered review's short link still opens it, read-only.
     const old = await request('designReviews', { reviewId: review.id.slice(0, 8) });
     assert.equal(old.state, 'done');

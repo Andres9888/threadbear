@@ -344,22 +344,26 @@ else for now, and it needed a Resend key Threadbear doesn't have.
 
 ## Design reviews
 
-A thread's design reviews open as the comparison board, over the whole
-window (since 27 Nov 2026, thread 5e71442b): from the header's Reviews
-button while the thread has pending ones, a `review:<id>` link in a reply,
-or an ask's review link. It's a port of the iPhone's board
-(`ios/Threadbear/ReviewBoard.swift`), which ports the Mac's: the logic
-(layout, tour, camera, ink, the draft and its marks) is
-`web/src/review-model.ts` with its tests, the drawing
-`web/src/review-board.tsx`, and the calls `web/src/review-backend.ts`:
+A thread's design reviews open over the whole window: from the header's
+Reviews button while the thread has pending ones, a `review:<id>` link in a
+reply, or an ask's review link. They show one option at a time, as the
+desktop's pane does (since 26 Dec 2026, in place of the comparison board): the
+option's shots down the page, and along the bottom a strip of the options, or
+from 900px wide the desktop's answer tray when there are several questions. The
+logic (the questions, the draft and its marks, the ink) is
+`web/src/review-model.ts` with its tests, the pane `web/src/review-board.tsx`
+with `review-shot.tsx` (a shot, its marks, drawing and players),
+`review-tray.tsx` (the strip and the question rows) and `picture-viewer.tsx`
+(a picture full screen), and the calls `web/src/review-backend.ts`:
 `phone:designReviews` and `phone:respondReview` as commands followed with
 `phone:command`, the stills and media through `phone:reviewImages`, and each
 mark's cut-out cropped in a canvas and uploaded with `phone:imageUploadUrl`
 (fresh every attempt, discarded with `phone:discardImage` if the send
 fails). The browser token works for all of these, as for the rest of
-`phone:*`. The board follows the site's light or dark theme, with the Mac's
-colours for each, and the notes' handwriting is Caveat, served from
-`web/public/fonts/` with its licence (no font CDN).
+`phone:*`. It follows the site's light or dark theme. None of these and Decide
+later for one question are offered only when the review says `perQuestion`
+(API 189). Pictures with marks are held off screen until the answer is sent, as
+one scrolled away is otherwise unloaded and couldn't be cut from.
 
 Cut-outs read the stills from file storage on `.convex.cloud`, which
 answers with CORS for the site, so the canvas stays readable. The upload
@@ -367,10 +371,11 @@ goes to `/phone/upload` on `.convex.site`, the site's own origin, so it
 only works on the hosted site, not from Vite on localhost (no CORS there):
 from localhost a send with marks fails and keeps the answer.
 
-To check the board without a runner, `web/review-fixture.html` (dev only;
+To check it without a runner, `web/review-fixture.html` (dev only;
 the build takes `index.html` alone) draws it with sample data and a
 pretend backend: `npm run web:dev`, then `/review-fixture.html`
-(`?fail=1`, `?answered=1`, `?id=` for the list; what it would have sent is
+(`?tabs=1` for two questions, `?tabs=3` to `9` for more, `?clip=1`, `?fail=1`,
+`?answered=1`, `?id=` for the list; what it would have sent is
 in `window.__reviewSent`).
 
 ## Signing in

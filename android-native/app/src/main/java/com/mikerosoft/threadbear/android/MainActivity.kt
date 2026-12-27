@@ -23,6 +23,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.mikerosoft.threadbear.android.ui.InboxScreen
+import com.mikerosoft.threadbear.android.ui.LivePagesScreen
 import com.mikerosoft.threadbear.android.ui.NewTaskScreen
 import com.mikerosoft.threadbear.android.ui.NewThreadScreen
 import com.mikerosoft.threadbear.android.ui.NotesStartOpen
@@ -132,8 +133,10 @@ private fun Root(model: AppModel, openThread: MutableStateFlow<String?>) {
                     newThread = { nav.fromTop(entry) { navigate("new") { launchSingleTop = true } } },
                     settings = { nav.fromTop(entry) { navigate("settings") { launchSingleTop = true } } },
                     openTasks = { nav.fromTop(entry) { navigate("tasks") { launchSingleTop = true } } },
+                    openLivePages = { nav.fromTop(entry) { navigate("pages") { launchSingleTop = true } } },
                 )
             }
+            composable("pages") { entry -> LivePagesScreen(back = { nav.fromTop(entry) { popBackStack() } }) }
             composable("tasks") { entry ->
                 TasksScreen(
                     back = { nav.fromTop(entry) { popBackStack() } },

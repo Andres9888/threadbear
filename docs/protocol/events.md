@@ -92,7 +92,7 @@ The following RPCs take full thread/review IDs. Unknown IDs are errors.
 
 | method | params | result |
 |---|---|---|
-| `reviews.create` | `{ threadId, title, note?, options: { id, title, path?, shots?: { path, title?, note? }[], url?, note?, reference? }[] }` | `{ review: DesignReview }` |
+| `reviews.create` | `{ threadId, title, note?, options: { id, title, path?, shots?: { path, title?, note? }[], url?, note?, reference? }[] }` | `{ review: DesignReview, pageProblems?: { option, shot, problem: 'blank' \| 'failed' \| 'undrawn', error? }[] }`; `pageProblems` names the pages whose still came out wrong, `shot` counting from 1 |
 | `reviews.get` | `{ threadId, reviewId }` | `{ review: DesignReview }`; `reviewId` may be the start of one (8 or more characters) that names only it, among every review the thread has |
 | `reviews.list` | `{ threadId }` | `{ reviews: DesignReview[] }` pending reviews only, oldest first |
 | `reviews.save` | `{ threadId, reviewId, revision, draft: ReviewDraft }` | `{ review: DesignReview }` |
@@ -119,10 +119,16 @@ and scales it to fit. One that doesn't is laid out 1,024 wide in its still's
 shape. `show_options` tells the agent when a page hasn't, and refuses once,
 in words, a picture with a page of the same name beside it, as that's nearly
 always a screenshot of the page (at least 130 of December 2026's options
-were). It refuses once too a page with nothing to see until its script runs:
-Quick Look runs none, so its still is blank (101 of the 1,583 pages in reviews
-kept up to 25 Dec 2026 were). The agent writes what the page first shows into
-its HTML, or calls again as it was when only a script can draw it.
+were). On a Mac a page's still is the page as WebKit draws it a moment after
+it opens, with its scripts run and its fades finished, light or dark as the Mac is, and nothing
+loaded but its own files (`runner/src/page-stills.ts`). Quick Look, which runs no scripts,
+still draws one WebKit couldn't. The agent is told of a page that came out one
+flat colour (`blank`), threw an error (`failed`) or wasn't drawn with its
+scripts (`undrawn`). A runner that isn't on a Mac refuses once a page with
+nothing to see until its script runs, whose still would be blank (101 of the
+1,583 pages in reviews kept up to 25 Dec 2026 were). The agent writes what the
+page first shows into its HTML, or calls again as it was when only a script can
+draw it.
 The desktop's review pane runs a page live in the sealed live-pages runtime
 (since 7 Dec 2026): scripts on, no network or sibling files, dialogs, popups,
 external navigation or printing. Buttons, tabs, toggles and local state work.
@@ -324,7 +330,7 @@ reply-picture limit (10 MB) or in a format the phone
 doesn't take is shrunk to a JPEG first, and one that can't be sent at all
 comes with `preview: false`, so the phone says so rather than waiting.
 
-Backend API 106 adds the comparison board. Each shot can carry the agent's
+Backend API 106 adds the agent's marks, media and marking up. Each shot can carry the agent's
 `marks` (`[{ kind, box, note?, ink }]`, as on the shot, with `ink` filled
 in as `yellow` when the agent gave none) and `media`, an opaque source
 named like a still's, for a video (`video/mp4`, `video/quicktime`) or
@@ -354,9 +360,24 @@ a pending review is checked for that: a retry of an answer that already
 went through is the same answer (a quiet success), and any other answer
 to an answered review is refused as answered.
 
+A review with several questions gives each option its `question`, its
+`optionTitle` (its title alone; `title` has the question in front, for an app
+that doesn't group them) and `suggested`. Backend API 189 lets the phone
+answer each as the desktop's tray does: the answer's draft takes `noneFor`
+and `later`, lists of question names (None of these, Decide later), and the
+draft or response the phone reads has them too. The runner says
+`perQuestion: true` on a review only when it and its backend take them, and
+an app offers the two only then: without it every question needs a pick. A
+shot's own `note` comes on the shot, and an option with any such note has
+`ownNote`, its own words alone (empty with none); `note` still has them all
+together, for an app from before 189.
+
 The phone's Reviews sheet opens from the pending-review button or a
-`review:<id>` link. It shows reference and recommended options, each shot's
-still, multiple picks, none, per-option notes and a reply. A delivered HTML
+`review:<id>` link. It shows one option at a time, as the desktop's pane
+does: its shots one under the other with the agent's notes under each, and a
+strip of every option along the bottom, a question at a time. It shows
+reference and recommended options, multiple picks (one a question), and a
+reply. A delivered HTML
 file opens full screen with Interact, using the sealed iOS live-pages
 sandbox and Stop to dismiss. HTML, videos and sounds stay on the Mac before
 API 106 or over 10 MB; the phone labels unavailable media's stills (a shot's `kind` is `image`, `video`, `audio` or

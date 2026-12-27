@@ -26,9 +26,18 @@
 # 2:00 and 4:00 and Poddle's phone tests' at 3:00, so the evening is what's
 # left, and half an hour is kept clear before the fuzz night starts. The run
 # takes its turn through Tinker Desk's `heavy` queue and runs at low
-# priority, so a landing's check still goes first. The two hours end at 22:30
-# however late its turn came: a turn that comes with under three minutes left
-# runs nothing.
+# priority. The two hours end at 22:30 however late its turn came: a turn
+# that comes with under three minutes left runs nothing.
+#
+# It's the least urgent work there, so its turn isn't its own for the two
+# hours: when a run that goes first waits for the host (a mark in
+# threadbear-check/first, scripts/host-turn.sh: a landing's check, the app's
+# update build, Mike's pendant transcriber), mutate.ts stops within seconds,
+# and this goes to the back of `heavy`'s queue for another turn. Until 26 Dec
+# 2026 it kept its slot: the transcriber needs both of them, and nothing else
+# in `heavy` starts while a mark is held, so from the moment it asked, it and
+# everything behind it waited until 22:30. Every mutant is on record as it's
+# judged, and the evening's runs add up in one mutation.json.
 #
 # Not a round of nightly-fuzz.sh, and not through Desk Runner as that is:
 # its rounds go through remote.sh's desk lane, which needs the screen and the
@@ -113,14 +122,22 @@ if [ "$1" = try ]; then
   exec nice -n 10 "$NODE" scripts/mutate.ts --source "$root" --results "$results" "$@"
 fi
 
+# Tinker Desk's queue for heavy work; a machine without it just runs.
+heavy=()
+[ ! -x "$HOME/.local/bin/heavy" ] || heavy=("$HOME/.local/bin/heavy")
+
 # in-turn <stop> <night folder>: what `heavy` runs once it's this job's turn.
 # The minutes are worked out here, not before the wait: the turn may have
-# come an hour late, and the run still ends when it was going to.
+# come an hour late, and the run still ends when it was going to. Exits 75
+# when it gave its turn up, to the marks `heavy` itself waits for (without
+# `heavy` there's no turn to give up, or to wait for again).
 if [ "$1" = in-turn ]; then
   left=$(( ($2 - $(date +%s)) / 60 ))
   if [ "$left" -lt 3 ]; then echo "$(date '+%H:%M:%S') its turn came with $left minutes left: nothing run"; exit 0; fi
   cd "$root/runner" || exit 1
-  exec nice -n 10 "$NODE" scripts/mutate.ts --source "$root" --results "$base" --night "$3" --minutes "$left"
+  give_way=()
+  [ "${#heavy[@]}" = 0 ] || give_way=(--give-way "${HEAVY_FIRST_DIR:-$HOME/.cache/threadbear-check/first}")
+  exec nice -n 10 "$NODE" scripts/mutate.ts --source "$root" --results "$base" --night "$3" --minutes "$left" ${give_way[@]+"${give_way[@]}"}
 fi
 
 shift
@@ -148,10 +165,6 @@ say "mutation run from $(git -C "$root" log -1 --format='%h %s' 2>/dev/null | cu
 # results, stays.
 find "$base/nights" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null
 
-# Tinker Desk's queue for heavy work; a machine without it just runs.
-heavy=()
-[ ! -x "$HOME/.local/bin/heavy" ] || heavy=("$HOME/.local/bin/heavy")
-
 # The packages the runner's tests load: its own, and the repo root's
 # (test/helpers/convex-memory.ts loads convex/server from there). Installed
 # again only when a lockfile changes: the mark is in node_modules itself, so
@@ -168,6 +181,11 @@ for dir in . runner; do
   echo "$hash" >"$mark"
 done
 
-${heavy[@]+"${heavy[@]}"} /bin/bash "$self" in-turn "$stop" "$out"
-say "run over (exit $?)"
+while :; do
+  ${heavy[@]+"${heavy[@]}"} /bin/bash "$self" in-turn "$stop" "$out"
+  rc=$?
+  [ "$rc" = 75 ] && [ $(( stop - $(now) )) -ge 180 ] || break
+  say "gave its turn up to a run that goes first: waiting for another"
+done
+say "run over (exit $rc)"
 "$NODE" "$root/runner/scripts/mutate.ts" --report --results "$base" || say "no report"

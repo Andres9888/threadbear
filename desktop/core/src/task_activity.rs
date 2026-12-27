@@ -322,6 +322,35 @@ pub fn turns<T: Entry>(items: &[T]) -> Vec<Turn<'_, T>> {
     out
 }
 
+/// The timeline as the panel shows it: two or more changes in a row with
+/// nothing said between them are one row that opens.
+#[derive(Debug, PartialEq)]
+pub enum Row<'a, T> {
+    One(Turn<'a, T>),
+    Folded(Vec<Turn<'a, T>>),
+}
+
+pub fn fold_changes<T>(turns: Vec<Turn<'_, T>>) -> Vec<Row<'_, T>> {
+    fn put<'a, T>(out: &mut Vec<Row<'a, T>>, run: &mut Vec<Turn<'a, T>>) {
+        match run.len() {
+            0 => {}
+            1 => out.extend(run.pop().map(Row::One)),
+            _ => out.push(Row::Folded(std::mem::take(run))),
+        }
+    }
+    let (mut out, mut run) = (Vec::new(), Vec::new());
+    for turn in turns {
+        if turn.comment.is_none() {
+            run.push(turn);
+        } else {
+            put(&mut out, &mut run);
+            out.push(Row::One(turn));
+        }
+    }
+    put(&mut out, &mut run);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,5 +529,34 @@ mod tests {
                 (false, true)
             ]
         );
+    }
+
+    #[test]
+    fn changes_in_a_row_fold_and_comments_never_do() {
+        let change = |n: &'static u8| Turn {
+            change: Some(n),
+            comment: None,
+        };
+        let comment = |n: &'static u8| Turn {
+            change: None,
+            comment: Some(n),
+        };
+        let rows = fold_changes(vec![
+            change(&1),
+            change(&2),
+            comment(&3),
+            change(&4),
+            comment(&5),
+        ]);
+        assert_eq!(
+            rows,
+            [
+                Row::Folded(vec![change(&1), change(&2)]),
+                Row::One(comment(&3)),
+                Row::One(change(&4)),
+                Row::One(comment(&5)),
+            ]
+        );
+        assert_eq!(fold_changes::<u8>(Vec::new()), []);
     }
 }

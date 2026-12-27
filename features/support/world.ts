@@ -201,7 +201,7 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   // The Recipes view: seeds the mock's sample recipes and demo runs.
   if (pickle.tags.some((t) => t.name === '@recipes')) process.env.TB_MOCK_RECIPES = '1';
   else delete process.env.TB_MOCK_RECIPES;
-  // The quilt of earned squares, off otherwise (its experiment).
+  // The quilt of earned squares, off otherwise so its notes stay out of other specs.
   if (pickle.tags.some((t) => t.name === '@quilt')) process.env.TB_MOCK_QUILT = '1';
   else delete process.env.TB_MOCK_QUILT;
   // The Live pages list: seeds the mock's made-up pages (@live-pages), or

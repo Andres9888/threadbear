@@ -1,5 +1,6 @@
-// Pictures of the task panel (task #175) through one task's work: ready,
-// working, asking, finished and the menus, on the mock runner:
+// Pictures of the task panel (tasks #175 and #183) through one task's work:
+// its band ready, working, asking, stopped and finished, wide and narrow, and
+// the menus, on the mock runner:
 //
 //   desktop/scripts/remote.sh tinker-desk --desk -- bash -c 'cd desktop && cargo build -p threadbear-gpui --features automation && cd ../features && node tools/task-panel-shots.ts /tmp/task-panel'
 //
@@ -38,7 +39,7 @@ async function press(tip: string) {
 }
 async function shot(name: string, offControls = true) {
   // Off every control, so a click's tooltip doesn't sit in the picture.
-  if (offControls) await app.do({ cmd: 'pointer-move', x: 500, y: 720 });
+  if (offControls) await app.do({ cmd: 'pointer-move', x: 1200, y: 960 });
   await sleep(700);
   const file = path.join(out, name);
   await app.saveWindowShot(file);
@@ -55,6 +56,10 @@ async function threadId(): Promise<string> {
   });
   return id!;
 }
+async function wide() {
+  for (const panel of ['thread', 'threads']) await app.do({ cmd: 'dock-move', panel, edge: 'left' });
+  await sleep(500);
+}
 async function turnOver(id: string) {
   await until('the turn’s end', async () => (await mock<{ events: { type: string }[] }>('threadEvents', { threadId: id })).events.at(-1)?.type === 'turn.completed', 40_000);
 }
@@ -62,7 +67,7 @@ async function turnOver(id: string) {
 await app.start();
 try {
   await app.do({ cmd: 'appearance', mode: 'dark' });
-  await app.do({ cmd: 'resize', w: 1500, h: 860 });
+  await app.do({ cmd: 'resize', w: 1900, h: 1000 });
   await until('Tasks in the activity bar', async () => (await app.dump()).rails?.activity.some((b) => b.title === 'Tasks') ?? false, 30_000);
   await app.do({ cmd: 'click', tip: 'Tasks' });
   await sleep(600);
@@ -70,10 +75,16 @@ try {
   await app.do({ cmd: 'type', text: title, here: true });
   await app.do({ cmd: 'return' });
   await sleep(500);
-  await mock('taskAutoFilled', { title, fields: { kind: 'feature', tags: ['earshot', 'ios'], due: '2026-12-26', list: 'Backlog' } });
+  await mock('taskAutoFilled', { title, fields: { kind: 'feature', tags: ['earshot', 'ios'], due: new Date().toLocaleDateString('en-CA'), list: 'Backlog' } });
   await press('Show No project in Tasks');
   await press(`Open task ${title}`);
+  await shot('00-narrow-ready.png');
+  // The other panels stacked at the left leave it room for two columns.
+  await wide();
   await shot('01-ready.png');
+  await press('Change the due date. Filled in from what you wrote');
+  await shot('02-due.png', false);
+  await app.do({ cmd: 'escape' });
   await press('Add another field');
   await shot('02-add-field.png', false);
   await app.do({ cmd: 'escape' });
@@ -99,11 +110,17 @@ try {
   await app.do({ cmd: 'escape' });
   await app.do({ cmd: 'appearance', mode: 'light' });
   await shot('09-light.png');
-  await app.do({ cmd: 'resize', w: 1000, h: 760 });
-  await shot('10-narrow.png');
+  await app.do({ cmd: 'appearance', mode: 'dark' });
   await press('Mark this task complete');
   await sleep(800);
   await shot('11-closed.png');
+  await press('Show All tasks in Tasks');
+  await press('Open task Compare SQLite and plain files');
+  await shot('12-history.png');
+  await press('Show 4 changes');
+  await shot('13-history-open.png');
+  await app.do({ cmd: 'resize', w: 900, h: 1000 });
+  await shot('14-tight.png', false);
 } finally {
   await app.stop();
 }

@@ -1336,6 +1336,9 @@ public enum BackendCompatibility {
     /// librarian (LibrarianReach). Older backends don't know them.
     public static let askTaskAPIVersion = 177
 
+    /// From 188 the Live pages page (`phone:livePages`, `phone:livePage`).
+    public static let livePagesAPIVersion = 188
+
     /// Whether a done card row offers Start it in a new thread: from 166,
     /// and not on a thread's box on a virtual runner, which starts nothing
     /// new. Nor before the thread's runner is listed, as it may be a box.

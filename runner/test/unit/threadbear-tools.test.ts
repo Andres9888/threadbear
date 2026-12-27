@@ -2334,8 +2334,8 @@ test('end_turn asks once for a try at a step a card hands over, in both forms', 
 // The plain-card note (needs.ts, plainCardNudge): on by default, once a turn.
 test('end_turn asks once for a card with answers to be read as the user will, in both forms', async () => {
   const forms = [
-    { oneReply: true, card: { asks: [{ question: "Which design for Let's Build It's Apple subscriptions?", options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { asks: [{ question: 'Is the Hetzner box still worth keeping?' }] } },
-    { oneReply: false, card: { summary: ['Assessed it.'], asks: [{ action: 'Which design?', why: 'Three ways to go.', options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { summary: ['Built it.'], asks: [{ action: 'Is the Hetzner box still worth keeping?', why: 'It costs $5 a month.' }] } },
+    { oneReply: true, card: { asks: [{ question: "Which design for Let's Build It's Apple subscriptions?", options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { asks: [{ question: 'What is the Hetzner box still for?' }] } },
+    { oneReply: false, card: { summary: ['Assessed it.'], asks: [{ action: 'Which design?', why: 'Three ways to go.', options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { summary: ['Built it.'], asks: [{ action: 'What is the Hetzner box still for?', why: 'It costs $5 a month.' }] } },
   ];
   const endTurnOf = (h: ReturnType<typeof makeHarness>, id: string, oneReply: boolean) => {
     const t = buildThreadbearTools(h.runner, id, Date.now, undefined, undefined, undefined, { oneReply: () => oneReply, sleep: async () => undefined }).find((x) => x.name === 'end_turn')!;
@@ -2981,6 +2981,9 @@ test('end_turn checks each approval even after a retry with a link and answers o
     const file = path.join(h.home, 'example.png');
     fs.writeFileSync(file, makePng(10, 10));
     const { review } = h.runner.createReview(thread.id, { title: 'Compare', options: ['A', 'B'].map((id) => ({ id, title: id, path: file })) });
+    // The window's picks answer the comparison, not a yes or no asked beside it.
+    const feel = await submit({ ...ask('Try the test review on your iPhone. Does it feel right?'), links: [{ title: 'Open it', url: 'review:' + review.id }] });
+    assert.match(feel.text, /asks\[1\]\.options/);
     for (const second of [
       { ...merge, options: choices }, { ...ask('What should I change?'), links },
       ask('Can I get your address?'), ask('Can I see the error message?'), ask('Send me the URL?'), ask('Send a screenshot of the error?'),

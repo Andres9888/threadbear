@@ -96,7 +96,8 @@ fun rememberInline(seq: Int?): InlineStyle {
     val accent = LocalSignals.current.accent
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val link = LocalThreadLink.current
-    return remember(accent, codeBg, link, seq) { InlineStyle(accent, codeBg) { link(it, seq) } }
+    val linksOn = LocalLinksOn.current
+    return remember(accent, codeBg, link, linksOn, seq) { if (linksOn) InlineStyle(accent, codeBg) { link(it, seq) } else InlineStyle(accent, codeBg, onLink = null) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

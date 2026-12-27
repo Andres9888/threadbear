@@ -106,6 +106,10 @@ public extension Backend {
         AsyncThrowingStream { $0.finish() }
     }
 
+    func livePages() async throws -> [PhoneLivePage] { [] }
+
+    func livePage(slug: String) async throws -> LivePageBody? { nil }
+
     func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome {
         ArtifactAccessResolveOutcome(ok: true, visibility: makePublic ? "public" : nil, changed: true)
     }
@@ -269,6 +273,10 @@ public protocol Backend: Sendable {
     func applyTaskChanges(runnerId: String, changes: JSONValue, undo: Bool) async throws -> String
     /// Pending visitor requests to view private hosted HTML pages (API 129), live.
     func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error>
+    /// Every page with a web copy, newest first (API 188). Read once, not live.
+    func livePages() async throws -> [PhoneLivePage]
+    /// One of them, or nil once it's gone (API 188).
+    func livePage(slug: String) async throws -> LivePageBody?
     /// Answers a pending access request (API 129).
     func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome
 }
@@ -835,6 +843,14 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
 
     public func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error> {
         live("phone:artifactAccessRequests", [:], as: [ArtifactAccessRequest].self)
+    }
+
+    public func livePages() async throws -> [PhoneLivePage] {
+        try Self.decode([PhoneLivePage].self, try await transport.query("phone:livePages", args()))
+    }
+
+    public func livePage(slug: String) async throws -> LivePageBody? {
+        try Self.decode(LivePageBody?.self, try await transport.query("phone:livePage", args(["slug": .string(slug)])))
     }
 
     public func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome {

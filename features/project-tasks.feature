@@ -102,6 +102,23 @@ Feature: A project's own tasks and open questions
     Then no task is selected in Tasks
 
   @projects.tasks
+  Scenario: More than three finished subtasks fold into one line in the task drawer
+    When I open the project "Threadbear"
+    And I open the task drawer for "Relay keys"
+    And I add the subtask "One" in the task drawer
+    And I press the control "Mark subtask done"
+    And I add the subtask "Two" in the task drawer
+    And I press the control "Mark subtask done"
+    And I add the subtask "Three" in the task drawer
+    And I press the control "Mark subtask done"
+    Then the thread has 3 task controls named "Open subtask again"
+    When I add the subtask "Four" in the task drawer
+    And I press the control "Mark subtask done"
+    Then the thread has 0 task controls named "Open subtask again"
+    When I press the control "Show 4 finished subtasks"
+    Then the thread has 4 task controls named "Open subtask again"
+
+  @projects.tasks
   Scenario: Expanding a project in the sidebar opens Threads, Pull Requests and task lists, and Watch Tower tracks active work
     When I show the Projects page
     Then Watch Tower is in "watchTower" mode

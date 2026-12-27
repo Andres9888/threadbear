@@ -296,7 +296,7 @@ fun SecretCard(card: PendingApproval.Secret, verdict: RunnerKeyPins.Verdict, tap
 /**
  * The card of asks from the agent's end_turn: each ask, its answers and links,
  * then an Add details box whose words go with the picks, after them, as the
- * Mac's message box does (Decisions.message).
+ * Mac's message box does (Decisions.message), or on their own as the answer.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -353,9 +353,10 @@ fun AsksCard(
         }
         // Under the answers, so a tap on one (a single ask's tap sends) takes it along.
         if (asks.any { it.ticked != true && it.choices.isNotEmpty() }) {
-            Field(note, onNote, if (asks.size == 1) "Add details, then pick an answer" else "Add details", enabled = !busy)
+            Field(note, onNote, if (asks.size == 1) "Add details or your own answer" else "Add details", enabled = !busy)
         }
-        if (asks.size > 1 && picks.isNotEmpty()) {
+        // Return adds a line in the box, so words with no answer picked need a Send too.
+        if (note.isNotBlank() || (asks.size > 1 && picks.isNotEmpty())) {
             Pill("Send", send, Modifier.fillMaxWidth(), filled = true, spinning = busy)
         }
     }

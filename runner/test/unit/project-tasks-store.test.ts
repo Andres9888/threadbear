@@ -918,6 +918,24 @@ test('list_tasks nests subtasks under their parent and marks questions', () => {
   assert.match(text, /Options: Left \| Right/);
 });
 
+// The store lists what closed in the last month for the apps. An agent asked
+// for the open ones got those too: 7 in 10 characters of its replies.
+test('list_tasks leaves finished tasks out, but for the parents of open ones, and says how many', () => {
+  const { store } = make();
+  const parent = store.create({ projectId: 'p1', title: 'Shipped parent', by: 'you', state: 'done' });
+  store.create({ projectId: 'p1', title: 'Still open under it', parentId: parent.id, by: 'agent' });
+  store.create({ projectId: 'p1', title: 'Finished sibling', parentId: parent.id, by: 'agent', state: 'done' });
+  store.create({ projectId: 'p1', title: 'Old idea', by: 'you', state: 'dropped' });
+  const text = taskLines(store.list({ projectId: 'p1' }), 'Threadbear');
+  assert.match(text, /^#1 Shipped parent \(done.*\)\n {2}#2 Still open under it \(todo.*\)$/m);
+  assert.doesNotMatch(text, /Finished sibling|Old idea/);
+  assert.match(text, /^2 finished ones left out: list_tasks with all shows them\.$/m);
+  const all = taskLines(store.list({ projectId: 'p1', all: true }), 'Threadbear', true);
+  assert.match(all, /Finished sibling/);
+  assert.match(all, /Old idea/);
+  assert.doesNotMatch(all, /left out/);
+});
+
 test('a thread finishing on a runner that is handing over changes tasks on the new one', async () => {
   const primary = make();
   const old = make();

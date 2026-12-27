@@ -459,6 +459,9 @@ export const appSchema = defineSchema({
     // earlier generation stop working (API 121).
     dataEpoch: v.optional(v.number()),
     source: v.optional(v.string()),
+    // The project it's shown under on the phones (API 190), as the runner's
+    // own list has it: the id, so a renamed project's pages follow.
+    projectId: v.optional(v.string()),
     updatedAt: v.optional(v.number()),
     // Last time an access-request push went out for this page (API 129), so
     // repeated visitors can't flood the owner's phone.

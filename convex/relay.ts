@@ -647,6 +647,13 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         if (typeof d.none !== 'boolean') throw bad('invalid review none');
         if (d.none) draft.none = true;
       }
+      // By question, API 189.
+      for (const by of ['noneFor', 'later'] as const) {
+        const names = d[by];
+        if (names === undefined) continue;
+        if (!Array.isArray(names) || names.length > 12 || names.some((q) => typeof q !== 'string' || q.length > 200)) throw bad('invalid review questions');
+        if (names.length) draft[by] = names;
+      }
       if (d.replyImages !== undefined) {
         if (!Array.isArray(d.replyImages) || d.replyImages.length > MAX_COMMAND_FILES || d.replyImages.some((i) => typeof i !== 'number' || !Number.isSafeInteger(i) || i < 0 || i >= MAX_COMMAND_FILES)) {
           throw bad('invalid review reply images');

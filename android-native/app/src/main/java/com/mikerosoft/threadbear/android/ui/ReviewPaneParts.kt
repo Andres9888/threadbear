@@ -13,10 +13,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import com.mikerosoft.threadbear.android.R
 import com.mikerosoft.threadbear.kit.CappedDownload
 import com.mikerosoft.threadbear.kit.PictureDownloadError
 import com.mikerosoft.threadbear.kit.ReviewCutOut
@@ -34,40 +30,25 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A shot on the board: which option (by index) and which of its shots. */
+/** A shot: which option (by index) and which of its shots. */
 data class ShotKey(val option: Int, val shot: Int)
 
-/** The board's colours, the Mac canvas's (desktop/gpui/src/review_window/canvas.rs), as the iPhone's BoardInk. */
-object BoardInk {
+/** The marks' colours on a picture, the same in light and dark as the picture is: the desktop pane's inks, and the phone's own blue. */
+object ReviewInk {
     val yellow = Color(0xFFF3B01C)
     val green = Color(0xFF6FD08C)
     val rose = Color(0xFFF07A9A)
     /** The phone's own marks. */
     val mine = Color(0xFF6CB8FF)
     val mineText = Color(0xFF0B1A2A)
-    val board = Color(0xFF111114)
-    val dots = Color(0xFF2E2E36)
-    val halo = Color(0xFF16161B)
-    val haloPicked = Color(0xFF131A16)
-    /** A ticked option's rings, letter and tick. */
-    val picked = Color(0xFF4CC38A)
-    val star = Color(0.86f, 0.70f, 0.33f)
-    val leadFill = Color(0xFF2A2620)
-    val leadEdge = Color(0xFF4A4030)
-    val leadText = Color(0xFFEFE6D6)
-    val band = Color(0xFF18181C)
-    val pill = Color(0xFF1E1E22)
-    val still = Color(0xFF0D0D0F)
-    val accent = Color(0xFF0A84FF)
+    /** By a recommended option. */
+    val star = Color(0xFFE9B949)
 
     fun of(ink: String?): Color = when (ink) {
         "green" -> green
         "rose" -> rose
         else -> yellow
     }
-
-    /** Caveat Bold, the Mac's handwriting for the agent's notes (its licence in assets/caveat-OFL.txt). */
-    val hand = FontFamily(Font(R.font.caveat_bold, FontWeight.Bold))
 }
 
 /**
@@ -137,10 +118,10 @@ object ReviewMedia {
 }
 
 /**
- * The one video or sound playing on the board: starting another stops it.
- * A video's frames go to the surface the board's TextureView gives it.
+ * The one video or sound playing in the review: starting another stops it.
+ * A video's frames go to the surface its shot's TextureView gives it.
  */
-class BoardPlayback(private val context: Context, private val scope: CoroutineScope) {
+class ReviewPlayback(private val context: Context, private val scope: CoroutineScope) {
     var current by mutableStateOf<ShotKey?>(null)
         private set
     var playing by mutableStateOf(false)
@@ -238,11 +219,20 @@ class BoardPlayback(private val context: Context, private val scope: CoroutineSc
         }
     }
 
-    /** The board's TextureView came or went. */
-    fun attach(s: Surface?) {
+    /** The playing shot's TextureView is ready. */
+    fun attach(s: Surface) {
         surface?.takeIf { it !== s }?.release()
         surface = s
         runCatching { player?.setSurface(s) }
+    }
+
+    /** One's TextureView went; the next shot's may be here already, and that one stays. */
+    fun detach(s: Surface) {
+        if (surface === s) {
+            surface = null
+            runCatching { player?.setSurface(null) }
+        }
+        s.release()
     }
 
     private fun tick() {
@@ -258,6 +248,12 @@ class BoardPlayback(private val context: Context, private val scope: CoroutineSc
                 delay(33)
             }
         }
+    }
+
+    /** The review's shots changed: nothing said of one by its place still holds. */
+    fun reset() {
+        stop()
+        failed = emptySet()
     }
 
     fun stop() {

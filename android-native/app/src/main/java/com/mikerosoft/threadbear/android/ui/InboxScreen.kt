@@ -128,6 +128,7 @@ fun InboxScreen(
     newThread: () -> Unit = {},
     settings: () -> Unit = {},
     openTasks: () -> Unit = {},
+    openLivePages: () -> Unit = {},
 ) {
     val model = LocalModel.current
     val shell = model.shell
@@ -135,6 +136,7 @@ fun InboxScreen(
     val wakes by model.wakes.collectAsStateWithLifecycle()
     val counts by model.counts.collectAsStateWithLifecycle()
     val folds by model.folds.collectAsStateWithLifecycle()
+    val api by model.apiVersions.collectAsStateWithLifecycle()
     val connected by model.connected.collectAsStateWithLifecycle()
     val projects by model.projects.collectAsStateWithLifecycle()
     val runners by model.runners.collectAsStateWithLifecycle()
@@ -220,6 +222,9 @@ fun InboxScreen(
                             }
                         }
                         if (tasks != null) TasksAction(tasks, openTasks)
+                        if (api >= com.mikerosoft.threadbear.kit.BackendApi.LIVE_PAGES) {
+                            IconButton(onClick = openLivePages) { Icon(Line.AppWindow, "Live pages", Modifier.size(21.dp)) }
+                        }
                         IconButton(onClick = newThread) { Icon(Line.SquarePen, "New thread", Modifier.size(21.dp)) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -436,7 +441,7 @@ private fun LazyItemScope.animated(glide: Boolean): Modifier =
     Modifier.animateItem(placementSpec = if (glide) spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold) else null)
 
 @Composable
-private fun SearchField(query: String, change: (String) -> Unit) {
+internal fun SearchField(query: String, change: (String) -> Unit) {
     val signals = LocalSignals.current
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)

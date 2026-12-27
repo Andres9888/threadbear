@@ -63,6 +63,8 @@ import {
   watchArtifactTables,
   artifactListItem,
   listArtifacts,
+  artifactProject,
+  fileArtifacts as fileHostedArtifacts,
 } from './artifacts';
 
 export const manageArtifact = mutation({
@@ -184,6 +186,17 @@ export const artifactAccessRequests = query({
   handler: async (ctx, { key }) => {
     await runnerAuth(ctx, key, 'artifactAccessRequests');
     return listPendingArtifactAccessRequests(ctx);
+  },
+});
+
+// Which project the phones show each hosted page under (API 190).
+export const fileArtifacts = mutation({
+  args: { key: v.string(), pages: v.array(artifactProject) },
+  returns: v.null(),
+  handler: async (ctx, { key, pages }) => {
+    await runnerAuth(ctx, key, 'fileArtifacts');
+    await fileHostedArtifacts(ctx, pages);
+    return null;
   },
 });
 

@@ -112,9 +112,9 @@ export function picturesOfPages(input: ReviewInput, cwd: string): { picture: str
 }
 
 // Pages given to show_options with nothing in them until their script runs.
-// Their stills (the thread's thumbnails, and all the phones show) are drawn
-// by Quick Look, which runs no scripts, so they came out blank: three black
-// ones on 25 Dec 2026.
+// Their stills (the thread's thumbnails, and all the phones show) come out
+// blank where nothing runs scripts to draw them, which is anywhere but a Mac
+// (page-stills.ts): three black ones on 25 Dec 2026.
 // Each by its full path, but for those in `asked`, which were sent back once.
 export function pagesBlankWithoutScripts(input: ReviewInput, cwd: string, asked: ReadonlySet<string>): string[] {
   const given = (input.options ?? []).flatMap((o) => [o.path, ...(o.shots ?? []).map((s) => s.path)]);
@@ -586,7 +586,8 @@ export function reviewDraft(review: DesignReview, raw: unknown, answer = false):
   for (const q of questions) {
     const choices = review.options.filter(o => o.question === q && wanted.has(o.id)).length + Number(noneFor.includes(q)) + Number(later.includes(q)) + Number(none);
     if (choices > 1) bad(`Choose only one answer for ${q}.`);
-    if (answer && !choices) bad(`Choose an option for ${q} or decide later on desktop.`);
+    // One named question is an ordinary review: words alone answer it, as a message does.
+    if (answer && !choices && questions.length > 1) bad(`Choose an option for ${q} or decide later.`);
   }
   if (answer && later.length && later.length === questions.length) bad('Answer at least one question before sending.');
   // Avoid prototype setters for option IDs such as __proto__.

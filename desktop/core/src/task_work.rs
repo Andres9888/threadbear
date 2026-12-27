@@ -1,4 +1,4 @@
-//! What a task's work card shows (the task panel, "Start"): one state, worked
+//! What a task’s band shows (the top of its panel, "Start"): one state, worked
 //! out from the task and the thread working on it. The card starts the work,
 //! says what the agent is doing, asks its question and offers its result, so
 //! nothing here needs the thread open.
@@ -7,7 +7,7 @@
 //! again) Starting. Only Starting and `sending` are the app's own; the rest
 //! follows the runner's thread summary.
 use crate::inbox::ThreadSummary;
-use crate::project_tasks::{ProjectTask, State, ThreadLive};
+use crate::project_tasks::{Owner, ProjectTask, State, Status, ThreadLive};
 
 /// Why Start can't be pressed yet, in its tooltip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +133,87 @@ pub fn work(
     }
 }
 
+/// Whose move a task is, for the colour of the band across the top of its panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Yours,
+    Agents,
+    /// An agent says it's finished: the user's to close.
+    Finished,
+    Nobodys,
+}
+
+/// Whose move it is, and the few words that say so. `who` names the agent on
+/// it, `late_days` is how long ago it was due (0 is today, None is not yet
+/// or no date).
+pub fn whose_turn(
+    task: &ProjectTask,
+    shown: &Work,
+    status: Status,
+    needs_you: bool,
+    who: &str,
+    late_days: Option<i64>,
+) -> (Turn, String) {
+    if task.state.closed() {
+        return (Turn::Nobodys, status.heading().to_owned());
+    }
+    match shown {
+        Work::Starting => (Turn::Agents, "Starting".to_owned()),
+        Work::Working { .. } => (Turn::Agents, format!("{who} is on it")),
+        Work::Asking(_) => (Turn::Yours, format!("{who} is asking you")),
+        Work::NeedsThread { .. } => (Turn::Yours, format!("{who} needs you")),
+        // Its thread can be done with nothing said about the whole task.
+        Work::Finished { .. } if task.agent_finished() => {
+            (Turn::Finished, format!("{who} says it’s finished"))
+        }
+        Work::Finished { .. } => (Turn::Finished, format!("{who} has finished its part")),
+        Work::Stopped { label, .. } => (
+            Turn::Nobodys,
+            match *label {
+                "Hibernating" => format!("{who} is hibernating"),
+                label => format!("{who} {}", label.to_lowercase()),
+            },
+        ),
+        Work::Ready(_) => {
+            let due = match late_days {
+                Some(0) => ", due today".to_owned(),
+                Some(1) => ", 1 day late".to_owned(),
+                Some(n) if n > 1 => format!(", {n} days late"),
+                _ => String::new(),
+            };
+            let theirs = match &task.owner {
+                Some(Owner::Person { name }) => Some(format!("With {name}")),
+                Some(Owner::Agent | Owner::Other) => Some("Ready for an agent".to_owned()),
+                Some(Owner::You) | None => None,
+            };
+            match theirs {
+                _ if needs_you => (Turn::Yours, format!("Your turn{due}")),
+                Some(words) => (Turn::Nobodys, format!("{words}{due}")),
+                None if !due.is_empty() => (Turn::Yours, format!("Your turn{due}")),
+                None => (
+                    Turn::Nobodys,
+                    match status {
+                        Status::Doing | Status::Waiting => status.heading().to_owned(),
+                        _ => "Not started".to_owned(),
+                    },
+                ),
+            }
+        }
+    }
+}
+
+/// How long an agent has been on it, "4m" or "1h 5m". None in its first
+/// minute.
+pub fn working_for(ms: i64) -> Option<String> {
+    let minutes = ms / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, m) if m <= 0 => None,
+        (0, m) => Some(format!("{m}m")),
+        (h, 0) => Some(format!("{h}h")),
+        (h, m) => Some(format!("{h}h {m}m")),
+    }
+}
+
 /// Whether Start can be pressed on this task, a second time included.
 pub fn hold(task: &ProjectTask, can_act: bool) -> Option<Hold> {
     if task.id.starts_with("pending:") {
@@ -248,6 +329,87 @@ mod tests {
 
     fn shown(t: &ThreadSummary) -> Work {
         work(&task(json!({})), Some((t, thread_live(t))), false, true)
+    }
+
+    #[test]
+    fn time_on_it_is_in_minutes() {
+        let says = |ms| working_for(ms);
+        assert_eq!(says(-5), None);
+        assert_eq!(says(59_000), None);
+        assert_eq!(says(4 * 60_000 + 10), Some("4m".to_owned()));
+        assert_eq!(says(60 * 60_000), Some("1h".to_owned()));
+        assert_eq!(says(65 * 60_000), Some("1h 5m".to_owned()));
+    }
+
+    #[test]
+    fn the_band_says_whose_turn_it_is() {
+        let ready = Work::Ready(None);
+        let says = |extra: Value, needs_you, late| {
+            let task = task(extra);
+            let status = task.standing(|_| None).status;
+            whose_turn(&task, &ready, status, needs_you, "Opus", late)
+        };
+        let todo = || json!({"state":"todo"});
+        let yours = |s: &str| (Turn::Yours, s.to_owned());
+        let nobodys = |s: &str| (Turn::Nobodys, s.to_owned());
+        assert_eq!(says(todo(), false, None), nobodys("Not started"));
+        assert_eq!(says(todo(), false, Some(0)), yours("Your turn, due today"));
+        assert_eq!(says(todo(), false, Some(1)), yours("Your turn, 1 day late"));
+        assert_eq!(says(todo(), true, None), yours("Your turn"));
+        let sam = json!({"state":"todo","owner":{"kind":"person","name":"Sam"}});
+        assert_eq!(says(sam, false, Some(3)), nobodys("With Sam, 3 days late"));
+        let agent = json!({"state":"todo","owner":{"kind":"agent"}});
+        assert_eq!(says(agent, false, None), nobodys("Ready for an agent"));
+        assert_eq!(says(json!({}), false, None), nobodys("In progress"));
+        assert_eq!(
+            says(json!({"state":"done"}), false, Some(4)),
+            nobodys("Done")
+        );
+
+        let on_it = |shown: Work| {
+            whose_turn(
+                &task(json!({})),
+                &shown,
+                Status::Doing,
+                false,
+                "Opus",
+                Some(2),
+            )
+        };
+        let said = String::new;
+        assert_eq!(
+            on_it(Work::Working { doing: said() }),
+            (Turn::Agents, "Opus is on it".to_owned())
+        );
+        assert_eq!(
+            on_it(Work::Finished { said: said() }),
+            (Turn::Finished, "Opus has finished its part".to_owned())
+        );
+        let closing = task(json!({"closing":{"threadId":"new","on":false}}));
+        assert_eq!(
+            whose_turn(
+                &closing,
+                &Work::Finished { said: said() },
+                Status::Doing,
+                false,
+                "Opus",
+                None
+            ),
+            (Turn::Finished, "Opus says it’s finished".to_owned())
+        );
+        for (label, words) in [
+            ("Stopped", "Opus stopped"),
+            ("Hit a problem", "Opus hit a problem"),
+            ("Hibernating", "Opus is hibernating"),
+        ] {
+            assert_eq!(
+                on_it(Work::Stopped {
+                    label,
+                    said: said()
+                }),
+                nobodys(words)
+            );
+        }
     }
 
     #[test]

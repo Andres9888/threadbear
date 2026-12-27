@@ -10,6 +10,7 @@ import { AUTH_SECRET, P256DH, endpointProblem } from './webPushEndpoint';
 import type { Doc, Id } from './_generated/dataModel';
 import { command as commandMachine, queued } from './machines';
 import { mailReply, messageButton, noteCard, projectTask, taskActivityItem, taskActivityPage, runnerDefaults, taskBadgeValidator, taskBadgesValidator, agentFinishedValidator, threadFields, usagePool, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { FRAME_GUARD } from './artifactPage';
 import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredModels, readUserPrefs, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
 import { API_VERSION } from './version';
 import { carryOnArg } from './relay';
@@ -28,7 +29,10 @@ import {
   artifactAccessRequestItem,
   artifactAccessResolveAction,
   artifactAccessResolveResult,
+  artifactVisibility,
+  listArtifacts,
   listPendingArtifactAccessRequests,
+  readOwnerPreview,
   resolveArtifactAccessRequest as settleArtifactAccessRequest,
 } from './artifacts';
 
@@ -1698,6 +1702,8 @@ export const respondReview = mutation({
       notes: v.array(v.object({ id: v.string(), text: v.string() })),
       reply: v.optional(v.string()),
       none: v.optional(v.boolean()),
+      noneFor: v.optional(v.array(v.string())),
+      later: v.optional(v.array(v.string())),
       marks: v.optional(v.array(reviewMark)),
     }),
   },
@@ -1710,6 +1716,10 @@ export const respondReview = mutation({
     if ((draft.pickedIds?.length ?? 0) > 12 || draft.notes.length > 12 || (draft.reply?.length ?? 0) > 8000 ||
         draft.notes.some((n) => n.text.length > 4000 || n.id.length > 200) || (draft.pickedId?.length ?? 0) > 200 ||
         (draft.pickedIds ?? []).some((id) => id.length > 200)) throw new ConvexError('The review answer is too long.');
+    // Question names (API 189); the runner checks they're the review's own.
+    for (const names of [draft.noneFor, draft.later]) {
+      if (names && (names.length > 12 || names.some((q) => q.length > 200))) throw new ConvexError('The review answer is too long.');
+    }
     if (marks && (marks.length > MAX_REVIEW_MARKS || marks.some((m) =>
       !Number.isSafeInteger(m.n) || m.n < 1 || !Number.isSafeInteger(m.shot) || m.shot < 0 || m.shot >= MAX_REVIEW_SHOTS || m.optionId.length > 200 ||
       m.box.length !== 4 || m.box.some((x) => !Number.isFinite(x) || x < 0 || x > 1)))) throw new ConvexError('Invalid marks in the review answer.');
@@ -1881,6 +1891,48 @@ export const resolveArtifactAccessRequest = mutation({
   handler: async (ctx, { token, id, action, expectedUpdatedAt }) => {
     await checkPhoneToken(ctx, token);
     return settleArtifactAccessRequest(ctx, { id, action, ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}) });
+  },
+});
+
+// The phone's Live pages page (API 188): every page with a web copy, newest
+// first, and never the page itself. Asked once as it opens and on a refresh,
+// not followed, so a page saving doesn't read the whole table again. The path
+// hash stays between the runner and here. `project` is the title now of the
+// one the Mac lists the page under (API 190), so a rename shows.
+export const livePages = query({
+  args: { token: v.string() },
+  returns: v.array(v.object({ url: v.string(), title: v.string(), visibility: artifactVisibility, hasTables: v.boolean(), updatedAt: v.number(), project: v.optional(v.string()) })),
+  handler: async (ctx, { token }) => {
+    await checkPhoneToken(ctx, token);
+    const rows = await listArtifacts(ctx);
+    const titles = new Map<string, string>();
+    const owners = projectOwners(ctx);
+    for (const id of new Set(rows.flatMap((r) => r.projectId ?? []))) {
+      const runnerId = await owners(id);
+      // Only an owner's own runner files pages, so another's project with
+      // the id (once the owner's has gone) isn't its name.
+      const runner = runnerId ? await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique() : null;
+      const p = runnerId && runner?.byOwner && !(await hasLiveKey(ctx, runnerId)) ? await ctx.db.query('projectHeads').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', id)).unique() : null;
+      if (p) titles.set(id, p.title);
+    }
+    return rows
+      .map(({ url, title, visibility, hasTables, updatedAt, projectId }) => {
+        const project = projectId === undefined ? undefined : titles.get(projectId);
+        return { url, title, visibility, hasTables, updatedAt: updatedAt ?? 0, ...(project ? { project } : {}) };
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  },
+});
+
+// One page, for the phone to run sealed. `guard` is the website's own frame
+// guard, which a web view that can't switch WebRTC off (Android's) runs first.
+export const livePage = query({
+  args: { token: v.string(), slug: v.string() },
+  returns: v.union(v.null(), v.object({ html: v.string(), guard: v.string() }), v.object({ download: v.string(), guard: v.string() })),
+  handler: async (ctx, { token, slug }) => {
+    await checkPhoneToken(ctx, token);
+    const page = await readOwnerPreview(ctx, slug);
+    return page ? { ...page, guard: FRAME_GUARD } : null;
   },
 });
 

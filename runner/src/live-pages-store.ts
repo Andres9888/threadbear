@@ -6,7 +6,8 @@
 // thing about the path the backend is ever told):
 //   - this Mac's own record, live-pages.json: the path, the title an agent
 //     gave it, which threads showed or opened it and how often it was
-//     opened. None of it leaves the Mac.
+//     opened. None of it leaves the Mac, but for the id of the project a
+//     page with a web copy is under, so the phones can show it (API 190).
 //   - the backend's rows (sync:artifactsList, API 137): the link, who can
 //     open it and whether it holds data. Read as the runner starts and when
 //     the list is refreshed, then kept in step from what each
@@ -33,6 +34,8 @@ export type HostedPage = {
   visibility: PageVisibility;
   hasTables: boolean;
   source?: string;
+  // The project the phones show it under, once the backend's been told.
+  projectId?: string;
   bytes?: number;
   updatedAt?: number;
 };
@@ -82,6 +85,11 @@ const THREADS_KEPT = 10;
 const TITLE_MAX = 120;
 const PATH_MAX = 4096;
 const TELL_AFTER_MS = 200;
+const FILE_AFTER_MS = 2_000;
+// After a failure, unless a change comes first.
+const FILE_RETRY_MS = 10 * 60_000;
+// As many as sync:fileArtifacts takes (convex/artifacts.ts ARTIFACT_PROJECTS_MAX).
+const FILE_AT_ONCE = 200;
 const SOURCE_RE = /^[0-9a-f]{64}$/;
 const PAGE_RE = /\.html?$/i;
 
@@ -120,6 +128,8 @@ export type LivePagesDeps = {
   thread: (id: string) => { title: string; projects: { id: string; title: string }[] } | undefined;
   // The backend's rows, or undefined while there is none to ask.
   hosted: () => Promise<HostedPage[] | undefined>;
+  // Tells the backend which project each page is under; false when it can't be told.
+  tellProjects: (pages: { source: string; projectId: string | null }[]) => Promise<boolean>;
   publish: (n: Notification) => void;
 };
 
@@ -131,6 +141,12 @@ export class LivePagesStore {
   private loading?: Promise<void>;
   private loaded = false;
   private stopped = false;
+  private filing?: Promise<void>;
+  private fileAgain = false;
+  private fileTimer?: TimerHandle;
+  private fileRetrying = false;
+  // A call failed, so what the backend has isn't known: read before filing.
+  private reread = false;
 
   private readonly deps: LivePagesDeps;
 
@@ -148,6 +164,8 @@ export class LivePagesStore {
     this.stopped = true;
     this.telling?.cancel();
     this.telling = undefined;
+    this.fileTimer?.cancel();
+    this.fileTimer = undefined;
   }
 
   // Pages an agent put in a reply or pinned, in that thread.
@@ -197,6 +215,7 @@ export class LivePagesStore {
           visibility: r.visibility === 'public' ? 'public' : 'private',
           hasTables: r.hasTables ?? was?.hasTables ?? false,
           source,
+          ...(was?.projectId !== undefined && was.url === r.url ? { projectId: was.projectId } : {}),
           ...(was?.bytes !== undefined ? { bytes: was.bytes } : {}),
           updatedAt: r.changed === true || !was ? this.deps.clock.now() : was.updatedAt,
         };
@@ -242,18 +261,98 @@ export class LivePagesStore {
           const key = row.source && SOURCE_RE.test(row.source) ? row.source : slug ? `web:${slug}` : undefined;
           if (key) next.set(key, row);
         }
+        this.fileSoon();
         const same = this.loaded && next.size === this.hosted.size && [...next].every(([k, v]) => JSON.stringify(this.hosted.get(k)) === JSON.stringify(v));
         this.loaded = true;
+        this.reread = false;
         if (same) return;
         this.hosted.clear();
         for (const [k, v] of next) this.hosted.set(k, v);
         this.changed(false);
       })
-      .catch((e: unknown) => this.deps.log.warn('live pages: the web copies could not be listed', { error: String(e) }))
+      .catch((e: unknown) => {
+        this.deps.log.warn('live pages: the web copies could not be listed', { error: String(e) });
+        this.reread = true;
+        this.fileSoon(FILE_RETRY_MS);
+      })
       .finally(() => {
         this.loading = undefined;
       });
     return this.loading;
+  }
+
+  // A project gained or lost a thread, a page changed, or the backend was
+  // heard from at start or as a newer one: the phones are told which project each web copy is under, only those that aren't as
+  // they were.
+  fileSoon(after = FILE_AFTER_MS): void {
+    if (this.stopped) return;
+    // A change goes now rather than wait for a retry.
+    if (after === FILE_AFTER_MS && this.fileRetrying) {
+      this.fileTimer?.cancel();
+      this.fileTimer = undefined;
+    }
+    if (!this.fileTimer) this.fileRetrying = after !== FILE_AFTER_MS;
+    this.fileTimer ??= this.deps.clock.setTimeout(() => {
+      this.fileTimer = undefined;
+      this.fileProjects();
+    }, after);
+  }
+
+  private fileProjects(): void {
+    if (this.filing) {
+      this.fileAgain = true;
+      return;
+    }
+    if (!this.loaded || this.reread) {
+      // Comes back here once it's read, with or without the Mac app asking.
+      void this.refresh();
+      return;
+    }
+    const due: { source: string; projectId: string | null }[] = [];
+    const urls = new Map([...this.hosted].map(([source, h]) => [source, h.url]));
+    for (const [source, h] of this.hosted) {
+      const e = this.entries.get(source);
+      if (!e) continue;
+      const projectId = this.projectsOf(e)[0]?.id ?? null;
+      // A thread still finishing on the runner before this one isn't here yet.
+      if (projectId === null && e.threadIds.some((id) => !this.deps.thread(id))) continue;
+      if (projectId !== (h.projectId ?? null)) due.push({ source, projectId });
+      if (due.length === FILE_AT_ONCE) break;
+    }
+    if (!due.length) return;
+    this.filing = this.deps
+      .tellProjects(due)
+      .then((told) => {
+        if (!told) return;
+        for (const { source, projectId } of due) {
+          const h = this.hosted.get(source);
+          // Taken down and put up again meanwhile, it's a new page with none.
+          if (!h || h.url !== urls.get(source)) continue;
+          const { projectId: _, ...rest } = h;
+          this.hosted.set(source, projectId === null ? rest : { ...rest, projectId });
+        }
+        // More than one call's worth, or a change meanwhile.
+        if (due.length === FILE_AT_ONCE) this.fileAgain = true;
+      })
+      .catch((e: unknown) => {
+        this.deps.log.warn('live pages: the phones could not be told their projects', { error: String(e) });
+        this.reread = true;
+        this.fileSoon(FILE_RETRY_MS);
+      })
+      .finally(() => {
+        this.filing = undefined;
+        if (!this.fileAgain) return;
+        this.fileAgain = false;
+        this.fileSoon();
+      });
+  }
+
+  // Its threads' projects, the thread it last came up in first.
+  private projectsOf(e: Entry, thread: LivePagesDeps['thread'] = this.deps.thread): LivePage['projects'] {
+    const projects: LivePage['projects'] = [];
+    for (const threadId of [...e.threadIds].reverse())
+      for (const p of thread(threadId)?.projects ?? []) if (!projects.some((x) => x.id === p.id)) projects.push({ id: p.id, title: p.title });
+    return projects;
   }
 
   // Whether the backend's rows have been read since the runner started.
@@ -300,12 +399,9 @@ export class LivePagesStore {
 
   private row(id: string, e: Entry | undefined, h: HostedPage | undefined, thread: LivePagesDeps['thread']): LivePage {
     const threads: LivePage['threads'] = [];
-    const projects: LivePage['projects'] = [];
     for (const threadId of [...(e?.threadIds ?? [])].reverse()) {
       const t = thread(threadId);
-      if (!t) continue;
-      threads.push({ id: threadId, title: t.title });
-      for (const p of t.projects) if (!projects.some((x) => x.id === p.id)) projects.push({ id: p.id, title: p.title });
+      if (t) threads.push({ id: threadId, title: t.title });
     }
     const opens = e?.opens ?? 0;
     const oneOff = opens <= 1 && h?.visibility !== 'public' && !h?.hasTables;
@@ -317,7 +413,7 @@ export class LivePagesStore {
       ...(h ? { url: h.url, visibility: h.visibility } : {}),
       ...(h?.hasTables ? { hasTables: true as const } : {}),
       threads,
-      projects,
+      projects: e ? this.projectsOf(e, thread) : [],
       ...(e?.shownByAgent ? { shownByAgent: true as const } : {}),
       opens,
       ...(oneOff ? { oneOff: true as const } : {}),
@@ -358,6 +454,7 @@ export class LivePagesStore {
       }
     }
     if (this.stopped) return;
+    this.fileSoon();
     this.telling ??= this.deps.clock.setTimeout(() => {
       this.telling = undefined;
       this.deps.publish({ method: 'artifacts.updated', params: { pages: this.list() } });
@@ -433,6 +530,8 @@ export function wireLivePages(
       }
       const pages = pagesInEvent(e, cwd);
       if (pages.length) store.shown(n.params.threadId, pages);
+    } else if (n.method === 'projects.updated') {
+      store.fileSoon();
     } else if (n.method === 'artifacts.visibilityChanged') {
       store.visibilityChanged(n.params.slug, n.params.visibility);
     }

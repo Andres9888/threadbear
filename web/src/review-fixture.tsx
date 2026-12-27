@@ -1,8 +1,10 @@
-// The review board with sample data and a pretend backend (web/review-fixture.html),
+// A design review with sample data and a pretend backend (web/review-fixture.html),
 // for checking it with no runner: the stills are drawn here, sends are kept in
 // window.__reviewSent and cut-outs in window.__reviewUploads. ?fail=1 makes
 // the first send fail; ?answered=1 shows an answered review; ?id= picks one
-// ('' for the list). Dev only.
+// ('' for the list); ?clip=1 has the clip there to play; ?tabs=1
+// asks two questions that take None of these and Decide later, and more, up
+// to 9, with a bigger number. Dev only.
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DesignReviews } from './review-board';
@@ -88,6 +90,38 @@ const review: DesignReview = {
   ],
 };
 
+// Two questions, a shot with words of its own, and an arrow.
+const tabbed: DesignReview = {
+  ...review,
+  title: 'How questions show',
+  note: 'Where a question sits, and what the menu opens with. They’re separate choices.',
+  perQuestion: true,
+  options: [
+    {
+      id: 'A',
+      title: 'Card · Card in the chat ★',
+      question: 'Card',
+      optionTitle: 'Card in the chat',
+      suggested: true,
+      note: 'The question sits in the thread, with its answers under it.\n\nOnce answered, it folds to one line.',
+      ownNote: 'The question sits in the thread, with its answers under it.',
+      shots: [
+        { src: src(1), kind: 'image', title: 'Waiting', marks: [{ kind: 'circle', box: [0.32, 0.2, 0.6, 0.45], note: 'The answers are big enough to tap.', ink: 'yellow' }, { kind: 'arrow', box: [0.33, 0.8, 0.45, 0.92], note: 'Its name stays put.', ink: 'green' }] },
+        { src: src(5), kind: 'image', title: 'After you answer', note: 'Once answered, it folds to one line.' },
+      ],
+    },
+    { id: 'B', title: 'Card · Card over the message box', question: 'Card', optionTitle: 'Card over the message box', note: 'It stays put while you scroll back through the thread.', shots: [{ src: src(2), kind: 'image' }] },
+    { id: 'C', title: 'Card · One line, opens up', question: 'Card', optionTitle: 'One line, opens up', shots: [{ src: src(4), kind: 'image' }] },
+    { id: 'D', title: 'Menu · Full list ★', question: 'Menu', optionTitle: 'Full list', suggested: true, note: 'Every command at once.', shots: [{ src: src(3), kind: 'image' }] },
+    { id: 'E', title: 'Menu · Today', question: 'Menu', optionTitle: 'Today', reference: true, shots: [{ src: src(6), kind: 'image' }] },
+  ],
+};
+delete tabbed.recommended;
+const asked = Number(params.get('tabs') ?? 0);
+for (let n = 3; n <= Math.min(asked, 9); n++) tabbed.options.push({ id: `Q${n}`, title: `Question ${n} · Leave it`, question: `Question ${n}`, optionTitle: 'Leave it', shots: [{ src: src(((n - 1) % 6) + 1), kind: 'image' }] });
+const shown = asked ? tabbed : review;
+if (params.get('answered')) shown.draft = asked ? { notes: {}, pickedId: 'A', later: ['Menu'] } : { notes: {}, pickedIds: ['A', 'C'] };
+
 declare global {
   interface Window {
     __reviewSent: unknown[];
@@ -110,14 +144,16 @@ const pictures = Promise.all([
   const m = new Map<string, ReviewPicture>();
   list.forEach((p, i) => m.set(src(i + 1), p));
   m.set(src(50), tone());
+  // A sound plays in a clip's player too. Without it the clip is still on its way.
+  if (params.get('clip')) m.set(src(30), tone());
   return m;
 });
 
 const backend: ReviewBackend = {
   async load(id) {
     await wait(400);
-    if (id === undefined) return { reviews: [{ id: 'demo', title: review.title }] };
-    return { review };
+    if (id === undefined) return { reviews: [{ id: 'demo', title: shown.title }] };
+    return { review: shown };
   },
   pictures(_sources, on) {
     let live = true;

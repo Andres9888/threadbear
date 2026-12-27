@@ -16,6 +16,9 @@ import com.mikerosoft.threadbear.kit.ThreadPictures
  */
 val LocalThreadLink = staticCompositionLocalOf<(url: String, seq: Int?) -> Unit> { { _, _ -> } }
 
+/** False where a link in agent text is only its words (a review's notes): nothing there would open it. */
+val LocalLinksOn = staticCompositionLocalOf { true }
+
 /** The open thread's pictures, for MarkdownText to find its images in. */
 val LocalThreadPictures = compositionLocalOf { ThreadPictures() }
 

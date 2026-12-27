@@ -19,7 +19,13 @@ function unlockSnapshots(dir: string): void {
 // exit for it fails tests that passed (patch-isolation, 19 Nov).
 // A data folder's ask_secret answers go beside it (config.ts paths.answers),
 // so that folder goes too.
+// They share one wait: each waiting its own (private-home.ts's 10 retries,
+// 5 s a folder) for a database this same process has open, which no wait can
+// let go, held archive-upload's 325 passed tests up for 28 minutes on Windows
+// (26 Dec 2026).
+const EXIT_WAIT_MS = 3000;
 process.on('exit', () => {
+  let left: string[] = [];
   for (const d of made) {
     let real = path.resolve(d);
     try {
@@ -27,16 +33,23 @@ process.on('exit', () => {
     } catch {
       // the test removed it already: its answers may still be there
     }
-    const answers = path.join(path.dirname(real), `.asked-${path.basename(real).replace(/^\.+/, '')}`);
-    for (const dir of [d, answers]) {
-      if (!dir) continue;
+    left.push(d, path.join(path.dirname(real), `.asked-${path.basename(real).replace(/^\.+/, '')}`));
+  }
+  const until = performance.now() + EXIT_WAIT_MS;
+  for (;;) {
+    left = left.filter((dir) => {
+      if (!dir) return false;
       try {
         unlockSnapshots(dir);
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 0 });
+        return false;
       } catch {
-        // left for the system's temp cleanup
+        return true;
       }
-    }
+    });
+    // What's still held is left for the system's temp cleanup.
+    if (!left.length || performance.now() >= until) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
   }
 });
 

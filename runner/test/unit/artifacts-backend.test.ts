@@ -551,6 +551,63 @@ test('artifactsList gives the owner every page for the Live pages list, and neve
   await assert.rejects(call(b.ctx, sync.artifactsList, { key: 'someone-else' }));
 });
 
+test('phone:livePages lists hosted pages newest first for a paired phone, and phone:livePage gives one with its guard', async () => {
+  const b = await setup();
+  const phone = load('phone');
+  const mine = await call(b.ctx, sync.manageArtifact, {
+    key: OWNER,
+    source: SOURCE,
+    change: { action: 'sync', title: 'Phone sizes', storageId: b.file('html-v1', 2048), digest: DIGEST_A },
+  });
+  await b.ctx.db.insert('artifacts', { slug: 'c'.repeat(32), title: 'Old report', html: '<p>old</p>', updatedAt: 5 });
+  await call(b.ctx, load('migrations').run, { name: 'artifactBodies' });
+  const rows = await call(b.ctx, phone.livePages, { token: TOKEN });
+  assert.deepEqual(rows.map((r: { title: string }) => r.title), ['Phone sizes', 'Old report']);
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['hasTables', 'title', 'updatedAt', 'url', 'visibility']);
+  assert.equal(rows[0].visibility, 'private');
+  assert.ok(!JSON.stringify(rows).includes('<p>old</p>'));
+  const file = await call(b.ctx, phone.livePage, { token: TOKEN, slug: slugFromUrl(mine.url) });
+  assert.equal(file.download, 'https://files.example/html-v1');
+  assert.match(file.guard, /RTCPeerConnection/);
+  assert.equal((await call(b.ctx, phone.livePage, { token: TOKEN, slug: 'c'.repeat(32) })).html, '<p>old</p>');
+  assert.equal(await call(b.ctx, phone.livePage, { token: TOKEN, slug: 'd'.repeat(32) }), null);
+  await assert.rejects(call(b.ctx, phone.livePages, { token: 'someone-else' }));
+  await assert.rejects(call(b.ctx, phone.livePage, { token: 'someone-else', slug: 'c'.repeat(32) }));
+});
+
+test('phone:livePages names the project the runner filed each page under, as it is titled now', async () => {
+  const b = await setup();
+  const phone = load('phone');
+  await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'sync', title: 'Phone sizes', storageId: b.file('html-v1', 2048), digest: DIGEST_A } });
+  const head = await b.ctx.db.insert('projectHeads', { runnerId: 'mac1', id: 'p_app', title: 'App', createdBy: 'mike', archived: false, createdAt: '', updatedAt: '', threadCount: 1 });
+  const mac = await b.ctx.db.insert('runners', { runnerId: 'mac1', byOwner: true });
+  await b.ctx.db.insert('backendMarks', { name: 'projectHeads' });
+  const row = async () => (await call(b.ctx, phone.livePages, { token: TOKEN }))[0];
+  const file = (projectId: string | null, source = SOURCE) => call(b.ctx, sync.fileArtifacts, { key: OWNER, pages: [{ source, projectId }] });
+  const before = await row();
+  assert.ok(!('project' in before));
+  await file('p_app');
+  // The page isn't newer for it, and its project's id and path hash stay here.
+  assert.deepEqual(await row(), { ...before, project: 'App' });
+  await b.ctx.db.patch('projectHeads', head, { title: 'Phone app' });
+  assert.equal((await row()).project, 'Phone app');
+  assert.equal((await call(b.ctx, sync.artifactsList, { key: OWNER }))[0].projectId, 'p_app');
+  // A project of a runner that isn't the owner's isn't its name.
+  await b.ctx.db.patch('runners', mac, { byOwner: false });
+  assert.ok(!('project' in (await row())));
+  await b.ctx.db.patch('runners', mac, { byOwner: true });
+  // Saving the page again keeps it, and a project that has gone isn't named.
+  await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'sync', title: 'Phone sizes', storageId: b.file('html-v2', 2048), digest: 'b'.repeat(64) } });
+  assert.equal((await row()).project, 'Phone app');
+  await file('p_gone');
+  assert.ok(!('project' in (await row())));
+  await file(null);
+  assert.ok(!('projectId' in (await call(b.ctx, sync.artifactsList, { key: OWNER }))[0]));
+  await file('p_app', 'e'.repeat(64));
+  await assert.rejects(file('p_app', 'not-a-hash'));
+  await assert.rejects(call(b.ctx, sync.fileArtifacts, { key: 'someone-else', pages: [] }));
+});
+
 test('ConvexSync lists hosted pages only from an owner backend of API 137, with links at the site the user opens', async () => {
   const make = (apiVersion: number, key = OWNER) => {
     const h = makeHarness();
@@ -596,6 +653,7 @@ test('ConvexSync lists hosted pages only from an owner backend of API 137, with 
   assert.match(rows?.[0].url ?? '', /\/a\/a{32}$/);
   assert.ok(rows);
   assert.deepEqual(await now.cs.fetchArtifactPreview(rows[0].url), { html: '<h1>RSVP</h1>' });
+  assert.equal(await now.cs.fileArtifacts([{ source: SOURCE, projectId: 'p1' }]), true);
   assert.deepEqual(await now.cs.fetchArtifactPreview(`https://test.convex.site/a/${'b'.repeat(32)}`), { html: '<p>Stored page</p>' });
   await assert.rejects(now.cs.fetchArtifactPreview('https://example.org/other'), /page link/);
   now.cs.stop();
@@ -605,6 +663,8 @@ test('ConvexSync lists hosted pages only from an owner backend of API 137, with 
   await tick();
   await tick();
   assert.equal((await listOnly.cs.artifactsList())?.length, 1);
+  assert.equal(await listOnly.cs.fileArtifacts([{ source: SOURCE, projectId: 'p1' }]), false);
+  assert.ok(!listOnly.asked.includes('sync:fileArtifacts'));
   await assert.rejects(listOnly.cs.fetchArtifactPreview(rows[0].url), /Update/);
   assert.ok(!listOnly.asked.includes('sync:artifactPreview'));
   listOnly.cs.stop();

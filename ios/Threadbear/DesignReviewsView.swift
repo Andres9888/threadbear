@@ -28,7 +28,7 @@ struct DesignReviewsView: View {
 
     var body: some View {
         ZStack {
-            if let review { board(review) } else { list }
+            if let review { pane(review) } else { list }
         }
         // Once: going back to the list mustn't reopen the review it started on.
         .task {
@@ -39,12 +39,12 @@ struct DesignReviewsView: View {
         .task(id: lateSend?.commandId) { await followLateSend() }
     }
 
-    private func board(_ review: PhoneDesignReview) -> some View {
+    private func pane(_ review: PhoneDesignReview) -> some View {
         // Worked out first: inline, this call took Xcode 26's type checker
         // past its time limit.
         let runnerMarks: Bool = review.canMark ?? false
         let canMark: Bool = model.hasReviewMarks && runnerMarks
-        return ReviewBoard(review: review, draft: $draft, pictures: loadable, canMark: canMark,
+        return ReviewPane(review: review, draft: $draft, pictures: loadable, canMark: canMark,
                         sending: sending, loading: loading, problem: problem, demo: model.isFake,
                         close: { dismiss() },
                         allReviews: {

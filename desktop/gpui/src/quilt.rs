@@ -1,5 +1,5 @@
-// The quilt: felt squares earned as you go (docs/protocol/quilt.md, an
-// experiment). This is the app's side of it: asking the runner, choosing when
+// The quilt: felt squares earned as you go (docs/protocol/quilt.md).
+// This is the app's side of it: asking the runner, choosing when
 // to celebrate a square, the small note, and opening the quilt over the
 // window (quilt/view.rs) from the left bar and ⌘K. The rules, timing and
 // geometry are core's quilt.rs.
@@ -38,7 +38,7 @@ const NOTE_FOR: Duration = Duration::from_secs(6);
 pub(crate) struct QuiltState {
     /// The runner's answered since it connected, on or not.
     pub(crate) loaded: bool,
-    /// None while the experiment's off.
+    /// None if the runner has no quilt: a cloud box, or one from before it.
     pub(crate) quilt: Option<Quilt>,
     view: Option<Entity<QuiltView>>,
     /// What had the keyboard before the quilt came up.
@@ -168,7 +168,7 @@ impl Threadbear {
                 let quilt = quilt.clone();
                 view.update(cx, |view, cx| view.update_quilt(quilt, cx));
             }
-            // Switched off with it open.
+            // Now on a runner without one, with it open.
             (None, Some(_)) => self.close_quilt(cx),
             _ => {}
         }

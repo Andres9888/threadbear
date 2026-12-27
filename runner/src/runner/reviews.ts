@@ -13,26 +13,53 @@ import type { QueuedSend } from '../store.ts';
 import { parkRecord } from '../place.ts';
 import { copyImageInto, extForMediaType, imageRefFor, readImageInfo } from '../media.ts';
 import { paths } from '../config.ts';
-import { copyReviewMedia } from '../review-media.ts';
+import { copyReviewMedia, drawReviewPages, type ReviewPage } from '../review-media.ts';
+import type { PageProblem } from '../page-stills.ts';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { SendOptions, ThreadState } from '../runner.ts';
 import { fromMike } from './messages.ts';
 
+/** A page whose picture came out wrong, for its agent (docs/protocol/events.md, "Design reviews"). */
+export type ReviewPageProblem = { option: string; shot: number; problem: PageProblem; error?: string };
+type CreatedReview = { review: DesignReview; pageProblems?: ReviewPageProblem[] };
+
 export const reviewsPart = {
-  createReview(this: Runner, threadId: string, raw: ReviewInput): { review: DesignReview } {
+  // createReview with its pages' pictures drawn first, off the event loop.
+  // Everything that makes a review for an agent comes through here.
+  async createDrawnReview(this: Runner, threadId: string, raw: ReviewInput): Promise<CreatedReview> {
+    const st = this.mustGet(threadId);
+    this.checkAccepting();
+    const pages = reviewInput(raw, st.rec.cwd).options.flatMap((o) => o.shots.flatMap((s) => (s.kind === 'page' ? [s.path] : [])));
+    if (!pages.length) return this.createReview(threadId, raw);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-page-stills-'));
+    try {
+      const drawn = await drawReviewPages(tmp, pages, (e) => this.log.warn('could not draw a review\u2019s pages', { error: e.message }));
+      return this.createReview(threadId, raw, drawn);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+
+  createReview(this: Runner, threadId: string, raw: ReviewInput, drawn?: Map<string, ReviewPage>): CreatedReview {
     const st = this.mustGet(threadId);
     this.checkAccepting();
     const input = reviewInput(raw, st.rec.cwd);
     const id = crypto.randomUUID();
     const dir = path.join(this.store.mediaDir(threadId), 'reviews', id);
     const now = this.isoNow();
+    const pageProblems: ReviewPageProblem[] = [];
     try {
       const options = input.options.map(({shots: sources, ...option}) => {
-        const shots = sources.map(s => ({...(s.title ? {title: s.title} : {}), ...(s.note ? {note: s.note} : {}),
-          ...(s.kind && s.kind !== 'image' ? copyReviewMedia(dir, s.path, s.kind) : {image: copyImageInto(dir, s.path)}),
-          ...(s.marks?.length ? {marks: s.marks} : {})}));
+        const shots = sources.map((s, i) => {
+          const page = s.kind === 'page' ? drawn?.get(s.path) : undefined;
+          if (page?.problem) pageProblems.push({option: option.id, shot: i + 1, problem: page.problem, ...(page.error ? {error: page.error} : {})});
+          return {...(s.title ? {title: s.title} : {}), ...(s.note ? {note: s.note} : {}),
+            ...(s.kind && s.kind !== 'image' ? copyReviewMedia(dir, s.path, s.kind, page) : {image: copyImageInto(dir, s.path)}),
+            ...(s.marks?.length ? {marks: s.marks} : {})};
+        });
         // image stays the first shot for clients that show one per option
         // (a video's, sound's or page's still); shots only when there's more to say
         // than that one picture, marks included, so marks always live on a shot.
@@ -41,7 +68,7 @@ export const reviewsPart = {
       const review: DesignReview = { id, title: input.title, ...(input.note ? {note: input.note} : {}), ...(input.recommended ? {recommended: input.recommended} : {}), options,
         status: 'pending', revision: 0, createdAt: now, updatedAt: now, draft: {notes: {}} };
       this.persistReview(st, review);
-      return {review: structuredClone(review)};
+      return {review: structuredClone(review), ...(pageProblems.length ? {pageProblems} : {})};
     } catch (e) {
       // Only remove imports if the review was not committed. If an event
       // append failed after the record save, startup repairs its card.

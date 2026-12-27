@@ -1,39 +1,56 @@
 // node --test web/src/review-model.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { boundedReviewResult } from '../../convex/reviewResult.ts';
 import {
   addMark,
+  answerTo,
+  asksSeveral,
   canSend,
+  clearNone,
+  countOpenQuestions,
   cutOutRect,
   draftArgument,
   finishDrawing,
-  fit,
-  layout,
-  htmlLabelWidth,
+  groupOptions,
+  isRecommended,
+  listQuestions,
   markCapacity,
+  markStrokes,
   nextMarkNumber,
-  optionLabel,
+  optionName,
+  optionWords,
   overNote,
   parseReviewResult,
   pick,
-  pickNone,
+  picks,
   removeMark,
   reopening,
   reviewSources,
   sendLabel,
-  stopIndex,
-  stops,
+  shotWords,
   takeMacMarks,
-  toward,
+  toggleSkip,
   wheelAction,
   wobble,
-  zoomAt,
   type DesignReview,
-  type Measure,
   type ReviewDraft,
 } from './review-model.ts';
 
-const measure: Measure = { words: () => 66, note: (t) => ({ w: Math.min(330, t.length * 12), h: 40 }) };
+/** Two questions: Layout (A, B) and Theme (C, and D for reference). */
+function several(over: Partial<DesignReview> = {}): DesignReview {
+  const shot = (n: string) => ({ src: `review:r1:${n.repeat(64)}`, kind: 'image' });
+  return review({
+    perQuestion: true,
+    options: [
+      { id: 'A', title: 'Layout · Rows ★', question: 'Layout', optionTitle: 'Rows', suggested: true, note: 'Close up.', ownNote: '', shots: [{ ...shot('a'), note: 'Close up.' }] },
+      { id: 'B', title: 'Layout · Cards', question: 'Layout', optionTitle: 'Cards', shots: [shot('b')] },
+      { id: 'C', title: 'Theme · Dark', question: 'Theme', optionTitle: 'Dark', note: 'Easy on the eyes.', shots: [{ ...shot('c'), note: 'Not shown twice.' }] },
+      { id: 'D', title: 'Theme · Today', question: 'Theme', optionTitle: 'Today', reference: true, shots: [shot('d')] },
+    ],
+    ...over,
+  });
+}
 
 function review(over: Partial<DesignReview> = {}): DesignReview {
   return {
@@ -133,24 +150,130 @@ test('the Mac’s new marks renumber the browser’s, and the reply follows', ()
   assert.equal(overNote(over), 'The Mac added marks, so remove 1 of yours to send.');
 });
 
-test('picks, None of them and what Send says', () => {
+test('one question: any number of picks, or words alone', () => {
   const r = review();
   let d: ReviewDraft = { notes: {} };
   assert.equal(canSend(d, r), false);
   assert.equal(sendLabel(d, r, false), 'Send');
-  d = pick(d, 'B', true);
-  d = pick(d, 'A', true);
+  d = pick(d, r, 'B', true);
+  d = pick(d, r, 'A', true);
   assert.deepEqual(d.pickedIds, ['A', 'B']);
-  assert.equal(sendLabel(d, r, false), 'Send A + B');
+  assert.equal(sendLabel(d, r, false), 'Send');
   assert.equal(canSend(d, r), true);
-  d = pickNone(d, true);
-  assert.equal(d.pickedIds, undefined);
-  assert.equal(sendLabel(d, r, false), 'Send none of them');
+  d = pick(pick(d, r, 'A', false), r, 'B', false);
+  assert.equal(d.pickedId, undefined);
+  assert.equal(canSend(d, r), false);
   // A reference can't be picked, or marked.
-  assert.equal(canSend(pick({ notes: {} }, 'Today', true), r), false);
+  assert.equal(pick(d, r, 'Today', true), d);
+  assert.equal(canSend({ notes: {}, pickedIds: ['Today'] }, r), false);
   assert.equal(canSend({ notes: {}, marks: [{ n: 1, kind: 'pin', optionId: 'Today', shot: 0, box: [0, 0, 0, 0] }] }, r), false);
+  assert.equal(canSend({ notes: {}, reply: 'hi' }, r), true);
   assert.equal(canSend({ notes: {}, reply: 'hi' }, review({ status: 'answered' })), false);
   assert.equal(sendLabel({ notes: {}, reply: 'hi' }, r, true), 'Sending…');
+  // Only one option has a question: still an ordinary review, one pick for it.
+  const named = several({ options: several().options.slice(0, 2) });
+  assert.equal(asksSeveral(named), false);
+  assert.equal(countOpenQuestions({ notes: {} }, named), 0);
+  assert.deepEqual([...picks(pick(pick({ notes: {} }, named, 'A', true), named, 'B', true))], ['B']);
+  assert.equal(canSend({ notes: {}, reply: 'neither' }, named), true);
+});
+
+test('a saved None of them still reads and sends, and a pick takes it away', () => {
+  const r = review();
+  const saved = parseReviewResult({ review: { ...r, draft: { notes: {}, none: true } } })!.review!.draft;
+  assert.equal(saved.none, true);
+  assert.equal(canSend(saved, r), true);
+  assert.equal(draftArgument(saved).none, true);
+  assert.equal(pick(saved, r, 'A', true).none, undefined);
+  assert.equal(canSend(clearNone(saved), r), false);
+  // Over several questions it answers every one, until one gets its own answer.
+  const s = several();
+  assert.deepEqual(answerTo(saved, s, 'Theme'), { kind: 'none', words: 'None of these' });
+  assert.equal(countOpenQuestions(saved, s), 0);
+  assert.equal(canSend(saved, s), true);
+  const one = toggleSkip(saved, s, 'Theme', 'later');
+  assert.equal(one.none, undefined);
+  assert.equal(answerTo(one, s, 'Layout').kind, 'open');
+});
+
+test('questions are read with each option’s own name and words', () => {
+  const r = parseReviewResult({ review: several() })!.review!;
+  assert.deepEqual(listQuestions(r), ['Layout', 'Theme']);
+  assert.equal(asksSeveral(r), true);
+  assert.equal(r.perQuestion, true);
+  assert.deepEqual(r.options.map(optionName), ['Rows', 'Cards', 'Dark', 'Today']);
+  assert.deepEqual(r.options.map((o) => isRecommended(r, o)), [true, false, false, false]);
+  // The shot carries its own words, so the option's joined-up note isn't shown as well.
+  assert.equal(optionWords(r.options[0]!), '');
+  assert.equal(shotWords(r.options[0]!, r.options[0]!.shots[0]!), 'Close up.');
+  assert.equal(optionWords(r.options[2]!), 'Easy on the eyes.');
+  assert.equal(shotWords(r.options[2]!, r.options[2]!.shots[0]!), '');
+  assert.deepEqual(groupOptions(r).map((g) => [g.question, g.options.map((o) => o.id)]), [['Layout', ['A', 'B']], ['Theme', ['C', 'D']]]);
+  const loose = several({ options: [{ id: 'X', title: 'X', shots: [] }, ...several().options] });
+  assert.deepEqual(groupOptions(loose).map((g) => g.question), ['Layout', 'Theme', undefined]);
+  assert.equal(groupOptions(review()).length, 1);
+});
+
+test('each question takes one pick and Send waits for all', () => {
+  const r = several();
+  let d = pick(pick({ notes: {} }, r, 'A', true), r, 'B', true);
+  assert.deepEqual(d.pickedIds, ['B']);
+  assert.deepEqual(answerTo(d, r, 'Layout'), { kind: 'picked', words: 'Cards' });
+  assert.equal(countOpenQuestions(d, r), 1);
+  assert.equal(sendLabel(d, r, false), '1 to go');
+  d = { ...d, reply: 'Words don’t stand in for an answer' };
+  assert.equal(canSend(d, r), false);
+  d = pick(d, r, 'D', true);
+  assert.deepEqual(d.pickedIds, ['B'], 'a reference can’t be picked');
+  d = pick(d, r, 'C', true);
+  assert.deepEqual(d.pickedIds, ['B', 'C']);
+  assert.equal(sendLabel(d, r, false), 'Send');
+  assert.equal(canSend(d, r), true);
+});
+
+test('None of these and Decide later stand in for a pick', () => {
+  const r = several();
+  let d = toggleSkip(pick({ notes: {} }, r, 'A', true), r, 'Layout', 'later');
+  assert.equal(picks(d).size, 0);
+  assert.deepEqual(answerTo(d, r, 'Layout'), { kind: 'later', words: 'Decide later' });
+  d = toggleSkip(d, r, 'Theme', 'later');
+  assert.equal(countOpenQuestions(d, r), 0);
+  assert.equal(canSend(d, r), false, 'at least one is answered now');
+  d = toggleSkip(d, r, 'Theme', 'noneFor');
+  assert.deepEqual([d.later, d.noneFor], [['Layout'], ['Theme']]);
+  assert.equal(canSend(d, r), true);
+  const sent = draftArgument(d);
+  assert.deepEqual([sent.later, sent.noneFor], [['Layout'], ['Theme']]);
+  assert.deepEqual(parseReviewResult({ review: { ...r, draft: { notes: {}, later: ['Layout'], noneFor: ['Theme'] } } })!.review!.draft, { notes: {}, later: ['Layout'], noneFor: ['Theme'] });
+  d = pick(d, r, 'C', true);
+  assert.equal(d.noneFor, undefined);
+  d = toggleSkip(d, r, 'Layout', 'later');
+  assert.equal(answerTo(d, r, 'Layout').kind, 'open');
+  const plain = draftArgument(d);
+  assert.equal('later' in plain || 'noneFor' in plain, false);
+});
+
+test('an older runner is never sent them', () => {
+  const r = several();
+  const older = several();
+  delete older.perQuestion;
+  const d = toggleSkip(pick({ notes: {} }, r, 'A', true), r, 'Theme', 'noneFor');
+  assert.equal(canSend(d, r), true);
+  assert.equal(canSend(d, older), false);
+  // Loading it again drops them, and ones for a question that's gone.
+  assert.equal(reopening(older, d).noneFor, undefined);
+  assert.deepEqual(reopening(r, { ...d, later: ['Gone'] }), { ...d });
+  // Its only question can't be put off: the runner refuses that.
+  const one = { ...r, options: r.options.filter((o) => o.question === 'Layout') };
+  assert.equal(reopening(one, { notes: {}, later: ['Layout'] }).later, undefined);
+});
+
+test('words kept for an older app are held to the limits too', () => {
+  const r = several();
+  const result = (note: string) => ({ review: { ...r, options: r.options.map((o) => ({ ...o, note, ownNote: '' })) } });
+  assert.equal(boundedReviewResult(result('Close up.')), true);
+  assert.equal(boundedReviewResult(result('['.repeat(1700))), false);
+  assert.equal(boundedReviewResult({ review: { ...r, options: r.options.map((o) => ({ ...o, note: '\n'.repeat(4000), ownNote: '' })) } }), false);
 });
 
 test('the answer sends notes as a list and marks with their cut-outs', () => {
@@ -167,39 +290,6 @@ test('the answer sends notes as a list and marks with their cut-outs', () => {
   assert.equal('marks' in draftArgument({ notes: {} }), false);
 });
 
-test('the board lays options in a staggered row with the lead first, and tours them', () => {
-  const r = review();
-  const board = layout(r, () => 4 / 3, measure);
-  assert.ok(board.lead);
-  const [a, b, c] = board.options;
-  assert.ok(a!.frame.x > board.lead!.w);
-  assert.equal(b!.frame.y, 130);
-  assert.equal(c!.frame.y, 50);
-  // A has a note on its left, so it's pushed right to make room.
-  assert.equal(a!.frame.x, 440 + 140 + 96 + 330 + 40);
-  assert.equal(a!.shots[0]!.notes.length, 2);
-  assert.equal(a!.shots[0]!.notes.find((n) => n.left)?.mark, 1);
-  // B's second shot has a caption over it; its first doesn't.
-  assert.equal(b!.shots[0]!.caption.h, 0);
-  assert.equal(b!.shots[1]!.caption.h, 34);
-  const tour = stops(board);
-  assert.deepEqual(tour.map((s) => s.lit.kind), ['lead', 'start', 'opening', 'opening', 'shot', 'opening', 'all']);
-  assert.equal(stopIndex(tour, 1, 1), 4);
-  assert.equal(optionLabel(r.options[0]!), 'A. Compact');
-  assert.equal(optionLabel(r.options[1]!), 'B. Roomy');
-});
-
-test('the camera fits, zooms round a point and flies straight', () => {
-  const cam = fit({ x: 0, y: 0, w: 1000, h: 500 }, { x: 0, y: 0, w: 500, h: 500 }, 0, 1.4);
-  assert.equal(cam.s, 0.5);
-  const z = zoomAt(cam, { x: 100, y: 100 }, 2);
-  assert.equal(z.s, 1);
-  // The point under the pointer stays put.
-  assert.equal((100 - cam.tx) / cam.s, (100 - z.tx) / z.s);
-  const half = toward({ s: 1, tx: 0, ty: 0 }, { s: 4, tx: 0, ty: 0 }, 0.5, { w: 100, h: 100 });
-  assert.equal(half.s, 2);
-});
-
 test('a mouse wheel zooms, a trackpad moves, a pinch zooms', () => {
   assert.equal(wheelAction({ deltaX: 0, deltaY: -100, deltaMode: 0, ctrlKey: false, metaKey: false, wheelDeltaY: 120 }).kind, 'zoom');
   assert.ok((wheelAction({ deltaX: 0, deltaY: -100, deltaMode: 0, ctrlKey: false, metaKey: false, wheelDeltaY: 120 }) as { factor: number }).factor > 1);
@@ -211,19 +301,28 @@ test('a mouse wheel zooms, a trackpad moves, a pinch zooms', () => {
   assert.ok((pinch as { factor: number }).factor > 1);
 });
 
-test('a drawing becomes a mark on the picture under it, never on a reference', () => {
-  const r = review();
-  const board = layout(r, () => 4 / 3, measure);
-  const pic = board.options[0]!.shots[0]!.picture;
-  const ring = [0, 1, 2, 3, 4].map((i) => ({ x: pic.x + 100 + 50 * Math.cos(i), y: pic.y + 100 + 50 * Math.sin(i) }));
-  const mark = finishDrawing(board, r, 'circle', ring, 0)!;
-  assert.equal(mark.optionId, 'A');
+test('a drawing becomes a mark in fractions of its picture, and nothing off it or too small', () => {
+  const size = { w: 400, h: 200 };
+  const ring = Array.from({ length: 12 }, (_, i) => ({ x: 100 + 50 * Math.cos(i), y: 100 + 50 * Math.sin(i) }));
+  const mark = finishDrawing('circle', ring, size, 11)!;
   assert.ok(mark.box.every((x) => x >= 0 && x <= 1));
-  const ref = board.options[2]!.shots[0]!.picture;
-  assert.equal(finishDrawing(board, r, 'pin', [{ x: ref.x + 5, y: ref.y + 5 }], 0), undefined);
-  assert.equal(finishDrawing(board, r, 'circle', ring.slice(0, 2), 0), undefined);
-  const pin = finishDrawing(board, r, 'pin', [{ x: pic.x + pic.w / 2, y: pic.y + pic.h / 2 }], 0)!;
-  assert.deepEqual(pin.box, [0.5, 0.5, 0.5, 0.5]);
+  assert.ok(Math.abs(mark.box[0]! - 50 / 400) < 0.02);
+  assert.equal(finishDrawing('circle', ring.slice(0, 2), size, 11), undefined);
+  assert.equal(finishDrawing('circle', ring.map((p) => ({ x: p.x, y: p.y + 300 })), size, 11), undefined);
+  assert.deepEqual(finishDrawing('pin', [{ x: 200, y: 100 }], size, 11)!.box, [0.5, 0.5, 0.5, 0.5]);
+  const line = [100, 150, 200].map((x) => ({ x, y: 100 }));
+  assert.deepEqual(finishDrawing('highlight', line, size, 10)!.box, [90 / 400, 90 / 200, 210 / 400, 110 / 200]);
+  // A long stroke is kept whole, in fewer points.
+  const long = finishDrawing('circle', Array.from({ length: 390 }, (_, i) => ({ x: i, y: 100 })), size, 0)!;
+  assert.ok(long.path!.length <= 200 && long.path!.at(-1)![0]! > 0.95);
+});
+
+test('an arrow lands on its box’s middle, whichever way the box runs', () => {
+  for (const box of [[0.2, 0.2, 0.6, 0.4], [0.6, 0.4, 0.2, 0.2]]) {
+    const [shaft] = markStrokes({ x: 0, y: 0, w: 1000, h: 500 }, { kind: 'arrow', box }, 1);
+    const end = shaft!.curves.at(-1)![2];
+    assert.ok(Math.abs(end.x - 400) < 1e-6 && Math.abs(end.y - 150) < 1e-6);
+  }
 });
 
 test('a cut-out is the marked part, padded, at most 480 wide', () => {
@@ -240,42 +339,9 @@ test('the wobble is the Mac’s mulberry32', () => {
   assert.equal(wobble(7)(), a);
 });
 
-
-test('HTML sources fetch only the still and reserve a separate control band', () => {
-  const r = review({options: [{id: 'A', title: 'HTML', shots: [{src: 'still', media: 'sealed-html', kind: 'page'}]}]});
-  assert.deepEqual(reviewSources(r), ['still']);
-  const laid = layout(r, () => 4 / 3, measure);
-  const shot = laid.options[0]!.shots[0]!;
-  assert.equal(shot.picture.y - (shot.caption.y + shot.caption.h), 48);
+test('a page fetches only its still', () => {
+  assert.deepEqual(reviewSources(review({ options: [{ id: 'A', title: 'HTML', shots: [{ src: 'still', media: 'sealed-html', kind: 'page' }] }] })), ['still']);
 });
-
-
-test('compact HTML headers leave label space beside fixed pills only when their rows overlap', () => {
-  for (const scale of [0.25, 0.4, 0.6, 1, 1.4]) {
-    const r = review({options: [{id: 'A', title: 'A long HTML title', shots: [{src: 'one', kind: 'page'}, {src: 'two', kind: 'page', title: 'A long later caption'}]}]});
-    const laid = layout(r, () => 4 / 3, measure).options[0]!;
-    for (const shot of laid.shots) {
-      assert.equal(shot.picture.y - (shot.caption.y + shot.caption.h), 48);
-      for (const label of [laid.title, shot.caption]) {
-        const width = htmlLabelWidth(label, shot.picture, scale);
-        const top = shot.picture.y - 32 / scale;
-        if (shot.picture.w * scale >= 210 && label.y < top + 26 / scale && label.y + label.h > top) {
-          assert.ok((label.x + width) * scale <= (shot.picture.x + shot.picture.w) * scale - 220);
-        } else assert.equal(width, label.w);
-      }
-    }
-  }
-});
-
-
-test('HTML label clearance follows open, zoom-in flights and zoom-out using the same board', () => {
-  const r = review({options: [{id: 'A', title: 'Recommended HTML', shots: [{src: 'still', kind: 'page'}]}]});
-  const option = layout(r, () => 4 / 3, measure).options[0]!;
-  const widths = [0.4, 1, 1.4, 0.4].map((scale) => htmlLabelWidth(option.title, option.shots[0]!.picture, scale));
-  assert.deepEqual(widths, [90, 640, 640, 90]);
-  assert.deepEqual(widths.map((width, i) => width * [0.4, 1, 1.4, 0.4][i]! >= 190), [false, true, true, false], 'tight headers collapse the recommendation so the title retains room');
-});
-
 
 test('review budgets cover total text, marks, nested coordinates and dense Markdown', () => {
   const r = review();

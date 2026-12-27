@@ -1674,6 +1674,9 @@ impl Threadbear {
             }
             MenuAction::Runner(runner) => return self.choose_new_thread_runner(runner, true, cx),
             MenuAction::DefaultRunner(runner) => return self.set_default_runner(runner, cx),
+            MenuAction::Service(id) if id == threadbear_core::cloud::CLOUD => {
+                return self.pick_cloud(window, cx)
+            }
             MenuAction::Service(id) => return self.choose_new_thread_service(id, true, cx),
             MenuAction::DefaultService(id) => return self.set_default_service(id, cx),
             MenuAction::DraftFolder(folder) => {

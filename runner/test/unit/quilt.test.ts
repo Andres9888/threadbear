@@ -117,7 +117,6 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
   const s = {
     dir, file, clock,
     threads: o.threads ?? [],
-    on: o.on ?? true,
     idle: o.idle as number | undefined,
     idleAsked: 0,
     inbox: undefined as number | undefined,
@@ -129,7 +128,7 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
   }
   const deps: QuiltDeps = {
     file, clock, log: nullLogger,
-    on: () => s.on,
+    on: o.on ?? true,
     threads: () => s.threads,
     eventsFile: (id) => path.join(dir, `${id}.ndjson`),
     inboxCount: () => s.inbox,
@@ -154,7 +153,7 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
 }
 const settle = () => new Promise((r) => setImmediate(r));
 
-test('quilt: off, it answers only that and records nothing', async () => {
+test('quilt: off, as on a cloud box, it answers only that and records nothing', async () => {
   const s = setup({ on: false, threads: many(100, local(3)), idle: 9e9 });
   assert.deepEqual(s.m['quilt.get']!({ threads: 5000 }), { on: false });
   assert.deepEqual(s.m['quilt.shown']!({ ids: [T('threads-100')] }), { on: false });
@@ -363,34 +362,6 @@ test("quilt: a ledger that can't be read is put aside, not written over", () => 
   assert.equal(fs.readFileSync(path.join(s.dir, aside[0]!), 'utf8'), '{"squares": {');
 });
 
-test('quilt: switching it on or off tells every client, and keeps what was earned', () => {
-  const s = setup({ threads: many(100, local(3)) });
-  s.get(5000);
-  s.sent.length = 0;
-  s.on = false;
-  s.tell({ method: 'settings.updated', params: {} });
-  s.tell({ method: 'settings.updated', params: {} });
-  assert.deepEqual(s.sent, [{ on: false }]);
-  s.on = true;
-  s.tell({ method: 'settings.updated', params: {} });
-  assert.equal(s.sent.length, 2);
-  assert.deepEqual(s.sent[1], s.get());
-  assert.ok(s.square('threads-5000').at);
-  // Edited into runner.json by hand: noticed when an app next asks.
-  s.on = false;
-  assert.deepEqual(s.m['quilt.get']!({}), { on: false });
-  assert.deepEqual(s.sent.slice(2), [{ on: false }]);
-});
-
-test('quilt: switched on after the app asked, the count it gave stands', () => {
-  const s = setup({ on: false, threads: many(1000, local(3)) });
-  s.m['quilt.get']!({ threads: 5000 });
-  s.on = true;
-  s.tell({ method: 'settings.updated', params: {} });
-  const q = s.sent.at(-1) as Extract<QuiltAnswer, { on: true }>;
-  assert.deepEqual(q.squares.filter((x) => x.at && !x.shownAt).map((x) => x.id), [T('threads-5000')]);
-});
-
 test('quilt: something going wrong in it never reaches the runner', async () => {
   const s = setup({ threads: many(100, local(3)), now: local(80, 3) });
   s.get();
@@ -529,18 +500,9 @@ test('quilt: a whole day off, on coming back from it', () => {
   assert.ok(s.square('day-off').at);
 });
 
-test("quilt: days the quilt was switched off, or spent on another computer, aren't days off", () => {
+test("quilt: days spent on another computer aren't days off", () => {
   const s = setup();
   s.get();
-  const flip = (on: boolean) => {
-    s.on = on;
-    s.tell({ method: 'settings.updated', params: {} });
-  };
-  flip(false);
-  s.clock.advance(5 * DAY);
-  flip(true);
-  s.event(said());
-  assert.equal(s.square('day-off').at, undefined);
   s.clock.advance(DAY);
   s.tell(elsewhere(s.clock.now()));
   s.clock.advance(DAY);

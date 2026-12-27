@@ -164,6 +164,9 @@ const DELETE_BOX_THREAD_API = 119;
 // Design reviews on another runner from the desktop app (convex/relay.ts
 // designReviews, respondReview, reviewImages; version.ts 131).
 const RELAY_REVIEWS_API = 131;
+// The first backend whose phone:respondReview takes None of these and Decide
+// later for one question.
+const REVIEW_PER_QUESTION_API = 189;
 const REVIEW_IMAGES_FN = 'relay:reviewImages';
 const REVIEW_ID = /^[a-zA-Z0-9-]{1,200}$/;
 const REVIEW_SRC = /^review:[a-zA-Z0-9-]{1,200}:([a-f0-9]{64})$/;
@@ -2612,6 +2615,12 @@ export class Relay {
         if (Array.isArray(rawDraft.pickedIds)) wireDraft.pickedIds = rawDraft.pickedIds.filter((id): id is string => typeof id === 'string');
         if (typeof rawDraft.reply === 'string') wireDraft.reply = rawDraft.reply;
         if (rawDraft.none === true) wireDraft.none = true;
+        for (const by of ['noneFor', 'later'] as const) {
+          const names = rawDraft[by];
+          if (!Array.isArray(names) || !names.length) continue;
+          this.needsBackend(w, REVIEW_PER_QUESTION_API, 'None of these and Decide later');
+          wireDraft[by] = names.filter((q): q is string => typeof q === 'string');
+        }
         const started = this.deps.clock.now();
         const to = w.runnerId;
         const replyImages = Array.isArray(rawDraft.images) ? rawDraft.images : [];
@@ -3114,6 +3123,10 @@ function decodeRemoteDraft(raw: Record<string, unknown>): ReviewDraft {
   if (Array.isArray(raw.pickedIds)) out.pickedIds = raw.pickedIds.filter((id): id is string => typeof id === 'string');
   if (typeof raw.reply === 'string') out.reply = raw.reply;
   if (raw.none === true) out.none = true;
+  for (const key of ['noneFor', 'later'] as const) {
+    const names = raw[key];
+    if (Array.isArray(names) && names.length) out[key] = names.filter((q): q is string => typeof q === 'string');
+  }
   return out;
 }
 
@@ -3148,7 +3161,8 @@ function buildRemoteReview(raw: Record<string, unknown>, assets: Map<string, Ima
       id: String(opt.id ?? ''),
       title: String(opt.optionTitle ?? opt.title ?? ''),
       ...(typeof opt.question === 'string' ? {question:opt.question, suggested:opt.suggested===true} : {}),
-      ...(typeof opt.note === 'string' ? { note: opt.note } : {}),
+      // `note` has the shots' notes in it too when there's an `ownNote` (phoneReview).
+      ...(typeof (opt.ownNote ?? opt.note) === 'string' && (opt.ownNote ?? opt.note) ? { note: String(opt.ownNote ?? opt.note) } : {}),
       ...(opt.reference === true ? { reference: true } : {}),
       image: firstImage,
       ...(shots.length ? { shots } : {}),

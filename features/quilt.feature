@@ -3,7 +3,7 @@ Feature: The quilt
   I want a felt square sewn on for each thing I manage
   So the big ones are worth stopping for, and I can show them off
 
-  # The quilt experiment (docs/protocol/quilt.md): the desktop app only. The
+  # The quilt (docs/protocol/quilt.md): the desktop app only. The
   # mock's (TB_MOCK_QUILT, set for @quilt) has 11 of 16 squares, all looked at
   # but the 5,000 threads one, which hasn't been celebrated, and a second quilt
   # with none.
@@ -146,6 +146,6 @@ Feature: The quilt
     Then the saved video is an MP4
 
   @quilt-off @quilt.page
-  Scenario: With the experiment off there's no sign of it
+  Scenario: On a runner without a quilt there's no sign of it
     Then the activity bar has no Quilt button
     And Open Anything has no quilt

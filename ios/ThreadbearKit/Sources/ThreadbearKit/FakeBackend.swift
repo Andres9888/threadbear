@@ -823,6 +823,23 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         watch { Self.sampleProjects }
     }
 
+    public func livePages() async throws -> [PhoneLivePage] {
+        let now = Date.now.timeIntervalSince1970 * 1000
+        let hour = 3_600_000.0
+        let pages: [(String, String, Bool, Double, String?)] = [
+            ("Share button colours", "private", false, 0.2, "Garden planner"), ("Walk sharing RSVP", "public", true, 2, "Neighbourhood dog walking and pet sitting"),
+            ("Raised beds compared", "private", false, 5, "Garden planner"), ("Garden party invite", "public", true, 26, "Garden planner"),
+            ("Planting calendar", "private", false, 50, nil), ("Settings tabs mockup", "private", false, 170, nil),
+        ]
+        return pages.enumerated().map { i, p in
+            PhoneLivePage(url: "https://example.convex.site/a/\(i)", title: p.0, visibility: p.1, hasTables: p.2, updatedAt: now - p.3 * hour, project: p.4)
+        }
+    }
+
+    public func livePage(slug: String) async throws -> LivePageBody? {
+        LivePageBody(html: "<body style=\"font:17px -apple-system;padding:20px;color:#1c1c1e\"><h1>A live page</h1><p>Made by an agent, running on this phone.</p><button onclick=\"this.textContent='Tapped '+(++n)\" style=\"font:inherit;padding:12px 18px\">Tap me</button><script>let n=0</script></body>")
+    }
+
     public func allTasks(runnerId: String) -> AsyncThrowingStream<[PhoneTask], Error> {
         watch { [unowned self] in lock.withLock { taskList } }
     }
@@ -1247,12 +1264,31 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         ], canMark: true)
     }
 
+    /// `-ThreadbearReviewTabs`: the same options as two questions, the runner
+    /// taking None of these and Decide later.
+    private static var sampleSeveralReview: PhoneDesignReview {
+        var review = sampleDesignReview
+        review.note = "Two things to settle before I build it."
+        review.recommended = nil
+        review.perQuestion = true
+        for i in review.options.indices {
+            let question = i < 2 ? "Layout" : "When it's done"
+            review.options[i].question = question
+            review.options[i].optionTitle = review.options[i].title
+            review.options[i].title = "\(question) · \(review.options[i].title)"
+            review.options[i].suggested = i == 0 || i == 2
+            review.options[i].ownNote = review.options[i].note ?? ""
+        }
+        review.options[0].shots[1].note = "The same row, closer."
+        return review
+    }
+
     public func designReviews(threadId: String, reviewId: String?) async throws -> String {
         let id = UUID().uuidString
         var status = CommandStatus(state: .done)
         status.designReviews = reviewId == nil
             ? DesignReviewResult(reviews: [.init(id: "sample-review", title: "Choose a layout")])
-            : DesignReviewResult(review: Self.sampleDesignReview)
+            : DesignReviewResult(review: ProcessInfo.processInfo.arguments.contains("-ThreadbearReviewTabs") ? Self.sampleSeveralReview : Self.sampleDesignReview)
         lock.withLock { commands[id] = status }
         return id
     }

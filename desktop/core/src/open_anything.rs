@@ -43,7 +43,7 @@ pub enum Page {
     Recipes,
     /// The Live pages page, while the runner keeps the list.
     LivePages,
-    /// The quilt over the window (quilt.rs), while its experiment is on.
+    /// The quilt over the window (quilt.rs), if the runner has one.
     Quilt,
     /// The Plugins page, while the runner has it.
     Plugins,

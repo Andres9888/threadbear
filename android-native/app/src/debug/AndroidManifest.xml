@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: pictures from a throwaway backend on this Mac's
+     loopback (AppModel.pairForParity, BuildConfig.ALLOW_LOCAL) come over http,
+     which Android otherwise refuses. A release build has none of this. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/local_backend" />
+</manifest>

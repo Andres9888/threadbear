@@ -1,0 +1,71 @@
+{
+  "release": "2026-12-26",
+  "highlights": [
+    {
+      "kind": "changed",
+      "audience": "public",
+      "title": "Search for something that was said",
+      "text": "Search on the website and Android now finds a thread by a word in any of its messages, like it does on iPhone. It used to look at little more than names and last replies.",
+      "media": {
+        "type": "clip",
+        "src": "search.mp4",
+        "alt": "On the website, searching for dentist finds three threads without the word in their names. Opening one shows the message that mentions it.",
+        "poster": "search.webp",
+        "width": 1600,
+        "height": 1056
+      }
+    },
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Change access on another computer",
+      "text": "Click the access under the message box to switch a thread on another computer to Full access, Auto or Ask before edits. That computer has to be online, and agents can’t change it.",
+      "credit": "Robert Andronache",
+      "media": {
+        "type": "clip",
+        "src": "access.mp4",
+        "alt": "A thread on a Mac mini has its access menu opened from another Mac and switched from Full access to Ask before edits.",
+        "poster": "access.webp",
+        "width": 1360,
+        "height": 640
+      }
+    },
+    {
+      "kind": "fixed",
+      "audience": "public",
+      "title": "Find a thread with more than one word",
+      "text": "Type # and a few words of a thread’s title to link to it. The list used to close at the first space.",
+      "credit": "Wayne Sutton",
+      "media": {
+        "type": "clip",
+        "src": "words.mp4",
+        "alt": "Typing # and then keep awake, space and all, finds the thread Stop Keep Awake asking for my password, and Return puts a link to it in the message.",
+        "poster": "words.webp",
+        "width": 1056,
+        "height": 696
+      }
+    },
+    {
+      "kind": "fixed",
+      "audience": "public",
+      "title": "Mockups that came up blank",
+      "text": "Some pages an agent made for you to compare showed up black in the Mac app. They work now, buttons and all.",
+      "media": {
+        "type": "clip",
+        "src": "mockups.mp4",
+        "alt": "Two mockups of a walk map open beside a thread, and a press of Show stats works in each of them.",
+        "poster": "mockups.webp",
+        "width": 1060,
+        "height": 1640
+      }
+    }
+  ],
+  "added": [
+    "On Windows, a new worktree’s setup now gets run by the thread’s agent as its first step. Before, it didn’t run at all."
+  ],
+  "changed": [],
+  "fixed": [
+    "The iPhone app no longer crashes while working out its light and dark colours.",
+    "Agents’ Threadbear commands no longer fail when they land in the middle of an update."
+  ]
+}

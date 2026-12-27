@@ -555,7 +555,11 @@ are `runner/test/unit/mutate.test.ts`.
   trust, cron and schedule maths, state machines), then the rest of
   `runner/src` by name. A module is only redone when it, the tests run for it,
   or the test files nearest to it change, so each evening carries on where the
-  last stopped. Everything is in `~/.cache/threadbear-check/mutation` there:
+  last stopped. It's the least urgent work on that machine: when a run that goes
+  first is waiting there (a landing's check, the app's update build, the pendant
+  transcriber), it gives up its place in `heavy` within seconds, losing only the
+  mutant it was on, and queues for another turn until 22:30. The report says how
+  often it did. Everything is in `~/.cache/threadbear-check/mutation` there:
   `src/` (its copy of main), `state.json` (every module's results),
   `nights/<date>/mutation.json` (what ran, the score, the new survivors) and
   `night.log`, kept two weeks.

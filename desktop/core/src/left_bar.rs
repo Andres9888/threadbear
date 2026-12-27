@@ -20,7 +20,7 @@ pub enum Button {
     Librarian,
     Recipes,
     LivePages,
-    /// The quilt (quilt.rs), while its experiment is on.
+    /// The quilt (quilt.rs), if the runner has one.
     Quilt,
     Plugins,
     Updates,

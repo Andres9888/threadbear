@@ -1,7 +1,7 @@
 // Settings › Runners' Cloud: the owner's personal cloud runner while there is
 // one (docs/cloud-runner.md). How it is, who pays for it and where it is, and
-// the way to delete it. It's set up from Runs on, in the thread that wants it
-// (cloud_card.rs), so there's nothing here until it exists. With the
+// the way to delete it. It's set up from Runs on, in a window of its own
+// (cloud_setup.rs), so there's nothing here until it exists. With the
 // experiment off it's still here, as it's still paid for: only that it's
 // there and Delete, as the runner says no more then.
 use super::{row_with, section, SettingsWindow};
@@ -122,7 +122,10 @@ impl SettingsWindow {
                     .tip("How Cloud is now")
                     .child(cloud::state_words(&runner)),
             )
-            .child(div().text_color(secondary).child(cloud::COST))
+            .child(div().text_color(secondary).child(format!(
+                "{} It sleeps when nothing is running.",
+                cloud::COST
+            )))
             .when_some(error, |s, e| {
                 s.child(
                     div()

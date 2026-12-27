@@ -3,6 +3,10 @@
 # this there, from the run's copy, in place of locking the host itself.
 #
 #   bash host-turn.sh <first|after> <now|wait> <check folder> <run id> <host name> <command>
+#   bash host-turn.sh waiting <folder of marks>
+#       takes no turn: only says, by exiting 0, that a run that goes first is
+#       waiting (1: none is), for work that gives its place up to one partway
+#       (runner/scripts/mutate.ts --give-way)
 #
 # A landing's check (tb land sets THREADBEAR_CHECK_FIRST) goes first: while
 # one waits, nothing else that comes in through the host's gate starts
@@ -33,9 +37,13 @@
 # keeping a check out. now: without waiting, exit 75 if either is taken (or
 # a first run is waiting, for an "after" one).
 set -u
-kind="${1:?first or after}" when="${2:?now or wait}" base="${3:?check folder}" id="${4:?run id}" name="${5:?host name}" cmd="${6:?command}"
-first="$base/first" gate="$base/gate" lock="$base/lock"
-mkdir -p "$first" || exit 1
+if [ "${1:-}" = waiting ]; then
+  kind=waiting when="" first="${2:?folder of marks}" id=""
+else
+  kind="${1:?first or after}" when="${2:?now or wait}" base="${3:?check folder}" id="${4:?run id}" name="${5:?host name}" cmd="${6:?command}"
+  first="$base/first" gate="$base/gate" lock="$base/lock"
+  mkdir -p "$first" || exit 1
+fi
 if [ "$(uname -s)" = Darwin ]; then
   # -s quiets contention while a waiter retries. Bad paths and other lock
   # errors still print; the wait itself is explained once below.
@@ -59,6 +67,7 @@ first_waiting() {
 }
 
 case "$kind:$when" in
+  waiting:) first_waiting ;;
   first:now) exec "${TRY[@]}" "$gate" "${TRY[@]}" "$lock" /bin/sh -c "$cmd" ;;
   first:wait)
     "${TRY[@]}" "$gate" "${TRY[@]}" "$lock" true 2>/dev/null || echo "Waiting for another check on $name to finish..."

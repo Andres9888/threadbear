@@ -8,9 +8,10 @@ Feature: Task activity inside a thread
   In the header menu, a long title shortens to fit beside its status.
   The whole title and status remain available to screen readers.
   The drawer shows the task's history on a timeline. Each entry says who did
-  it (the model, for an agent) and what they did, has a mark on the rail and
-  a relative time; hovering shows the local date and time. A change and the
-  comment written with it are one entry, the comment underneath.
+  it (the model, for an agent) and what they did, with a relative time;
+  hovering shows the local date and time. A change and the comment written
+  with it are one entry, the comment underneath. Two or more changes in a row
+  with nothing said between them are one line that opens.
 
   Background:
     Given the app is connected to a runner with the demo threads
@@ -33,9 +34,11 @@ Feature: Task activity inside a thread
     # Return posts, as in the message box; Shift-Return starts a new line.
     When I comment "Keep the files" then "readable" on a new line in the task drawer, posting with Return
     Then the comparison task has one comment from me saying "Keep the files" then "readable" on a new line
-    # Creation, a minor edit, two status changes, and the reopen with the
-    # comment written with it, as one entry.
-    And the task drawer has 5 timeline entries linking to their thread
+    # Creation, a minor edit and two status changes fold; the reopen with the
+    # comment written with it is one entry.
+    And the task drawer has 1 timeline entries linking to their thread
+    When I press the control "Show 4 changes"
+    Then the task drawer has 5 timeline entries linking to their thread
     And the thread has 0 task controls named "Show Everything for this task"
 
   @projects.tasks @task-workspace

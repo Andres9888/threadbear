@@ -9,6 +9,7 @@ import { ErrorCode, RpcError } from '../protocol.ts';
 import { cutOut } from '../store.ts';
 import { emptyHighlights, MAX_URL, observe as observeHighlights, pinItem, remove as removeHighlight, unpin as unpinHighlight, upsert as upsertHighlight, view as highlightsView, absolute, type ThreadHighlights } from '../highlights.ts';
 import { PANEL_ACK_WAIT_MS, PANEL_PLACES, resolvePanel } from '../panel-requests.ts';
+import { hasScriptMarks } from '../linear-text.ts';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import type { ThreadState } from '../runner.ts';
@@ -188,21 +189,4 @@ export function pageHasScripts(file: string): boolean {
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
-}
-
-// A handler counts inside a tag: after a "<" with no ">" since, which is what
-// `<[^>]*` before it allowed.
-export function hasScriptMarks(html: string): boolean {
-  if (/<script|javascript:/i.test(html)) return true;
-  let lastOpen = -1;
-  let lastClose = -1;
-  let read = 0;
-  for (const m of html.matchAll(/\son[a-z]+\s*=/gi)) {
-    for (; read < m.index; read++) {
-      if (html[read] === '<') lastOpen = read;
-      else if (html[read] === '>') lastClose = read;
-    }
-    if (lastOpen > lastClose) return true;
-  }
-  return false;
 }

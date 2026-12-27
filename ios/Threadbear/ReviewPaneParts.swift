@@ -1,35 +1,30 @@
 import AVFoundation
-import CoreText
 import CryptoKit
 import SwiftUI
 import ThreadbearKit
 import UIKit
 
-/// A shot on the board: which option (by index) and which of its shots.
+/// A shot: which option (by index) and which of its shots.
 struct ShotKey: Hashable {
     var option: Int
     var shot: Int
 }
 
-/// The board's colours, the Mac canvas's (desktop/gpui/src/review_window/canvas.rs).
-enum BoardInk {
+/// One of the agent's marks, by its shot and its place there.
+struct ReviewMarkKey: Hashable {
+    var shot: ShotKey
+    var mark: Int
+}
+
+/// The inks, the Mac pane's (web/src/review-pane-host.tsx).
+enum ReviewInk {
     static let yellow = Color(hex: 0xF3B01C)
     static let green = Color(hex: 0x6FD08C)
     static let rose = Color(hex: 0xF07A9A)
     /// The phone's own marks.
     static let mine = Color(hex: 0x6CB8FF)
     static let mineText = Color(hex: 0x0B1A2A)
-    static let board = Color(hex: 0x111114)
-    static let dots = Color(hex: 0x2E2E36)
-    static let halo = Color(hex: 0x16161B)
-    static let haloPicked = Color(hex: 0x131A16)
-    /// A ticked option's rings, letter and tick.
-    static let picked = Color(hex: 0x4CC38A)
     static let star = Color(red: 0.86, green: 0.70, blue: 0.33)
-    static let leadFill = Color(hex: 0x2A2620)
-    static let leadEdge = Color(hex: 0x4A4030)
-    static let leadText = Color(hex: 0xEFE6D6)
-    static let band = Color(hex: 0x18181C)
 
     static func of(_ ink: String?) -> Color {
         switch ink {
@@ -37,19 +32,6 @@ enum BoardInk {
         case "rose": rose
         default: yellow
         }
-    }
-
-    /// Caveat Bold, the Mac's handwriting for the agent's notes, bundled with
-    /// its licence (Fonts/Caveat-OFL.txt). Registered on first use.
-    static let handName: String = {
-        if let url = Bundle.main.url(forResource: "Caveat-Bold", withExtension: "ttf") {
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-        }
-        return UIFont(name: "Caveat-Bold", size: 12) != nil ? "Caveat-Bold" : "Noteworthy-Bold"
-    }()
-
-    static func handUIFont(_ size: CGFloat) -> UIFont {
-        UIFont(name: handName, size: size) ?? .systemFont(ofSize: size, weight: .bold)
     }
 }
 
@@ -130,8 +112,8 @@ actor ReviewMedia {
     }
 }
 
-/// The one video or sound playing on the board: starting another stops it.
-@Observable final class BoardPlayback {
+/// The one video or sound playing: starting another stops it.
+@Observable final class ReviewPlayback {
     private(set) var current: ShotKey?
     private(set) var player: AVPlayer?
     private(set) var playing = false
@@ -203,6 +185,12 @@ actor ReviewMedia {
         failed.insert(key)
     }
 
+    /// For a review that changed: what failed before may play now.
+    func reset() {
+        stop()
+        failed = []
+    }
+
     func stop() {
         player?.pause()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
@@ -264,50 +252,4 @@ nonisolated enum ReviewCutOut {
             UIImage(cgImage: part).draw(in: CGRect(origin: .zero, size: size))
         }
     }
-}
-
-// MARK: - Gestures
-
-/// Two fingers: zoom about the pinch, and pan with it.
-struct BoardPinch: UIGestureRecognizerRepresentable {
-    var changed: (_ state: UIGestureRecognizer.State, _ location: CGPoint, _ scale: CGFloat, _ touches: Int) -> Void
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> BoardGestureDelegate { BoardGestureDelegate() }
-
-    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer {
-        let pinch = UIPinchGestureRecognizer()
-        pinch.delegate = context.coordinator
-        return pinch
-    }
-
-    func handleUIGestureRecognizerAction(_ pinch: UIPinchGestureRecognizer, context: Context) {
-        changed(pinch.state, context.converter.localLocation, pinch.scale, pinch.numberOfTouches)
-    }
-}
-
-/// One finger drags the board; off while marking, when a finger draws.
-struct BoardPan: UIGestureRecognizerRepresentable {
-    var enabled: Bool
-    var changed: (_ state: UIGestureRecognizer.State, _ translation: CGPoint) -> Void
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> BoardGestureDelegate { BoardGestureDelegate() }
-
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = context.coordinator
-        return pan
-    }
-
-    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
-        pan.isEnabled = enabled
-    }
-
-    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
-        changed(pan.state, pan.translation(in: pan.view))
-    }
-}
-
-final class BoardGestureDelegate: NSObject, UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }

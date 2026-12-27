@@ -1,0 +1,238 @@
+// Draws HTML pages to PNGs in WebKit with their scripts run, for
+// page-stills.ts. osascript runs it, so a Mac needs nothing installed.
+//
+// Sealed as the desktop's live pane is (desktop/gpui/native/canvas_webkit.m):
+// a rule list lets only the page's own files, data: and blob: load, what gets
+// past it meets a proxy that isn't there, WebRTC, DNS prefetching and OFF are off,
+// and WebKit reads nothing above the page's folder. An address no rule covers
+// (dict:, mailto:) WebKit hands to the Mac to open in its app. The pane says no
+// in a navigation delegate, which a script can't be (it can't call the block
+// that answers), so page-stills.ts runs this in a sandbox that can't open apps, nor
+// reach the clipboard.
+//
+// It opens no window. WebKit counts a page without one as hidden, and stops
+// its animation frames; one in a window stops too while the screen is asleep,
+// which is when its user is away and on their phone. So BEFORE gives the page
+// frames from a timer, and AFTER ends its fades.
+//
+// WebKit leaves backdrop-filter out of these pictures, so a glass sheet had the
+// text behind it showing through sharp. GLASS puts it back: each one in turn is
+// hidden, what's behind it is drawn, and that goes in as its background with
+// its own blur and saturation on it. (Capturing a window has the blur, but came out blank
+// with the Mac locked and its screen asleep.)
+//
+// argv: a JSON file of { settleMs, pageMs, pages: [{ file, out, width, height, px }] }.
+// Prints a line of JSON for each page as it's done, { i, ok, error?, tiny? }.
+ObjC.import('Cocoa');
+ObjC.import('WebKit');
+ObjC.import('Network');
+ObjC.bindFunction('nw_endpoint_create_host', ['id', ['char *', 'char *']]);
+ObjC.bindFunction('nw_proxy_config_create_http_connect', ['id', ['id', 'id']]);
+
+const AT_ONCE = 6;
+const TINY = 48;
+const MAX_GLASS = 8;
+const GLASS_MS = 150; // for a background to load
+
+// What a page could do outside its picture: speak, write to the clipboard,
+// drive the Mac's media encoders and graphics chip, connect round the rules.
+// NEEDED are in every WebKit this runs on, so one that's missing was renamed.
+const NEEDED = ['SpeechSynthesisAPIEnabled', 'AsyncClipboardAPIEnabled', 'MediaRecorderEnabled', 'WebCodecsVideoEnabled', 'WebCodecsAudioEnabled', 'WebGPUEnabled', 'MediaSourceEnabled', 'ManagedMediaSourceEnabled'];
+const OFF = [...NEEDED, 'WebTransportEnabled', 'SpeechRecognitionEnabled', 'MediaRecorderEnabledWebM', 'MediaSourceInWorkerEnabled'];
+
+const folderOf = (page) => $.NSURL.fileURLWithPath(page.file).URLByDeletingLastPathComponent;
+const rulesFor = (pages) => JSON.stringify([
+  { trigger: { 'url-filter': '.*' }, action: { type: 'block' } },
+  ...['^about:', '^data:', '^blob:', ...new Set(pages.map((page) => '^' + ObjC.unwrap(folderOf(page).absoluteString).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))].map((f) => ({ trigger: { 'url-filter': f }, action: { type: 'ignore-previous-rules' } })),
+]);
+
+const BEFORE = `(() => {
+  const set = (o, k, get) => { try { Object.defineProperty(o, k, { get, configurable: true }); } catch (e) {} };
+  set(Document.prototype, 'hidden', () => false);
+  set(Document.prototype, 'visibilityState', () => 'visible');
+  window.requestAnimationFrame = (f) => setTimeout(() => f(performance.now()), 16);
+  window.cancelAnimationFrame = (id) => clearTimeout(id);
+  // One that resizes what it watches is told off with an error, though it looks
+  // right. A page from a file hears only "Script error.", like any other, so
+  // each answer waits a frame, which ends the loop.
+  const Observer = window.ResizeObserver;
+  const { apply } = Reflect;
+  window.ResizeObserver = class extends Observer {
+    #on = false;
+    constructor(f) { super((seen, o) => requestAnimationFrame(() => { if (this.#on) apply(f, o, [seen, o]); })); }
+    observe(...of) { this.#on = true; super.observe(...of); }
+    disconnect() { this.#on = false; super.disconnect(); }
+  };
+  let first = '';
+  const keep = (e) => { first = first || String(e).slice(0, 200); };
+  addEventListener('error', (e) => { if (e.message) keep(e.message); });
+  // Not the seal's own doing: a page that looks right without what it fetched is fine.
+  addEventListener('unhandledrejection', (e) => { if (String(e.reason) !== 'TypeError: Load failed') keep(e.reason); });
+  Object.defineProperty(window, '__stillError', { get: () => first });
+})();`;
+
+const AFTER = `(() => {
+  for (const a of document.getAnimations()) if (a.playState !== 'paused') try { a.finish(); } catch (e) {}
+  const filter = (e) => { const s = getComputedStyle(e); return s.backdropFilter || s.webkitBackdropFilter || 'none'; };
+  const seen = (r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+  window.__stillGlass = [...document.querySelectorAll('body *')].filter((e) => filter(e) !== 'none' && seen(e.getBoundingClientRect())).slice(0, ${MAX_GLASS})
+    .map((e) => ({ e, filter: filter(e), opacity: e.style.opacity }));
+  for (const { e } of window.__stillGlass) { e.style.setProperty('transition', 'none', 'important'); e.style.setProperty('opacity', '0', 'important'); }
+  return JSON.stringify({ error: window.__stillError || '', glass: window.__stillGlass.length });
+})()`;
+
+// Paints glass element n over `behind`, a picture of the page without it.
+const GLASS = (n, behind) => `(() => {
+  const { e, filter, opacity } = window.__stillGlass[${n}];
+  const r = e.getBoundingClientRect();
+  const s = getComputedStyle(e);
+  const [w, h] = [innerWidth, innerHeight];
+  // A CSS filter does nothing in an SVG background, so its two usual parts are SVG's own.
+  const part = (name, none) => { const m = new RegExp(name + '\\\\(([\\\\d.]+)(%?)').exec(filter); return m ? m[1] / (m[2] ? 100 : 1) : none; };
+  const glass = '<filter id="g" filterUnits="userSpaceOnUse" x="' + -w + '" y="' + -h + '" width="' + w * 3 + '" height="' + h * 3 + '" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="' + part('blur', 0) + '"/><feColorMatrix type="saturate" values="' + part('saturate', 1) + '"/></filter>';
+  // Past its edges a blurred picture fades out, so a bigger one goes under it.
+  const at = (x, y, width, height) => '<image href="${behind}" preserveAspectRatio="none" x="' + x + '" y="' + y + '" width="' + width + '" height="' + height + '" filter="url(#g)"/>';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + r.width + '" height="' + r.height + '">' + glass + at(-r.left - w * 0.2, -r.top - h * 0.2, w * 1.4, h * 1.4) + at(-r.left, -r.top, w, h) + '</svg>';
+  // A CSS list's items: only commas outside brackets part them.
+  const items = (v) => { const out = ['']; let deep = 0; for (const c of v) { if (c === '(') deep++; if (c === ')') deep--; if (c === ',' && !deep) out.push(''); else out[out.length - 1] += c; } return out; };
+  const own = s.backgroundImage === 'none' ? 0 : items(s.backgroundImage).length;
+  const list = (v, colour, behind) => { const each = items(v); return [...Array.from({ length: own }, (_, i) => each[i % each.length]), colour, behind].join(','); };
+  const set = {
+    'background-image': (own ? s.backgroundImage + ',' : '') + 'linear-gradient(' + s.backgroundColor + ',' + s.backgroundColor + '),url("data:image/svg+xml;base64,' + btoa(svg) + '")',
+    'background-size': list(s.backgroundSize, 'auto', '100% 100%'),
+    'background-position': list(s.backgroundPosition, '0 0', '0 0'),
+    'background-repeat': list(s.backgroundRepeat, 'repeat', 'no-repeat'),
+    'background-origin': list(s.backgroundOrigin, 'border-box', 'border-box'),
+    'background-clip': list(s.backgroundClip, 'border-box', 'border-box'),
+    'background-color': 'transparent',
+  };
+  for (const [k, v] of Object.entries(set)) e.style.setProperty(k, v, 'important');
+  e.style.removeProperty('opacity');
+  e.style.opacity = opacity;
+})()`;
+
+const say = (o) => $.NSFileHandle.fileHandleWithStandardOutput.writeData($(JSON.stringify(o) + '\n').dataUsingEncoding(4));
+const spin = () => $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.02));
+
+function redrawn(image, w, h) {
+  const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, w, h, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
+  const context = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
+  $.NSGraphicsContext.saveGraphicsState;
+  $.NSGraphicsContext.setCurrentContext(context);
+  context.setImageInterpolation(3);
+  image.drawInRect($.NSMakeRect(0, 0, w, h));
+  $.NSGraphicsContext.restoreGraphicsState;
+  return rep;
+}
+
+let features;
+function featuresOff(prefs) {
+  if (!$.WKPreferences.respondsToSelector('_features') || !prefs.respondsToSelector('_setEnabled:forFeature:')) return false;
+  if (!features) {
+    const all = $.WKPreferences._features;
+    features = Array.from({ length: Number(all.count) }, (_, i) => all.objectAtIndex(i)).map((f) => ({ f, key: ObjC.unwrap(f.key) })).filter(({ key }) => OFF.includes(key));
+  }
+  for (const { f } of features) prefs._setEnabledForFeature(false, f);
+  return NEEDED.every((key) => features.some((f) => f.key === key));
+}
+
+// The switches that seal a page. A macOS without one of them (before 14, or
+// one that renames it) draws nothing, and Quick Look makes the stills.
+function sealed(config) {
+  const { websiteDataStore: store, preferences: prefs } = config;
+  if (!store.respondsToSelector('setProxyConfigurations:') || !['_setPeerConnectionEnabled:', '_setDNSPrefetchingEnabled:'].every((s) => prefs.respondsToSelector(s))) return false;
+  store.setProxyConfigurations($.NSArray.arrayWithObject($.nw_proxy_config_create_http_connect($.nw_endpoint_create_host('127.0.0.1', '9'), $())));
+  prefs._setPeerConnectionEnabled(false);
+  prefs._setDNSPrefetchingEnabled(false);
+  return featuresOff(prefs) && Number(store.proxyConfigurations.count) === 1;
+}
+
+function start(page, i, rules, pageMs) {
+  const config = $.WKWebViewConfiguration.alloc.init;
+  config.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore;
+  if (!sealed(config)) throw new Error('This macOS can\'t seal a page');
+  const prefs = config.preferences;
+  prefs.javaScriptCanOpenWindowsAutomatically = false;
+  prefs.setInactiveSchedulingPolicy(2); // none: a page with no window runs at full speed
+  if (prefs.respondsToSelector('_setHiddenPageDOMTimerThrottlingEnabled:')) prefs._setHiddenPageDOMTimerThrottlingEnabled(false);
+  config.userContentController.addContentRuleList(rules);
+  config.userContentController.addUserScript($.WKUserScript.alloc.initWithSourceInjectionTimeForMainFrameOnly(BEFORE, 0, false));
+  const view = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, page.width, page.height), config);
+  if (!view.respondsToSelector('_setPageMuted:')) throw new Error('This macOS can\'t seal a page');
+  view._setPageMuted(1); // nobody asked to hear it yet
+  view.loadFileURLAllowingReadAccessToURL($.NSURL.fileURLWithPath(page.file), folderOf(page));
+  return { page, i, view, step: 'load', until: Date.now() + pageMs };
+}
+
+// One step on for a page. Every call to WebKit answers later, so a page that
+// never answers (a script that loops) holds up nobody but itself.
+function on(job, settleMs) {
+  const { page, i, view } = job;
+  // This counts as the user's click, which lets a page copy: the sandbox has no clipboard.
+  const ask = (script, then) => view.evaluateJavaScriptCompletionHandler(script, (said) => then(said && !said.isNil() && said.isKindOfClass($.NSString) ? ObjC.unwrap(said) : ''));
+  if (job.step === 'load' && !view.isLoading) {
+    job.step = 'settle';
+    job.settled = Date.now() + settleMs;
+  } else if (job.step === 'settle' && Date.now() >= job.settled) {
+    job.step = 'end';
+    ask(AFTER, (said) => {
+      // A page can change what JSON.stringify says, and an error thrown here ends every page's drawing.
+      let told = {};
+      try { told = JSON.parse(said) || {}; } catch (e) {}
+      Object.assign(job, { error: typeof told.error === 'string' ? told.error.slice(0, 200) : '', glass: Number.isInteger(told.glass) ? Math.max(0, Math.min(told.glass, MAX_GLASS)) : 0, glassAt: 0, settled: 0, step: 'picture' });
+    });
+  } else if (job.step === 'picture' && Date.now() >= job.settled) {
+    job.step = 'drawing';
+    const scale = page.px / Math.max(page.width, page.height);
+    const [w, h] = [Math.round(page.width * scale), Math.round(page.height * scale)];
+    const snapshot = $.WKSnapshotConfiguration.alloc.init;
+    snapshot.snapshotWidth = $.NSNumber.numberWithDouble(w);
+    view.takeSnapshotWithConfigurationCompletionHandler(snapshot, (image) => {
+      if (job.step === 'done') return; // it was given up on meanwhile
+      const drawn = image && !image.isNil();
+      if (drawn && job.glassAt < job.glass) {
+        const behind = redrawn(image, page.width, page.height).representationUsingTypeProperties(4, $({}));
+        ask(GLASS(job.glassAt++, 'data:image/png;base64,' + ObjC.unwrap(behind.base64EncodedStringWithOptions(0))), () => {
+          job.settled = Date.now() + GLASS_MS;
+          job.step = 'picture';
+        });
+        return;
+      }
+      job.step = 'done';
+      let ok = false;
+      let tiny;
+      if (drawn) {
+        ok = redrawn(image, w, h).representationUsingTypeProperties(4, $({})).writeToFileAtomically(page.out, true);
+        tiny = ObjC.unwrap(redrawn(image, TINY, TINY).representationUsingTypeProperties(1, $({})).base64EncodedStringWithOptions(0));
+      }
+      say({ i, ok: Boolean(ok), ...(job.error ? { error: job.error } : {}), ...(tiny ? { tiny } : {}) });
+    });
+  }
+  if (job.step !== 'done' && Date.now() > job.until) {
+    job.step = 'done';
+    say({ i, ok: false, error: 'took too long' });
+  }
+  return job.step !== 'done';
+}
+
+function run(argv) {
+  const { settleMs, pageMs, pages } = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(argv[0], 4, null)));
+  $.NSApplication.sharedApplication.setActivationPolicy(2); // no Dock icon, never in front
+  let rules;
+  let asked = false;
+  const store = $.WKContentRuleListStore.storeWithURL($.NSURL.fileURLWithPath(argv[0] + '.rules'));
+  store.compileContentRuleListForIdentifierEncodedContentRuleListCompletionHandler('still', rulesFor(pages), (list) => {
+    asked = true;
+    if (list && !list.isNil()) rules = list;
+  });
+  for (const end = Date.now() + pageMs; !asked && Date.now() < end; ) spin();
+  // Unsealed, a page doesn't run.
+  if (!rules) throw new Error('Could not compile the rules that seal a page');
+  let next = 0;
+  let live = [];
+  while (next < pages.length || live.length) {
+    while (live.length < AT_ONCE && next < pages.length) live.push(start(pages[next], next++, rules, pageMs));
+    spin();
+    live = live.filter((job) => on(job, settleMs));
+  }
+}

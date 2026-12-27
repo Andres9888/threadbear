@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** DesignReviewsTests.swift's cases, and the board's geometry. */
+/** DesignReviewsTests.swift's cases, and the marks' geometry. */
 class DesignReviewsTest {
     private fun read(json: String) = PhoneDesignReview.read(parseJson(json) as JsonObject)
 
@@ -86,7 +86,7 @@ class DesignReviewsTest {
         val shot = review.options[0].shots[0]
         assertEquals("review:r:m", shot.media)
         assertTrue(shot.isVideo)
-        // A bad box is dropped, not the review; an unknown kind is kept for the board to skip.
+        // A bad box is dropped, not the review; an unknown kind is kept for the pane to skip.
         assertEquals(listOf("circle", "star"), shot.marks?.map { it.kind })
         assertEquals(PhoneDesignReview.AgentMark("circle", listOf(0.1, 0.2, 0.3, 0.4), "this", "rose"), shot.marks?.first())
         assertNull(review.options[0].shots[1].marks)
@@ -277,85 +277,246 @@ class DesignReviewsTest {
         assertNull(ReviewMediaType.extension(byteArrayOf(1)))
     }
 
-    // The board
+    // Several questions
 
-    private val measure = CanvasMeasure(words = { _, _ -> 66f }, note = { _ -> 200f to 40f })
+    private fun several(perQuestion: Boolean = true) = read("""{"id":"r","title":"Looks","status":"pending","revision":0,"perQuestion":$perQuestion,"draft":{"notes":{}},"options":[
+        {"id":"A","title":"Layout · Rows ★","question":"Layout","optionTitle":"Rows","suggested":true,"note":"Tight.\n\n**Detail:** Close up.","ownNote":"","shots":[{"src":"s","kind":"image","title":"Detail","note":"Close up."}]},
+        {"id":"B","title":"Layout · Cards","question":"Layout","optionTitle":"Cards","shots":[]},
+        {"id":"C","title":"Theme · Dark","question":"Theme","optionTitle":"Dark","note":"Easy on the eyes.","shots":[]},
+        {"id":"D","title":"Theme · Today","question":"Theme","optionTitle":"Today","reference":true,"shots":[]}]}""")
 
-    private fun marked() = read("""{"id":"r","title":"T","note":"Lead words","status":"pending","revision":2,"draft":{"notes":{}},"options":[
-        {"id":"A","title":"A","note":"Words","shots":[{"src":"review:r:a","kind":"image","marks":[{"kind":"circle","box":[0.1,0.1,0.2,0.2],"note":"left"},{"kind":"underline","box":[0.7,0.5,0.9,0.6],"note":"right"}]},{"src":"review:r:b","kind":"image"}]},
-        {"id":"B","title":"B","shots":[{"src":"review:r:c","kind":"video"}]}]}""")
-
-    @Test fun theTourGoesLeadStartThenEachPictureThenAll() {
-        val board = BoardLayout.layout(marked(), { 4f / 3 }, measure)
-        val lits = board.stops.map { it.lit }
-        assertEquals(
-            listOf(CanvasLit.Lead, CanvasLit.Start, CanvasLit.Opening(0), CanvasLit.Shot(0, 1), CanvasLit.Opening(1), CanvasLit.All),
-            lits,
-        )
-        assertEquals(3, board.stopIndex(board.stops, 0, 1))
-        assertEquals(board.bounds, board.stops.last().rect)
+    @Test fun questionsAreReadWithEachOptionsOwnNameAndWords() {
+        val review = several()
+        assertEquals(listOf("Layout", "Theme"), review.questions)
+        assertTrue(review.asksSeveral)
+        assertEquals(listOf("Rows", "Cards", "Dark", "Today"), review.options.map { it.name })
+        assertEquals(listOf(true, false, false, false), review.options.map(review::isRecommended))
+        // The shot carries its own words, so the option's joined-up note isn't shown as well.
+        assertNull(review.options[0].words)
+        assertEquals("Close up.", review.options[0].shots[0].note)
+        assertEquals("Easy on the eyes.", review.options[2].words)
+        // One with no questions names and recommends its options as before.
+        val plain = review()
+        assertFalse(plain.asksSeveral)
+        assertEquals("First", plain.options[0].name)
+        assertTrue(plain.isRecommended(plain.options[0]))
+        assertNull(plain.perQuestion)
     }
 
-    @Test fun columnsGoLeftToRightStaggeredWithRoomForLeftNotes() {
-        val board = BoardLayout.layout(marked(), { 4f / 3 }, measure)
-        val a = board.options[0]
-        val b = board.options[1]
-        // A has a note on its left, so it starts further right than the lead's gap alone.
-        assertEquals(CanvasMetrics.LEAD_WIDTH + 140 + CanvasMetrics.NOTE_GAP + CanvasMetrics.NOTE_WIDTH + 40, a.frame.x)
-        assertEquals(a.frame.maxX + CanvasMetrics.GUTTER, b.frame.x)
-        assertEquals(CanvasMetrics.STAGGER[1], b.frame.y)
-        assertEquals(480f, a.shots[0].picture.h)
-        // The second picture has a caption; the first, with no title, none.
-        assertEquals(0f, a.shots[0].caption.h)
-        assertEquals(CanvasMetrics.CAPTION_HEIGHT, a.shots[1].caption.h)
-        val notes = a.shots[0].notes
-        assertEquals(listOf(true, false), notes.map { it.left })
-        assertTrue(notes[0].rect.maxX < a.shots[0].picture.minX && notes[1].rect.minX > a.shots[0].picture.maxX)
+    @Test fun eachQuestionTakesOnePickAndSendWaitsForAll() {
+        val review = several()
+        val o = review.options
+        var draft = DesignReviewDraft().pick(o[0], true, review).pick(o[1], true, review)
+        assertEquals(setOf("B"), draft.picks)
+        assertEquals(DesignReviewDraft.Answer.Picked("Cards"), draft.answer("Layout", review))
+        assertEquals(1, draft.openCount(review))
+        assertFalse(draft.canSend(review))
+        // Words don't stand in for an answer.
+        assertFalse(draft.copy(reply = "Both?").canSend(review))
+        // A reference can't be picked.
+        assertEquals(draft, draft.pick(o[3], true, review))
+        draft = draft.pick(o[2], true, review)
+        assertEquals(setOf("B", "C"), draft.picks)
+        assertEquals(0, draft.openCount(review))
+        assertTrue(draft.canSend(review))
+        // Taken back.
+        draft = draft.pick(o[1], false, review)
+        assertEquals(DesignReviewDraft.Answer.Open, draft.answer("Layout", review))
+        // Two picks a Mac saved for one question read together.
+        assertEquals("Rows + Cards", DesignReviewDraft(pickedIds = listOf("B", "A")).answer("Layout", review).words)
     }
 
-    @Test fun aDrawingBecomesAMarkOnThePictureUnderIt() {
-        val review = marked()
-        val board = BoardLayout.layout(review, { 4f / 3 }, measure)
-        val p = board.options[1].shots[0].picture
-        val circle = listOf(WPoint(p.x + 64, p.y + 48), WPoint(p.x + 192, p.y + 48), WPoint(p.x + 128, p.y + 144))
-        val placed = assertNotNull(BoardMarks.place(board, review, "circle", circle, 0f))
-        assertEquals(1, placed.option)
-        assertEquals(listOf(0.1, 0.1, 0.3, 0.3), placed.box.map { Math.round(it * 1000) / 1000.0 })
-        // Too short, or off every picture.
-        assertNull(BoardMarks.place(board, review, "circle", circle.take(2), 0f))
-        assertNull(BoardMarks.place(board, review, "pin", listOf(WPoint(-5000f, -5000f)), 0f))
-        val pin = assertNotNull(BoardMarks.place(board, review, "pin", listOf(WPoint(p.midX, p.midY)), 0f))
-        assertEquals(listOf(0.5, 0.5, 0.5, 0.5), pin.box)
+    @Test fun noneOfTheseAndDecideLaterStandInForAPick() {
+        val review = several()
+        val o = review.options
+        var draft = DesignReviewDraft().pick(o[0], true, review).skip("Layout", DesignReviewDraft.Skip.LATER, true, review)
+        assertTrue(draft.picks.isEmpty())
+        assertEquals(DesignReviewDraft.Answer.Later, draft.answer("Layout", review))
+        // At least one is answered now.
+        draft = draft.skip("Theme", DesignReviewDraft.Skip.LATER, true, review)
+        assertEquals(0, draft.openCount(review))
+        assertFalse(draft.canSend(review))
+        draft = draft.skip("Theme", DesignReviewDraft.Skip.NONE_OF_THESE, true, review)
+        assertEquals(listOf("Layout"), draft.later)
+        assertEquals(listOf("Theme"), draft.noneFor)
+        assertTrue(draft.canSend(review))
+        assertEquals(JsonArray(listOf(JsonPrimitive("Layout"))), draft.arguments["later"])
+        assertEquals(JsonArray(listOf(JsonPrimitive("Theme"))), draft.arguments["noneFor"])
+        draft = draft.pick(o[2], true, review)
+        assertNull(draft.noneFor)
+        assertEquals(DesignReviewDraft.Answer.Picked("Dark"), draft.answer("Theme", review))
+        draft = draft.skip("Layout", DesignReviewDraft.Skip.LATER, false, review)
+        assertEquals(DesignReviewDraft.Answer.Open, draft.answer("Layout", review))
+        assertNull(draft.arguments["later"])
+        assertNull(draft.arguments["noneFor"])
+        // Ones saved on the Mac are read.
+        assertEquals(listOf("Theme"), DesignReviewDraft.read(parseJson("""{"notes":{},"later":["Theme"]}""") as JsonObject).later)
     }
 
-    @Test fun theCameraFitsFliesAndEases() {
-        val area = WRect(0f, 100f, 1000f, 2000f)
-        val cam = CanvasCamera.fit(WRect(0f, 0f, 640f, 480f), area, 12f, 0.1f, 4f)
-        assertEquals((1000f - 24) / 640, cam.s, 1e-4f)
-        val centre = cam.toScreen(WPoint(320f, 240f))
-        assertEquals(500f, centre.x, 1e-3f)
-        assertEquals(1100f, centre.y, 1e-3f)
-        assertEquals(WPoint(320f, 240f).x, cam.toWorld(centre).x, 1e-3f)
-        // Never past the most it may zoom.
-        assertEquals(1.4f, CanvasCamera.fit(WRect(0f, 0f, 10f, 10f), area, 12f, 0.1f, 1.4f).s)
-        val far = CanvasCamera(2f, -500f, 0f)
-        val start = cam.toward(far, 0f, 1000f, 2200f)
-        assertEquals(cam.s, start.s, 1e-5f)
-        assertEquals(cam.tx, start.tx, 1e-2f)
-        assertEquals(cam.ty, start.ty, 1e-2f)
-        val mid = cam.toward(far, 0.5f, 1000f, 2200f)
-        assertEquals(Math.sqrt((cam.s * 2f).toDouble()).toFloat(), mid.s, 1e-4f)
-        assertEquals(0f, CanvasCamera.ease(0f))
-        assertEquals(1f, CanvasCamera.ease(1f))
-        assertEquals(0.5f, CanvasCamera.ease(0.5f))
+    @Test fun aSavedNoneIsNoneOfTheseForEveryQuestion() {
+        val review = several()
+        val none = DesignReviewDraft(none = true)
+        assertEquals(listOf("None of these", "None of these"), review.questions.map { none.answer(it, review).words })
+        assertTrue(none.canSend(review))
+        // Picking for one question opens the others again.
+        val picked = none.pick(review.options[0], true, review)
+        assertNull(picked.none)
+        assertEquals(1, picked.openCount(review))
+        assertNull(none.skip("Layout", DesignReviewDraft.Skip.LATER, true, review).none)
+        assertNull(DesignReviewDraft(later = listOf("Layout")).pickNone(true).later)
+    }
+
+    @Test fun anOlderRunnerIsNeverSentThem() {
+        val review = several(perQuestion = false)
+        val draft = DesignReviewDraft().pick(review.options[0], true, review)
+        assertFalse(draft.skip("Theme", DesignReviewDraft.Skip.NONE_OF_THESE, true, review).canSend(review))
+        assertTrue(draft.pick(review.options[2], true, review).canSend(review))
+        // Nor a question the review hasn't got.
+        assertFalse(DesignReviewDraft(none = true, later = listOf("Other")).canSend(several()))
+    }
+
+    @Test fun sendSaysHowManyQuestionsAreLeft() {
+        val review = several()
+        var draft = DesignReviewDraft()
+        assertEquals("2 to go", draft.sendLabel(review, sending = false))
+        draft = draft.pick(review.options[0], true, review)
+        assertEquals("1 to go", draft.sendLabel(review, sending = false))
+        draft = draft.pick(review.options[2], true, review)
+        assertEquals("Send", draft.sendLabel(review, sending = false))
+        assertEquals("Sending…", draft.sendLabel(review, sending = true))
+        assertEquals("Send", DesignReviewDraft().sendLabel(review(), sending = false))
+    }
+
+    @Test fun oneQuestionIsAnOrdinaryReview() {
+        val all = several()
+        val review = all.copy(options = all.options.take(2))
+        assertFalse(review.asksSeveral)
+        assertEquals(0, DesignReviewDraft().openCount(review))
+        assertFalse(DesignReviewDraft().canSend(review))
+        assertTrue(DesignReviewDraft(reply = "Neither").canSend(review))
+        assertEquals(setOf("B"), DesignReviewDraft().pick(review.options[0], true, review).pick(review.options[1], true, review).picks)
+    }
+
+    @Test fun aReopenedDraftDropsWhatTheReviewNoLongerAsks() {
+        val kept = DesignReviewDraft(noneFor = listOf("Theme", "Gone"), later = listOf("Layout", "Old"), notes = mapOf("Z" to "x", "A" to "y"))
+        val now = DesignReviewDraft.reopening(several(), kept)
+        assertEquals(listOf("Theme"), now.noneFor)
+        assertEquals(listOf("Layout"), now.later)
+        assertEquals(setOf("A"), now.notes.keys)
+        assertTrue(now.canSend(several()))
+        // A runner that doesn't take them.
+        val older = DesignReviewDraft.reopening(several(perQuestion = false), kept)
+        assertNull(older.noneFor)
+        assertNull(older.later)
+        // One question can be None of these, but not put off.
+        val one = several().let { it.copy(options = it.options.take(2)) }
+        val single = DesignReviewDraft.reopening(one, DesignReviewDraft(noneFor = listOf("Layout"), later = listOf("Layout")))
+        assertEquals(listOf("Layout"), single.noneFor)
+        assertNull(single.later)
+        // The runner's own saved draft the same, and picks of options that went or became references.
+        val saved = several().copy(draft = DesignReviewDraft(pickedIds = listOf("B", "D", "Gone"), later = listOf("Old")))
+        assertEquals(DesignReviewDraft(pickedIds = listOf("B")), DesignReviewDraft.reopening(saved, null))
+        // An answered one is as the runner keeps it.
+        assertEquals(kept, DesignReviewDraft.reopening(several().copy(status = "answered", draft = kept), null))
+    }
+
+    @Test fun untickingNoneOfTheseTakesBackASavedNone() {
+        val review = several()
+        val open = DesignReviewDraft(none = true).skip("Layout", DesignReviewDraft.Skip.NONE_OF_THESE, false, review)
+        assertNull(open.none)
+        assertEquals(DesignReviewDraft.Answer.Open, open.answer("Layout", review))
+        assertFalse(open.canSend(review))
+    }
+
+    @Test fun aSavedNoneShowsWithOneQuestionAndCanBeTakenBack() {
+        val one = several().let { it.copy(options = it.options.take(2)) }
+        for (draft in listOf(DesignReviewDraft(none = true), DesignReviewDraft(noneFor = listOf("Layout")))) {
+            assertTrue(draft.saysNone(one))
+            assertTrue(draft.canSend(one))
+            assertFalse(draft.takingBackNone().saysNone(one))
+            assertFalse(draft.takingBackNone().canSend(one))
+            // Several questions say it in their own rows.
+            assertFalse(draft.saysNone(several()))
+        }
+        assertFalse(DesignReviewDraft().saysNone(one))
+    }
+
+    @Test fun steppingGoesAQuestionAtATime() {
+        val all = several()
+        val o = all.options
+        val mixed = all.copy(options = listOf(o[0], o[2], o[1], o[3]))
+        assertEquals(listOf(0, 2, 1, 3), mixed.steps)
+        assertEquals(2, mixed.optionBeside(0, 1))
+        assertEquals(1, mixed.optionBeside(2, 1))
+        assertEquals(2, mixed.optionBeside(1, -1))
+        assertNull(mixed.optionBeside(0, -1))
+        assertNull(mixed.optionBeside(3, 1))
+        // One with no question comes last.
+        assertEquals(listOf(1, 2, 3, 4, 0), all.copy(options = listOf(o[0].copy(id = "N", question = null)) + o).steps)
+        assertEquals(listOf(0, 1), review().steps)
+    }
+
+    @Test fun aLongStrokeIsThinnedAlongAllOfIt() {
+        val points = (0..1000).map { WPoint(it.toFloat(), 0f) }
+        val path = assertNotNull(DrawnMark.from("circle", points, WRect(0f, 0f, 1000f, 100f), 0f)).path
+        assertEquals(DrawnMark.MAX_POINTS, path.size)
+        assertEquals(0.0, path.first()[0])
+        assertEquals(1.0, path.last()[0])
+        assertEquals(0.5, path[100][0], 0.01)
+    }
+
+    /** The sample the screenshots are taken of reads whole and can be answered. */
+    @Test fun theSampleReviewReads() {
+        val review = assertNotNull(DesignReviewResult.read(parseJson(javaClass.getResource("/sample-review.json")!!.readText()) as JsonObject).review)
+        assertEquals(listOf("Card", "Menu"), review.questions)
+        assertEquals(true, review.perQuestion)
+        assertEquals(setOf("circle", "arrow", "underline", "highlight"), review.options.flatMap { it.shots }.flatMap { it.marks.orEmpty() }.map { it.kind }.toSet())
+        assertEquals(1, review.options.count { it.isReference })
+        assertTrue(review.options.flatMap { it.shots }.any { it.note != null })
+        assertEquals("1 to go", review.draft.sendLabel(review, sending = false))
+        assertTrue(review.draft.skip("Menu", DesignReviewDraft.Skip.LATER, true, review).canSend(review))
+    }
+
+    // Marks on a picture
+
+    @Test fun aDrawingBecomesAMarkOnItsPicture() {
+        val p = WRect(0f, 0f, 640f, 480f)
+        val circle = listOf(WPoint(64f, 48f), WPoint(192f, 48f), WPoint(128f, 144f))
+        fun round(box: List<Double>) = box.map { Math.round(it * 1000) / 1000.0 }
+        val placed = assertNotNull(DrawnMark.from("circle", circle, p, 11f))
+        assertEquals(listOf(0.1, 0.1, 0.3, 0.3), round(placed.box))
+        assertEquals(3, placed.path.size)
+        // A highlight's as thick as the marker, and nothing runs off the picture.
+        assertEquals(listOf(0.0, 0.5, 1.0, 0.6), round(assertNotNull(DrawnMark.from("highlight", listOf(WPoint(-20f, 264f), WPoint(300f, 264f), WPoint(700f, 264f)), p, 24f)).box))
+        // Too short, or no picture to be on.
+        assertNull(DrawnMark.from("circle", circle.take(2), p, 0f))
+        assertNull(DrawnMark.from("circle", circle, WRect(0f, 0f, 0f, 0f), 0f))
+        assertEquals(listOf(0.5, 0.5, 0.5, 0.5), assertNotNull(DrawnMark.from("pin", listOf(WPoint(320f, 240f)), p, 0f)).box)
+    }
+
+    @Test fun anArrowLandsOnItsBoxsCentreFromTheSideWithRoom() {
+        val p = WRect(0f, 0f, 360f, 200f)
+        fun arrow(vararg box: Double) = ReviewDoodle.strokes(p, PhoneDesignReview.AgentMark("arrow", box.toList()), 7u)
+        val left = arrow(0.1, 0.1, 0.3, 0.3)
+        assertEquals(2, left.size)
+        val to = left[0].curves.single()[2]
+        assertEquals(72f, to.x, 1e-3f)
+        assertEquals(40f, to.y, 1e-3f)
+        assertEquals(WPoint(to.x + 54, to.y + 40), left[0].start)
+        // Past the middle it comes from the other side.
+        val right = arrow(0.8, 0.8, 0.9, 0.9)[0]
+        assertTrue(right.start.x < right.curves.single()[2].x && right.start.y < right.curves.single()[2].y)
+        // The head's point is where the shaft lands.
+        assertEquals(to, left[1].curves[0][2])
+        assertTrue(ReviewDoodle.strokes(p, PhoneDesignReview.AgentMark("star", listOf(0.0, 0.0, 1.0, 1.0)), 7u).isEmpty())
     }
 
     @Test fun theWobbleIsSeededAsTheMacs() {
         // mulberry32's first draws for seed 7 (option 0, shot 0, mark 0), as the Mac and the iPhone make them.
-        val w = CanvasWobble(CanvasDoodle.seed(0, 0, 0))
+        val w = DoodleWobble(ReviewDoodle.seed(0, 0, 0))
         assertEquals(0.0117047f, w.next(), 1e-6f)
         assertEquals(0.0619583f, w.next(), 1e-6f)
-        assertEquals(CanvasDoodle.circle(WRect(0f, 0f, 100f, 50f), 7u), CanvasDoodle.circle(WRect(0f, 0f, 100f, 50f), 7u))
-        assertEquals(22, CanvasDoodle.circle(WRect(0f, 0f, 100f, 50f), 7u).curves.size)
+        assertEquals(ReviewDoodle.circle(WRect(0f, 0f, 100f, 50f), 7u), ReviewDoodle.circle(WRect(0f, 0f, 100f, 50f), 7u))
+        assertEquals(22, ReviewDoodle.circle(WRect(0f, 0f, 100f, 50f), 7u).curves.size)
     }
 }

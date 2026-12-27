@@ -12,6 +12,7 @@
 // The GPUI app hands this the selection as the kit gives it in Markdown (its
 // `SelectionFormat::Source`), which keeps the links, bold, italic and code
 // the plain text loses.
+use crate::pull_requests::PILL_SCHEME;
 use markdown::mdast::Node;
 
 /// The tags a piece of the selection is wrapped in, outermost first, as
@@ -285,9 +286,11 @@ fn walk_inline(node: &Node, tags: &Tags, out: &mut Spans) {
             out,
         ),
         Node::Link(link) => {
-            let tags = if web_link(&link.url) {
+            // A PR's pill, in a paragraph copied whole, holds the PR's link.
+            let url = link.url.strip_prefix(PILL_SCHEME).unwrap_or(&link.url);
+            let tags = if web_link(url) {
                 Tags {
-                    link: Some(link.url.clone()),
+                    link: Some(url.to_owned()),
                     ..tags.clone()
                 }
             } else {
@@ -531,6 +534,39 @@ mod tests {
         assert_eq!(
             selection_html("[mail me](mailto:a@b.c)"),
             r#"<meta charset="utf-8"><a href="mailto:a@b.c">mail me</a>"#
+        );
+    }
+
+    /// A paragraph copied whole is the text it was drawn from, where a PR's
+    /// link is its pill's (`with_pr_marks`): the copy has the PR's own.
+    #[test]
+    fn a_pr_pill_copies_as_the_link_the_agent_wrote() {
+        for (written, html) in [
+            (
+                "See [PR 12](https://github.com/o/r/pull/12) now",
+                r#"See <a href="https://github.com/o/r/pull/12">PR 12</a> now"#,
+            ),
+            (
+                "**[#72](https://github.com/o/r/pull/72/files)**",
+                r#"<a href="https://github.com/o/r/pull/72/files"><b>#72</b></a>"#,
+            ),
+            (
+                "Try https://github.com/o/r/pull/77 now",
+                r#"Try <a href="https://github.com/o/r/pull/77">https://github.com/o/r/pull/77</a> now"#,
+            ),
+        ] {
+            let drawn = crate::pull_requests::with_pr_marks(written);
+            assert!(drawn.contains(crate::pull_requests::PILL_SCHEME));
+            assert_eq!(
+                selection_html(&drawn),
+                format!("<meta charset=\"utf-8\">{html}")
+            );
+            assert_eq!(selection_plain(&drawn), selection_plain(written));
+        }
+        // Only a web address comes out of a pill.
+        assert_eq!(
+            selection_html("[x](<tbprpill:file:///tmp/a.md>)"),
+            r#"<meta charset="utf-8">x"#
         );
     }
 

@@ -1500,9 +1500,10 @@ test("one of this runner's own threads' processes that left its CLI's tree (tb l
   const table = async () => [{ pid: 900, ppid: 1, pgid: 900, sid: 900 }];
   const env = (id: string) => `node tb land THREADBEAR_THREAD_ID=${id} THREADBEAR_THREAD_KEY=${makeKey(token, id)}`;
   const base = { registry: none, log: nullLogger, table, lsof: async () => [900], keyOf: (id: string) => makeKey(token, id) };
-  // On Linux the real worker is still in the session of the shell that
-  // started it, whose leader has gone: no answer, before its key is read, as
-  // a key in its own environment could be another thread's.
+  // On Linux one still in the session of the shell that started it, whose
+  // leader has gone, is no answer, before its key is read, as a key in its own
+  // environment could be another thread's. The real worker leads its session
+  // where there's a setsid (land-detach.ts).
   const { UnresolvedPeer } = await import('../../src/peer.ts');
   await assert.rejects(threadOfSocket(sockAt, { ...base, table: async () => [{ pid: 900, ppid: 1, pgid: 850, sid: 850 }], platform: 'linux', known: () => true, envOf: envsWith({ 900: env('mine') }) }), (e) => e instanceof UnresolvedPeer);
   for (const platform of ['darwin', 'linux'] as const) {

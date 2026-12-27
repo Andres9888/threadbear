@@ -11,6 +11,7 @@ struct InboxActionBar: View {
     let settings: () -> Void
     let tasks: () -> Void
     let projects: () -> Void
+    let livePages: () -> Void
     let newThread: () -> Void
     let newTask: () -> Void
 
@@ -29,8 +30,8 @@ struct InboxActionBar: View {
         let pressing = shown?.taskBadge?.count ?? 0
         let late = shown?.taskBadge?.tone == "red"
         HStack(spacing: 0) {
-            // Each shortcut takes up to a third of the bar, so all three fill
-            // it and one or two leave a gap before New rather than stretching.
+            // Up to four shortcuts share the bar evenly; one or two leave a gap
+            // before New rather than stretching.
             HStack(spacing: 0) {
                 shortcut("Settings", symbol: "gearshape", action: settings)
                 if hasTasks {
@@ -40,6 +41,10 @@ struct InboxActionBar: View {
                 if model.hasProjectTasks {
                     shortcut("Projects", symbol: "square.stack", action: projects)
                         .accessibilityHint("Each project's State and tasks")
+                }
+                if model.hasLivePages {
+                    shortcut("Live pages", symbol: "macwindow", action: livePages)
+                        .accessibilityHint("The pages your agents made")
                 }
             }
             .padding(.horizontal, 5)

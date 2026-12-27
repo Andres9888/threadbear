@@ -14,7 +14,7 @@ use crate::style::{self, px};
 use crate::task_pills::Pill;
 use crate::task_work_card::{progress, text_button};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, StyledExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -265,7 +265,7 @@ impl Threadbear {
         .detach();
     }
 
-    /// The button beside Mark complete, with the panel's box open or not.
+    /// The button at the band's right, with the panel's box open or not.
     pub(crate) fn render_librarian_button(
         &self,
         task: &ProjectTask,
@@ -275,32 +275,15 @@ impl Threadbear {
             return None;
         }
         let open = self.tasks.librarian.is_open_on(&task.id);
-        let hover = style::hover_fill(cx);
         let id = task.id.clone();
         Some(
             tipped(
-                h_flex()
-                    .id("task-drawer-librarian")
-                    .role(Role::Button)
-                    .gap(px(5.))
-                    .items_center()
-                    .px(px(9.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if open {
-                        style::control_accent(cx)
-                    } else {
-                        style::card_border(cx)
+                crate::task_work_card::icon_button("task-drawer-librarian", cx)
+                    .when(open, |s| {
+                        s.bg(style::chip_fill(cx))
+                            .text_color(style::control_accent(cx))
                     })
-                    .bg(style::button_fill(cx))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .text_size(px(style::size::SMALL))
-                    .font_medium()
-                    .whitespace_nowrap()
-                    .child(icons::symbol("books.vertical").with_size(px(11.)))
-                    .child("Ask librarian"),
+                    .child(icons::symbol("books.vertical").with_size(px(15.))),
                 if open {
                     "Close the librarian's box"
                 } else {
@@ -314,7 +297,7 @@ impl Threadbear {
         )
     }
 
-    /// The box, under the panel's bar, while it's open on this task.
+    /// The box, under the band, while it's open on this task.
     pub(crate) fn render_librarian_box(
         &self,
         task: &ProjectTask,

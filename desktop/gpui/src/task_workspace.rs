@@ -1724,34 +1724,19 @@ impl Threadbear {
         let id = task.id.clone();
         let pid = task.project_id.clone();
         let none = task.memberships().is_empty();
-        let hover = style::hover_fill(cx);
         tipped(
-            div()
-                .id("task-projects")
-                .role(Role::Button)
-                .min_w_0()
-                .truncate()
-                .rounded(px(5.))
-                .px(px(7.))
-                .py(px(3.))
-                .border_1()
-                .border_color(style::card_border(cx))
-                // Always here, dashed while empty: it's where Start runs.
-                .when(none, |s| {
-                    s.border_dashed().text_color(style::secondary_text(cx))
+            crate::project_task_drawer::field_button("task-projects", cx)
+                // Always here, empty or not: it's where Start runs.
+                .text_color(if none {
+                    style::secondary_text(cx)
+                } else {
+                    Self::chip_ink(task, "projects", cx)
                 })
-                .when(!none, |s| {
-                    s.bg(style::chip_fill(cx))
-                        .text_color(Self::chip_ink(task, "projects", cx))
-                })
-                .hover(move |s| s.bg(hover))
-                .text_size(px(style::size::SMALL))
-                .cursor_pointer()
-                .child(if none {
-                    "+  Project".to_owned()
+                .child(div().min_w_0().child(if none {
+                    "Add a project".to_owned()
                 } else {
                     self.task_projects_label(task)
-                }),
+                })),
             Self::chip_tip(task, "projects", "Add or remove projects"),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {

@@ -231,7 +231,7 @@ const VIEWER_URL = '"tb:viewer-url"';
 // Anything this can't set up stops the page before authored markup loads.
 // Everything it uses later is taken now, before the page can replace it.
 const DSD_OFF = 'tbDsdOff';
-const FRAME_GUARD = `(()=>{const W=window,D=document,O=Object,apply=Reflect.apply,def=O.defineProperty,own=O.getOwnPropertyDescriptor,proto=O.getPrototypeOf;
+export const FRAME_GUARD = `(()=>{const W=window,D=document,O=Object,apply=Reflect.apply,def=O.defineProperty,own=O.getOwnPropertyDescriptor,proto=O.getPrototypeOf;
 try{
 if(D.body!==null)throw 0;
 const names=O.getOwnPropertyNames(W);for(const n of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver'])names.push(n);

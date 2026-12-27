@@ -1029,7 +1029,7 @@ export class RpcServer {
       case 'reviews.list':
         return r.listReviews(reqString(p, 'threadId'));
       case 'reviews.create':
-        return r.createReview(reqString(p, 'threadId'), p as Parameters<Runner['createReview']>[1]);
+        return r.createDrawnReview(reqString(p, 'threadId'), p as Parameters<Runner['createReview']>[1]);
       case 'reviews.get':
         return r.getReview(reqString(p, 'threadId'), reqString(p, 'reviewId'));
       case 'reviews.save':

@@ -1,11 +1,11 @@
 # The quilt: achievements
 
-Part of the [protocol](../protocol.md). Experiment `quilt`
-(`runner/src/experiments/quilt.md`). The runner works out which squares are
+Part of the [protocol](../protocol.md). The runner works out which squares are
 earned and keeps them for good; the desktop app draws them
 (`desktop/core/src/quilt.rs`, `desktop/gpui/src/quilt.rs`). Mike picked the
 quilt from three designs on 22 Dec 2026, and a second quilt, starting empty, on
-24 Dec. The iPhone, Android and website don't have it.
+24 Dec. It was an experiment until 26 Dec. The iPhone, Android and website
+don't have it.
 
 There are two quilts of 16 squares. The second is there from the start, not
 once the first is full, and counts from the day the runner first works it out:
@@ -17,7 +17,8 @@ Params: `{ threads?: number }`, how many threads the app counts across every
 runner, samples left out. This runner only holds its own, so the thread-count
 squares go by the highest number it has ever been given or counted.
 
-Answers `{ on: false }` while the experiment is off, otherwise a **Quilt**:
+Answers `{ on: false }` on a cloud box, which has no one at it, otherwise a
+**Quilt**:
 
 ```json
 {
@@ -49,17 +50,16 @@ not earned ──earned──▶ earned (at) ──quilt.shown──▶ shown (s
                             └────────────────quilt.seen (sets both)──────────────────▲
 ```
 
-It never goes back: deleting threads, breaking a run of days or turning the
-experiment off loses nothing. Squares earned before the runner first worked
-the quilt out arrive already seen, except the highest thread count reached,
-which arrives earned, so the app celebrates that one alone. What the one look
-through old events finds arrives seen too. A thread count passed while a lower
-one is still waiting to be shown marks the lower one seen.
+It never goes back: deleting threads or breaking a run of days loses nothing.
+Squares earned before the runner first worked the quilt out arrive already
+seen, except the highest thread count reached, which arrives earned, so the app
+celebrates that one alone. What the one look through old events finds arrives
+seen too. A thread count passed while a lower one is still waiting to be shown
+marks the lower one seen.
 
 The runner first works it out when an app first asks (`quilt.get`), as only
 the app knows the count across every runner. So an app asks as soon as it
-connects, whether or not the experiment is on, and again when its count
-changes.
+connects, and again when its count changes.
 
 - **`quilt.shown`** `{ ids }`: the app has played the celebration or the
   note. Answers the Quilt.
@@ -74,11 +74,9 @@ Unknown and unearned ids are ignored by both.
 
 ## `quilt.updated`
 
-Sent to every client when a square is earned, shown or seen, and when the
-experiment is switched on or off (one edited into runner.json by hand is
-noticed the next time an app asks). Its params are what `quilt.get` answers.
-Progress and stats alone changing sends nothing: ask as the quilt opens. All
-three requests are refused to agents.
+Sent to every client when a square is earned, shown or seen. Its params are
+what `quilt.get` answers. Progress and stats alone changing sends nothing: ask
+as the quilt opens. All three requests are refused to agents.
 
 ## The squares
 
@@ -112,7 +110,7 @@ The second quilt's, from the day it opened (`second.since` in `quilt.json`):
 | `threadbear.messages-100` | Sending 100 messages in one thread |
 | `threadbear.merged` | Merging a pull request with the app's button, or an agent's `gh pr merge` working (not `--auto`) |
 | `threadbear.dawn` | Starting a thread between 5 and 6 am |
-| `threadbear.day-off` | Coming back after a whole day without sending a message here or starting a thread anywhere. Days the experiment was off don't count |
+| `threadbear.day-off` | Coming back after a whole day without sending a message here or starting a thread anywhere. |
 | `threadbear.revived` | The user bringing back a thread archived for an hour or more, by unarchiving or messaging it |
 | `threadbear.year` | A year since the first thread still here |
 | `threadbear.lab-review` | A review thread from another provider giving its verdict |

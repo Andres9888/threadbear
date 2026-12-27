@@ -137,12 +137,18 @@ test('kept mentions: worktrees, submodules, bare clones and folders kept inside 
   assert.ok(!namesRepo(addressesIn('/home/acme/app'), { name: 'acme/app' }));
 });
 
-test('kept mentions: a check that cannot finish says so, never "nothing"', async () => {
+test('kept mentions: a check that cannot finish says so, never "nothing"', async (t) => {
   const s = setup();
   for (let i = 0; i < 20; i++) fs.mkdirSync(path.join(s.kept, `d${i}`));
   const over = await s.ask('someone/thing', { maxFolders: 5 });
   assert.match(over.incomplete ?? '', /more than 5 folders/);
-  assert.match((await s.ask('someone/thing', { timeoutMs: 0 })).incomplete ?? '', /too long/);
+  // The time runs out before the first folder is read, however fast the disk is:
+  // a real 0ms timer waits 1ms, which a quick machine can finish within.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = s.ask('someone/thing', { timeoutMs: 5 });
+  t.mock.timers.tick(5);
+  t.mock.timers.reset();
+  assert.match((await late).incomplete ?? '', /too long/);
   assert.equal((await s.ask('no slash here', { maxFolders: 0 })).incomplete, undefined, 'nothing that could name a repo: no folders read');
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     fs.chmodSync(path.join(s.kept, 'd0'), 0o000);

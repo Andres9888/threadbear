@@ -203,11 +203,19 @@ jobs:
   # it, as trust-windows-paths.test.ts did (23 Nov).
   windows:
     if: github.repository == 'mikecann/threadbear' || github.event_name == 'workflow_dispatch'
-    name: windows-latest, Node 24
+    name: windows-latest, Node 24, part ${{ matrix.part }} of ${{ strategy.job-total }}
     runs-on: windows-latest
-    # The tests that must pass take 28 to 43 minutes, then the report its 20:
-    # at 60, a slow day's report ran the job out (21 Dec) though nothing failed.
-    timeout-minutes: 80
+    # Split over three machines: these tests went from 20 minutes on one (17
+    # Dec) to 64 (26 Dec), and with the report after them ran out the job's 80
+    # though nothing failed. About half was one file waiting at its exit on
+    # folders Windows wouldn't delete (test/helpers/tmp.ts), the rest a
+    # growing suite. When a part nears the limit, look for a long gap in its
+    # log first, then add a part (the count below is all it takes).
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     defaults:
       run:
         working-directory: runner
@@ -235,12 +243,34 @@ jobs:
           THREADBEAR_CLI_UPDATES: 'off'
           THREADBEAR_SYNC: 'off'
           THREADBEAR_JOB_PRIORITY: normal
-        run: node scripts/test-windows.mjs
+        run: node scripts/test-windows.mjs --part=${{ matrix.part }}/${{ strategy.job-total }}
+
+  # A job of its own, so it can't use up the time of the tests that must pass.
+  windows-known-failing:
+    if: github.repository == 'mikecann/threadbear' || github.event_name == 'workflow_dispatch'
+    name: windows-latest, known-failing report
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: runner
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: runner/package-lock.json
+
+      - name: Packages
+        run: |
+          npm ci --no-audit --no-fund --prefix ..
+          npm ci --no-audit --no-fund
 
       # Many of these wait on something Windows never gives, so each test
       # gets 20 s and the whole report 20 minutes, and it never fails the run.
       - name: Known-failing files (a report, never fails the run)
-        if: always()
         continue-on-error: true
         timeout-minutes: 20
         env:

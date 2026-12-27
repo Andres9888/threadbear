@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
-import { LivePagesStore, livePageMethods, pageSource, wireLivePages, type HostedPage, type LivePage } from '../../src/live-pages-store.ts';
+import { LivePagesStore, livePageMethods, pageSource, wireLivePages, type HostedPage, type LivePage, type LivePagesDeps } from '../../src/live-pages-store.ts';
 import { pagesInEvent, PIN_TOOL } from '../../src/share-images.ts';
 import type { Notification } from '../../src/runner.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -16,7 +16,7 @@ const pin = (input: object) => ev(2, { type: 'tool.call', itemId: 'i', name: PIN
 
 type Thread = { title: string; projects: { id: string; title: string }[] };
 
-function setup(opts: { threads?: Record<string, Thread>; hosted?: () => Promise<HostedPage[] | undefined>; dir?: string } = {}) {
+function setup(opts: { threads?: Record<string, Thread>; hosted?: () => Promise<HostedPage[] | undefined>; tellProjects?: LivePagesDeps['tellProjects']; dir?: string } = {}) {
   const dir = opts.dir ?? fs.realpathSync(tmpDir());
   const clock = new FakeClock();
   const sent: Notification[] = [];
@@ -28,6 +28,7 @@ function setup(opts: { threads?: Record<string, Thread>; hosted?: () => Promise<
       log: nullLogger,
       thread: (id) => threads[id],
       hosted: opts.hosted ?? (() => Promise.resolve(undefined)),
+      tellProjects: opts.tellProjects ?? (() => Promise.resolve(false)),
       publish: (n) => sent.push(n),
     });
   const page = (name: string) => {
@@ -210,6 +211,113 @@ test('live pages: what a sync or a removal answers updates the list without aski
   s.store.managed(pageSource(file), { result: { available: false } });
   assert.equal(only(s.store.list()).url, undefined);
   assert.equal(asked, 1);
+});
+
+test('live pages: the phones are told the project of each web copy, and only when it changes', async () => {
+  const told: { source: string; projectId: string | null }[][] = [];
+  let up = false;
+  const threads: Record<string, Thread> = { t1: { title: 'Lights', projects: [{ id: 'p_garden', title: 'Garden' }] } };
+  const s = setup({
+    threads,
+    hosted: () =>
+      Promise.resolve([
+        { url: 'https://site.example/a/' + 'a'.repeat(32), title: 'lights', visibility: 'private', hasTables: false, source: pageSource(path.join(s.dir, 'lights.html')) },
+        // No file of this Mac's: whatever the backend has for it is left alone.
+        { url: 'https://site.example/a/' + 'b'.repeat(32), title: 'Elsewhere', visibility: 'private', hasTables: false, source: 'f'.repeat(64), projectId: 'p_other' },
+      ]),
+    tellProjects: async (pages) => {
+      if (up) told.push(pages);
+      return up;
+    },
+  });
+  const settle = async () => {
+    s.clock.advance(3_000);
+    await new Promise((r) => setImmediate(r));
+  };
+  const file = s.page('lights.html');
+  s.store.opened(file, 't1');
+  s.store.opened(s.page('local-only.html'), 't1');
+  // Nobody has asked for the list: it's read to find out.
+  await settle();
+  await settle();
+  // An older backend, or none: asked again at the next change.
+  assert.equal(told.length, 0);
+  up = true;
+  s.store.fileSoon();
+  s.store.fileSoon();
+  await settle();
+  assert.deepEqual(told, [[{ source: pageSource(file), projectId: 'p_garden' }]]);
+  s.store.fileSoon();
+  await settle();
+  assert.equal(told.length, 1);
+  // Not loaded yet after a restart: its project stays.
+  const t1 = threads.t1;
+  delete threads.t1;
+  s.store.fileSoon();
+  await settle();
+  assert.equal(told.length, 1);
+  threads.t1 = t1;
+  threads.t1.projects = [];
+  s.store.fileSoon();
+  await settle();
+  assert.deepEqual(told[1], [{ source: pageSource(file), projectId: null }]);
+});
+
+test('live pages: a page taken down and put up again while the phones are told is told again, and a failure is retried', async () => {
+  const told: unknown[] = [];
+  let rows: HostedPage[] = [];
+  let answer!: (ok: boolean) => void;
+  let fail!: (e: Error) => void;
+  const s = setup({
+    threads: { t1: { title: 'Lights', projects: [{ id: 'p_garden', title: 'Garden' }] } },
+    hosted: () => Promise.resolve(rows),
+    tellProjects: (pages) => {
+      told.push(pages);
+      return new Promise((resolve, reject) => {
+        answer = resolve;
+        fail = reject;
+      });
+    },
+  });
+  const settle = async () => {
+    s.clock.advance(3_000);
+    await new Promise((r) => setImmediate(r));
+  };
+  const file = s.page('lights.html');
+  const up = (c: string) => s.store.managed(pageSource(file), { result: { available: true, url: 'https://site.example/a/' + c.repeat(32), visibility: 'private', changed: true } });
+  s.store.opened(file, 't1');
+  await s.store.refresh();
+  up('a');
+  await settle();
+  assert.equal(told.length, 1);
+  s.store.managed(pageSource(file), { result: { available: true, url: null, visibility: null, changed: true } });
+  up('b');
+  await settle();
+  answer(true);
+  await settle();
+  await settle();
+  assert.equal(told.length, 2);
+  rows = [{ url: 'https://site.example/a/' + 'b'.repeat(32), title: 'lights', visibility: 'private', hasTables: false, source: pageSource(file) }];
+  fail(new Error('offline'));
+  await settle();
+  assert.equal(told.length, 2);
+  // By itself, later, once it's read what the backend has.
+  s.clock.advance(10 * 60_000);
+  await settle();
+  await settle();
+  assert.equal(told.length, 3);
+  // A change doesn't wait for the retry.
+  fail(new Error('offline'));
+  await settle();
+  s.store.fileSoon();
+  await settle();
+  await settle();
+  assert.equal(told.length, 4);
+  answer(true);
+  await settle();
+  s.store.fileSoon();
+  await settle();
+  assert.equal(told.length, 4);
 });
 
 test('live pages: the record outlives a restart and a burst of changes tells the app once', () => {

@@ -971,4 +971,18 @@
 //    runner's thread's access in the main Mac's app. One not taken
 //    within ACCESS_TAKE_MS (sync.ts) fails, so none applies late. The command's `result` is { permissionMode }, what that runner
 //    applied. Sent only to 187 or later.
-export const API_VERSION = 187;
+// 188: Live pages on the phones. phone:livePages lists every page with a web
+//    copy (link, title, who can open it, whether it holds data, when it was
+//    saved), and phone:livePage gives one page, as sync:artifactPreview does,
+//    with the frame guard Android runs before it. An app shows its Live pages
+//    button only from 188.
+// 189: phone:respondReview's draft takes `noneFor` and `later`, the names of
+//    the questions answered None of these or Decide later. The runner says
+//    `perQuestion` on a review only to 189 or later, and an app sends them
+//    only for a review that says it.
+// 190: a hosted page's project, for the phones' Live pages list.
+//    sync:fileArtifacts sets it (each page's path hash and project id),
+//    sync:artifactsList gives it back as `projectId`, and phone:livePages
+//    gives the project's title now as `project`. A runner sends it only to
+//    190 or later; an app shows it when it's there.
+export const API_VERSION = 190;

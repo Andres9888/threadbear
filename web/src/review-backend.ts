@@ -1,6 +1,6 @@
-// What the review board asks of the backend, as one small interface so a
+// What a design review asks of the backend, as one small interface so a
 // fixture can stand in for Convex (web/review-fixture.html, for checking the
-// board with no runner). The real one runs phone:designReviews and
+// pages with no runner). The real one runs phone:designReviews and
 // phone:respondReview as commands the thread's runner answers, follows them
 // with phone:command, and follows the stills with phone:reviewImages
 // (docs/protocol/events.md, "Reviews on the phone").

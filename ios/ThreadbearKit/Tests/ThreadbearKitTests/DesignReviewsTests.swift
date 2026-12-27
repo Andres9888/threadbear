@@ -159,6 +159,86 @@ struct DesignReviewsTests {
         #expect(review.draft.nextMarkNumber == 1)
     }
 
+    private func several(perQuestion: Bool = true) throws -> PhoneDesignReview {
+        try JSONDecoder().decode(PhoneDesignReview.self, from: Data(#"{"id":"r","title":"Looks","status":"pending","revision":0,"perQuestion":\#(perQuestion),"draft":{"notes":{}},"options":[{"id":"A","title":"Layout · Rows ★","question":"Layout","optionTitle":"Rows","suggested":true,"note":"Tight.\n\n**Detail:** Close up.","ownNote":"","shots":[{"src":"s","kind":"image","title":"Detail","note":"Close up."}]},{"id":"B","title":"Layout · Cards","question":"Layout","optionTitle":"Cards","shots":[]},{"id":"C","title":"Theme · Dark","question":"Theme","optionTitle":"Dark","note":"Easy on the eyes.","shots":[]},{"id":"D","title":"Theme · Today","question":"Theme","optionTitle":"Today","reference":true,"shots":[]}]}"#.utf8))
+    }
+
+    @Test func questionsAreReadWithEachOptionsOwnNameAndWords() throws {
+        let review = try several()
+        #expect(review.questions == ["Layout", "Theme"] && review.asksSeveral)
+        #expect(review.options.map(\.name) == ["Rows", "Cards", "Dark", "Today"])
+        #expect(review.isRecommended(review.options[0]) && !review.isRecommended(review.options[1]))
+        // The shot carries its own words, so the option's joined-up note isn't shown as well.
+        #expect(review.options[0].words == nil && review.options[0].shots[0].note == "Close up.")
+        #expect(review.options[2].words == "Easy on the eyes.")
+    }
+
+    @Test func eachQuestionTakesOnePickAndSendWaitsForAll() throws {
+        let review = try several(), o = review.options
+        var draft = DesignReviewDraft()
+        draft.pick(o[0], selected: true, in: review)
+        draft.pick(o[1], selected: true, in: review)
+        #expect(draft.picks == ["B"] && draft.answer(to: "Layout", in: review) == .picked("Cards"))
+        #expect(draft.openQuestions(in: review) == 1 && !draft.canSend(to: review))
+        draft.reply = "Words don't stand in for an answer"
+        #expect(!draft.canSend(to: review))
+        draft.pick(o[3], selected: true, in: review)
+        #expect(draft.picks == ["B"], "a reference can't be picked")
+        draft.pick(o[2], selected: true, in: review)
+        #expect(draft.openQuestions(in: review) == 0 && draft.canSend(to: review))
+    }
+
+    @Test func noneOfTheseAndDecideLaterStandInForAPick() throws {
+        let review = try several(), o = review.options
+        var draft = DesignReviewDraft()
+        draft.pick(o[0], selected: true, in: review)
+        draft.skip("Layout", .later, selected: true, in: review)
+        #expect(draft.picks.isEmpty && draft.answer(to: "Layout", in: review) == .later)
+        draft.skip("Theme", .later, selected: true, in: review)
+        #expect(!draft.canSend(to: review), "at least one is answered now")
+        draft.skip("Theme", .noneOfThese, selected: true, in: review)
+        #expect(draft.later == ["Layout"] && draft.noneFor == ["Theme"] && draft.canSend(to: review))
+        guard case let .object(args) = draft.arguments else { Issue.record("not an object"); return }
+        #expect(args["later"] == .array([.string("Layout")]) && args["noneFor"] == .array([.string("Theme")]))
+        draft.pick(o[2], selected: true, in: review)
+        #expect(draft.noneFor == nil && draft.answer(to: "Theme", in: review) == .picked("Dark"))
+        draft.skip("Layout", .later, selected: false, in: review)
+        #expect(draft.later == nil && draft.answer(to: "Layout", in: review) == .open)
+        guard case let .object(plain) = draft.arguments else { Issue.record("not an object"); return }
+        #expect(plain["later"] == nil && plain["noneFor"] == nil)
+    }
+
+    @Test func anOlderRunnerIsNeverSentThem() throws {
+        let review = try several(perQuestion: false)
+        var draft = DesignReviewDraft()
+        draft.pick(review.options[0], selected: true, in: review)
+        draft.skip("Theme", .noneOfThese, selected: true, in: review)
+        #expect(!draft.canSend(to: review))
+        // Loading it again drops them, or Send would stay off for good.
+        #expect(DesignReviewDraft.reopening(review, kept: draft).noneFor == nil)
+    }
+
+    @Test func loadingAgainDropsAnswersToQuestionsThatAreGone() throws {
+        var review = try several()
+        var draft = DesignReviewDraft()
+        draft.skip("Theme", .noneOfThese, selected: true, in: review)
+        draft.later = ["Layout", "Gone"]
+        #expect(DesignReviewDraft.reopening(review, kept: draft).later == ["Layout"])
+        // Its only question can't be put off: the runner refuses that.
+        review.options.removeAll { $0.question != "Layout" }
+        let one = DesignReviewDraft.reopening(review, kept: draft)
+        #expect(one.later == nil && one.noneFor == nil)
+    }
+
+    @Test func aSavedNoneForTheWholeReviewCanBeTakenBack() throws {
+        let review = try several()
+        var draft = DesignReviewDraft()
+        draft.none = true
+        #expect(draft.answer(to: "Theme", in: review) == .noneOfThese)
+        draft.skip("Theme", .noneOfThese, selected: false, in: review)
+        #expect(draft.none == nil && draft.answer(to: "Theme", in: review) == .open)
+    }
+
     @Test func canMarkIsMissingFromOlderRunners() throws {
         let review = try review()
         #expect(review.canMark == nil)

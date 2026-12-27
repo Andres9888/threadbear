@@ -1,8 +1,9 @@
-//! The task panel's work card (Mike picked it on 22 Dec 2026): Start sets an
-//! agent on the task in the background and the panel stays put. The card then
-//! says what the agent is doing, asks its question, and offers its result.
-//! What it shows is worked out in threadbear_core::task_work; this draws it
-//! and makes its calls.
+//! The band across the top of the task panel (Mike picked it on 26 Dec 2026):
+//! whose move the task is, in its colour, with the buttons for that move.
+//! Start sets an agent on the task in the background and the panel stays put.
+//! The band then says what the agent is doing, asks its question, and offers
+//! its result. What it shows is worked out in threadbear_core::task_work; this
+//! draws it and makes its calls.
 use crate::app::Threadbear;
 use crate::highlights::tipped;
 use crate::icons;
@@ -11,7 +12,7 @@ use crate::sidebar::{MenuAction, MenuRow};
 use crate::spinner::Spinner;
 use crate::style::{self, px};
 use crate::{call_action, now_ms};
-use gpui_kit::component::{h_flex, v_flex, Sizable as _, StyledExt as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Map, Value};
@@ -20,10 +21,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use threadbear_core::composer::model_title;
 use threadbear_core::inbox::ThreadSummary;
+use threadbear_core::inbox_priority;
 use threadbear_core::new_thread::{short_folder, Draft, NewThreadPicks};
-use threadbear_core::project_tasks::{ProjectTask, ThreadLive};
+use threadbear_core::project_tasks::{ProjectTask, Standing, ThreadLive};
 use threadbear_core::sidebar::preview_plain;
-use threadbear_core::task_work::{answer_text, hold, thread_on_card, work, Question, Work};
+use threadbear_core::task_activity::actor;
+use threadbear_core::task_capture::today;
+use threadbear_core::task_work::{
+    answer_text, hold, thread_on_card, whose_turn, work, Question, Turn, Work,
+};
 
 /// How long an answer the runner took keeps its spinner if the thread's turn
 /// is slow to show as started.
@@ -389,22 +395,11 @@ impl Threadbear {
             Some(model) => format!("{folder} · {}", model_title(Some(model))),
             None => folder,
         };
-        let hover = style::hover_fill(cx);
         let task = task.clone();
         tipped(
-            h_flex()
-                .id("task-start-place")
-                .role(Role::Button)
+            band_button("task-start-place", label, cx)
+                .flex_shrink_1()
                 .min_w_0()
-                .gap(px(4.))
-                .px(px(7.))
-                .py(px(4.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .text_size(px(style::size::SMALL))
-                .text_color(style::secondary_text(cx))
-                .child(div().min_w_0().truncate().child(label))
                 .child(icons::symbol("chevron.down").with_size(px(9.))),
             "Choose the folder it starts in",
         )
@@ -490,7 +485,7 @@ impl Threadbear {
         Some(
             tipped(
                 icon_button("task-work-threads", cx)
-                    .child(icons::symbol("ellipsis").with_size(px(12.))),
+                    .child(icons::symbol("ellipsis").with_size(px(14.))),
                 "This task’s threads",
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -553,9 +548,19 @@ impl Threadbear {
         rows
     }
 
-    fn render_open_thread(&self, thread_id: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_open_thread(
+        &self,
+        thread_id: &str,
+        primary: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = thread_id.to_owned();
-        tipped(text_button("task-work-open", "Open", cx), "Open its thread")
+        let button = if primary {
+            fill_button("task-work-open", style::needs_you(cx), true, cx).child("Open thread")
+        } else {
+            band_button("task-work-open", "Open thread", cx)
+        };
+        tipped(button, "Open its thread")
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_thread_from_page(id.clone(), window, cx);
             }))
@@ -566,14 +571,27 @@ impl Threadbear {
         &self,
         task: &ProjectTask,
         label: &'static str,
+        primary: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let held = hold(task, self.can_act());
         let start = task.clone();
+        let mark = icons::symbol("play").with_size(px(11.));
+        let button = if primary {
+            fill_button(
+                "task-work-start",
+                style::control_accent(cx),
+                held.is_none(),
+                cx,
+            )
+            .child(mark)
+            .child(label)
+        } else {
+            icon_band_button("task-work-start", mark, label, cx)
+                .when(held.is_some(), |s| s.opacity(0.5))
+        };
         tipped(
-            primary_button("task-work-start", held.is_none(), cx)
-                .child(icons::symbol("play").with_size(px(9.)))
-                .child(label),
+            button,
             match held {
                 Some(held) => held.tip().to_owned(),
                 None => format!("Start work on #{} and stay here", task.number),
@@ -585,168 +603,347 @@ impl Threadbear {
         .into_any_element()
     }
 
-    /// The card under the task's title. None for a closed task that never had
-    /// a thread.
-    pub(crate) fn render_task_work_card(
-        &mut self,
+    /// Mark complete, or Reopen on a closed task. `fill` when it's the move
+    /// the band is asking for.
+    fn render_complete_button(
+        &self,
+        task: &ProjectTask,
+        fill: Option<Hsla>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let task = task.clone();
+        let closed = task.state.closed();
+        let going = self.tasks.closing_going.contains(&task.id);
+        // The done card's own tick, when that's what it's waiting for.
+        let ticks = task.agent_finished() && matches!(self.task_work(&task), Work::Finished { .. });
+        let label = if closed {
+            "Reopen"
+        } else if task.is_question() {
+            "Mark settled"
+        } else {
+            "Mark complete"
+        };
+        let mark = icons::symbol(if closed {
+            "arrow.uturn.backward"
+        } else {
+            "checkmark"
+        })
+        .with_size(px(13.));
+        let button = match fill {
+            Some(fill) => fill_button("task-drawer-complete", fill, !going, cx)
+                .child(mark)
+                .child(label),
+            None => icon_band_button("task-drawer-complete", mark, label, cx)
+                .when(going, |s| s.opacity(0.5)),
+        };
+        tipped(
+            button,
+            if closed {
+                "Reopen this task"
+            } else {
+                "Mark this task complete"
+            },
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if task.state.closed() {
+                this.reopen_task(&task, cx);
+            } else if ticks {
+                this.set_task_closing(&task.id, true, cx);
+            } else {
+                this.resolve_task(&task, None, cx);
+            }
+        }))
+        .into_any_element()
+    }
+
+    fn render_draft_button(
+        &self,
         task: &ProjectTask,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let thread = self.task_card_thread(task).map(|(t, _)| t);
-        let menu = self.render_task_threads_button(task, cx);
-        let line = h_flex().w_full().min_w_0().gap(px(8.)).items_center();
-        if task.state.closed() {
-            let newest = task
-                .thread_ids
-                .iter()
-                .rev()
-                .find_map(|id| self.threads.get(id))
-                .cloned()?;
-            return Some(
-                card(None, cx)
-                    .child(
-                        line.child(heading(newest.title.clone()))
-                            .child(self.render_open_thread(&newest.id, cx))
-                            .children(menu),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let open = thread.as_ref().map(|t| self.render_open_thread(&t.id, cx));
-        let shown = self.task_work(task);
-        Some(match shown {
-            Work::Ready(_) => {
-                let draft = self.task_workspace_on().then(|| {
-                    let (pid, task) = (task.project_id.clone(), task.clone());
-                    tipped(
-                        text_button("task-drawer-start-thread", "Draft…", cx),
-                        format!("Draft a thread for #{}", task.number),
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.discuss_project_task(&pid, &task, window, cx);
-                        },
-                    ))
-                });
-                card(None, cx)
-                    .child(
-                        // In a narrow panel the folder drops below.
-                        line.flex_wrap()
-                            .child(self.render_start_button(task, "Start", cx))
-                            .children(draft)
-                            .child(
-                                h_flex()
-                                    .ml_auto()
-                                    .min_w_0()
-                                    .child(self.render_start_place(task, cx))
-                                    .children(menu),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            Work::Starting => card(None, cx)
-                .child(line.child(progress(cx)).child(heading("Starting")))
-                .into_any_element(),
-            Work::Working { doing } => {
-                let stop = thread.as_ref().filter(|t| t.busy()).map(|t| {
-                    let going = self.tasks.work.stopping.contains(&t.id);
-                    let id = t.id.clone();
-                    tipped(
-                        icon_button("task-work-stop", cx)
-                            .when(going, |s| s.opacity(0.5))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded(px(1.5))
-                                    .bg(style::secondary_text(cx)),
-                            ),
-                        if going {
-                            "Stopping…"
-                        } else {
-                            "Stop the agent"
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.stop_task_thread(&id, cx);
-                        },
-                    ))
-                });
-                card(None, cx)
-                    .child(
-                        line.child(progress(cx))
-                            .child(heading("Working"))
-                            .children(stop)
-                            .children(open)
-                            .children(menu),
-                    )
-                    .children(words(&doing, cx))
-                    .into_any_element()
-            }
-            Work::Asking(question) => {
-                let thread = thread?;
-                self.render_task_question(&thread, &question, line, open, menu, cx)
-            }
-            Work::NeedsThread { why } => card(Some(style::needs_you(cx)), cx)
-                .child(
-                    line.child(dot(style::needs_you(cx)))
-                        .child(heading(why))
-                        .children(open)
-                        .children(menu),
-                )
-                .into_any_element(),
-            Work::Finished { said } => {
-                let close = task.clone();
-                let going = self.tasks.closing_going.contains(&task.id);
-                let green = style::tick_green(cx);
-                let button = tipped(
-                    primary_button("task-work-close", !going, cx)
-                        .child(icons::symbol("checkmark").with_size(px(10.)))
-                        .child(format!("Close #{}", task.number)),
-                    "Mark this task complete",
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if close.agent_finished() {
-                        this.set_task_closing(&close.id, true, cx);
-                    } else {
-                        this.resolve_task(&close, None, cx);
-                    }
-                }));
-                card(Some(green), cx)
-                    .child(
-                        line.child(dot(green))
-                            .child(heading("Agent finished"))
-                            .children(open)
-                            .children(menu),
-                    )
-                    .children(words(&said, cx))
-                    .child(h_flex().child(button))
-                    .into_any_element()
-            }
-            Work::Stopped { label, said } => card(None, cx)
-                .child(
-                    line.child(dot(style::faint_text(cx)))
-                        .child(heading(label))
-                        .children(open)
-                        .children(menu),
-                )
-                .children(words(&said, cx))
-                .child(h_flex().child(self.render_start_button(task, "Start again", cx)))
-                .into_any_element(),
+        self.task_workspace_on().then(|| {
+            let (pid, task) = (task.project_id.clone(), task.clone());
+            tipped(
+                band_button("task-drawer-start-thread", "Draft…", cx),
+                format!("Draft a thread for #{}", task.number),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.discuss_project_task(&pid, &task, window, cx);
+            }))
+            .into_any_element()
         })
     }
 
-    fn render_task_question(
+    fn render_stop_button(
+        &self,
+        thread: &ThreadSummary,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        thread.busy().then(|| {
+            let going = self.tasks.work.stopping.contains(&thread.id);
+            let id = thread.id.clone();
+            tipped(
+                band_button(
+                    "task-work-stop",
+                    if going { "Stopping…" } else { "Stop" },
+                    cx,
+                )
+                .when(going, |s| s.opacity(0.5)),
+                if going {
+                    "Stopping…"
+                } else {
+                    "Stop the agent"
+                },
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.stop_task_thread(&id, cx);
+            }))
+            .into_any_element()
+        })
+    }
+
+    /// The band: whose move it is, then the buttons for that move, with the
+    /// panel's own (Ask librarian, ⋯ and close) at its right.
+    pub(crate) fn render_turn_band(
+        &self,
+        task: &ProjectTask,
+        standing: Standing,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let closed = task.state.closed();
+        let shown = self.task_work(task);
+        let thread = if closed {
+            // Whichever it had last, to read what was done.
+            task.thread_ids
+                .iter()
+                .rev()
+                .find_map(|id| self.threads.get(id))
+                .cloned()
+        } else {
+            self.task_card_thread(task).map(|(t, _)| t)
+        };
+        let who = thread.as_ref().map_or_else(String::new, |t| {
+            let model = t.model_in_use.as_deref().or(t.model.as_deref());
+            actor("agent", Some(&t.provider), model)
+        });
+        let (turn, mut label) = whose_turn(
+            task,
+            &shown,
+            standing.status,
+            standing.needs_you,
+            &who,
+            late_days(task),
+        );
+        if let (Work::Working { .. }, Some(t)) = (&shown, &thread) {
+            if t.busy() {
+                let now = now_ms();
+                label.extend(
+                    threadbear_core::task_work::working_for(now - t.working_since_ms(now))
+                        .map(|time| format!(", {time}")),
+                );
+            }
+        }
+        let color = turn_color(turn, cx);
+        let mark = match turn {
+            Turn::Agents => Some(progress(cx).into_any_element()),
+            Turn::Yours => Some(turn_mark("hand.raised", color)),
+            Turn::Finished => Some(turn_mark("checkmark", color)),
+            Turn::Nobodys if closed => Some(crate::project_tasks::status_icon(standing.status, cx)),
+            Turn::Nobodys => None,
+        };
+        let head = h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(px(28.))
+                    .gap(px(9.))
+                    .items_center()
+                    .children(mark)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(style::size::HEADER))
+                            .line_height(px(20.))
+                            .font_semibold()
+                            .text_color(color)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(style::size::LABEL))
+                            .text_color(style::secondary_text(cx))
+                            .child(format!("#{}", task.number)),
+                    ),
+            )
+            .child(self.render_panel_tools(task, cx));
+
+        let more = self.render_task_threads_button(task, cx);
+        let open = |this: &Self, primary, cx: &mut Context<Self>| {
+            thread
+                .as_ref()
+                .map(|t| this.render_open_thread(&t.id, primary, cx))
+        };
+        let moves = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .mt(px(6.));
+        let (said, moves) = if closed {
+            let moves = moves
+                .child(self.render_complete_button(task, None, cx))
+                .children(open(self, false, cx))
+                .children(more);
+            (None, Some(moves))
+        } else {
+            match &shown {
+                Work::Starting => (None, None),
+                Work::Ready(_) => {
+                    // An agent's own task is there to be started; anyone
+                    // else's to be ticked off.
+                    let agents = matches!(
+                        task.owner,
+                        Some(threadbear_core::project_tasks::Owner::Agent)
+                    ) && turn != Turn::Yours;
+                    let fill = (turn == Turn::Yours).then(|| style::needs_you(cx));
+                    // On the last line by itself in a narrow panel otherwise.
+                    let (beside, after) = if narrow { (more, None) } else { (None, more) };
+                    let start = h_flex()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .items_center()
+                        .when(!agents && !narrow, |s| s.child(or_words(cx)))
+                        .child(self.render_start_place(task, cx))
+                        .child(self.render_start_button(task, "Start", agents, cx))
+                        .children(self.render_draft_button(task, cx))
+                        .children(after);
+                    let complete = self.render_complete_button(task, fill, cx);
+                    let moves = if agents {
+                        moves
+                            .child(start)
+                            .child(div().flex_1())
+                            .child(complete)
+                            .children(beside)
+                    } else {
+                        moves.child(complete).children(beside).child(start)
+                    };
+                    (None, Some(moves))
+                }
+                Work::Working { doing } => {
+                    let stop = thread.as_ref().and_then(|t| self.render_stop_button(t, cx));
+                    let moves = moves
+                        .children(open(self, false, cx))
+                        .children(stop)
+                        .children(more)
+                        .child(div().flex_1())
+                        .child(self.render_complete_button(task, None, cx));
+                    (words(doing), Some(moves))
+                }
+                Work::Asking(question) => {
+                    let answers = thread
+                        .as_ref()
+                        .map(|t| self.render_answers(t, question, cx))
+                        .unwrap_or_default();
+                    let moves = moves
+                        .children(answers)
+                        .child(div().flex_1())
+                        .children(open(self, false, cx))
+                        .children(more);
+                    (Some(asked(&question.action)), Some(moves))
+                }
+                Work::NeedsThread { why } => {
+                    let moves = moves.children(open(self, true, cx)).children(more);
+                    (Some(asked(why)), Some(moves))
+                }
+                Work::Finished { said } => {
+                    let fill = style::control_accent(cx);
+                    let moves = moves
+                        .child(self.render_complete_button(task, Some(fill), cx))
+                        .children(open(self, false, cx))
+                        .children(more);
+                    (words(said), Some(moves))
+                }
+                Work::Stopped { said, .. } => {
+                    let moves = moves
+                        .child(self.render_start_button(task, "Start again", true, cx))
+                        .children(open(self, false, cx))
+                        .children(more)
+                        .child(div().flex_1())
+                        .child(self.render_complete_button(task, None, cx));
+                    (words(said), Some(moves))
+                }
+            }
+        };
+        v_flex()
+            .flex_none()
+            .w_full()
+            .px(px(if narrow { 16. } else { 24. }))
+            .pt(px(8.))
+            .pb(px(if moves.is_some() { 14. } else { 8. }))
+            .gap(px(3.))
+            .border_b_1()
+            .border_color(style::hairline(cx))
+            .when(turn != Turn::Nobodys, |s| s.bg(color.opacity(0.09)))
+            .child(head)
+            .children(said)
+            .children(moves)
+            .into_any_element()
+    }
+
+    /// Ask librarian, the task's ⋯ and close.
+    fn render_panel_tools(&self, task: &ProjectTask, cx: &mut Context<Self>) -> AnyElement {
+        let menu_task = task.clone();
+        let close_pid = task.project_id.clone();
+        h_flex()
+            .flex_none()
+            .gap(px(2.))
+            .mr(px(-8.))
+            .children(self.render_librarian_button(task, cx))
+            .child(
+                tipped(
+                    icon_button("task-drawer-more", cx)
+                        .child(icons::symbol("ellipsis").with_size(px(15.))),
+                    "More for this task",
+                )
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    let Some(task) = this.task_for(&menu_task.project_id, &menu_task.id) else {
+                        return;
+                    };
+                    // Its first line opens this panel.
+                    let rows = this.task_row_menu(&task).split_off(1);
+                    let at = ev.position();
+                    this.open_menu(None, rows, point(at.x, at.y + px(12.)), false, window, cx);
+                })),
+            )
+            .child(
+                tipped(
+                    icon_button("task-drawer-close", cx)
+                        .child(icons::symbol("xmark").with_size(px(15.))),
+                    "Close task details (Esc)",
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.select_project_task(&close_pid, None, cx);
+                })),
+            )
+            .into_any_element()
+    }
+
+    /// A button for each answer to the agent's question.
+    fn render_answers(
         &self,
         thread: &ThreadSummary,
         question: &Question,
-        line: Div,
-        open: Option<AnyElement>,
-        menu: Option<AnyElement>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let sending = self.task_answer_going(thread).map(str::to_owned);
-        let mut answers = h_flex().w_full().flex_wrap().gap(px(6.));
+        let mut answers = Vec::new();
         for (i, (label, note)) in question.choices.iter().enumerate() {
             let (id, asked, choice) = (thread.id.clone(), question.clone(), label.clone());
             let going = sending.as_deref() == Some(label.as_str());
@@ -755,57 +952,122 @@ impl Threadbear {
                 Some(note) => format!("Answer “{label}”: {note}"),
                 None => format!("Answer “{label}”"),
             };
-            answers = answers.child(
+            answers.push(
                 tipped(
-                    text_button(("task-work-answer", i), label.clone(), cx)
+                    band_button(("task-work-answer", i), label.clone(), cx)
                         .max_w_full()
-                        .gap(px(5.))
-                        .when(suggested, |s| s.border_color(style::accent(cx)))
+                        .when(suggested, |s| s.border_color(style::needs_you(cx)))
                         .when(sending.is_some() && !going, |s| s.opacity(0.5))
                         .when(going, |s| s.child(progress(cx))),
                     tip,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.answer_task_question(&id, &asked, &choice, cx);
-                })),
+                }))
+                .into_any_element(),
             );
         }
-        card(Some(style::needs_you(cx)), cx)
-            .child(
-                line.items_start()
-                    .child(div().pt(px(6.)).child(dot(style::needs_you(cx))))
-                    .child(
-                        // Whole, however long: it's what he's answering.
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pt(px(2.))
-                            .text_size(px(style::size::DETAIL))
-                            .line_height(px(17.))
-                            .font_medium()
-                            .child(preview_plain(&question.action)),
-                    )
-                    .children(open)
-                    .children(menu),
-            )
-            .child(answers)
-            .into_any_element()
+        answers
     }
 }
 
-fn card(edge: Option<Hsla>, cx: &App) -> Div {
-    v_flex()
-        .w_full()
-        .gap(px(9.))
-        .p(px(9.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(edge.map_or_else(|| style::card_border(cx), |c| c.opacity(0.5)))
-        .bg(style::card_background(cx))
+/// How many days ago an open task was due, 0 for today.
+pub(crate) fn late_days(task: &ProjectTask) -> Option<i64> {
+    let day = inbox_priority::due_day(task.due.as_deref())?;
+    Some((today() - day).num_days()).filter(|days| *days >= 0 && !task.state.closed())
 }
 
-fn dot(color: Hsla) -> Div {
-    div().flex_none().size(px(7.)).rounded_full().bg(color)
+fn turn_color(turn: Turn, cx: &App) -> Hsla {
+    match turn {
+        Turn::Yours => style::needs_you(cx),
+        Turn::Agents => style::status_progress(cx),
+        Turn::Finished => style::tick_green(cx),
+        Turn::Nobodys => style::secondary_text(cx),
+    }
+}
+
+fn turn_mark(symbol: &'static str, color: Hsla) -> AnyElement {
+    icons::symbol(symbol)
+        .with_size(px(15.))
+        .text_color(color)
+        .into_any_element()
+}
+
+fn or_words(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .ml(px(6.))
+        .text_size(px(style::size::LABEL))
+        .text_color(style::secondary_text(cx))
+        .child("or hand it to")
+}
+
+/// The agent's question. Whole, however long: it's what he's answering.
+fn asked(question: &str) -> Div {
+    div()
+        .w_full()
+        .text_size(px(style::size::WORK))
+        .line_height(px(20.))
+        .child(preview_plain(question))
+}
+
+/// A button in the band: filled, with no edge until something picks it out.
+fn band_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    band_frame(id, cx).child(div().min_w_0().truncate().child(label.into()))
+}
+
+fn icon_band_button(id: &'static str, mark: Icon, label: &'static str, cx: &App) -> Stateful<Div> {
+    band_frame(id, cx).child(mark).child(label)
+}
+
+fn band_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let hover = style::hover_fill(cx);
+    h_flex()
+        .id(id)
+        .role(Role::Button)
+        .flex_none()
+        .h(px(28.))
+        .gap(px(6.))
+        .px(px(11.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(transparent_black())
+        .bg(style::chip_fill(cx))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .text_size(px(style::size::LABEL))
+        .font_medium()
+        .whitespace_nowrap()
+}
+
+/// The band's main move, in the colour that asks for it.
+fn fill_button(id: &'static str, fill: Hsla, enabled: bool, cx: &App) -> Stateful<Div> {
+    let ink = if fill == style::control_accent(cx) {
+        style::on_accent_text(cx)
+    } else {
+        style::text_on_fill(fill)
+    };
+    h_flex()
+        .id(id)
+        .role(Role::Button)
+        .flex_none()
+        .h(px(28.))
+        .gap(px(6.))
+        .px(px(13.))
+        .rounded(px(7.))
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(style::size::LABEL))
+        .font_semibold()
+        .whitespace_nowrap()
+        .when(enabled, |s| {
+            s.cursor_pointer().hover(move |s| s.bg(fill.opacity(0.88)))
+        })
+        .when(!enabled, |s| s.opacity(0.5))
 }
 
 pub(crate) fn progress(cx: &App) -> Spinner {
@@ -814,28 +1076,15 @@ pub(crate) fn progress(cx: &App) -> Spinner {
         .with_size(px(12.))
 }
 
-/// The card's state, beside its buttons.
-fn heading(state: impl Into<SharedString>) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_size(px(style::size::DETAIL))
-        .font_semibold()
-        .child(state.into())
-}
-
-/// The agent's latest words, on a line of their own: beside the buttons there's
-/// no room for them.
-fn words(said: &str, cx: &App) -> Option<Div> {
+/// The agent's latest words, over the buttons.
+fn words(said: &str) -> Option<Div> {
     let said = preview_plain(said);
     (!said.is_empty()).then(|| {
         div()
             .w_full()
             .line_clamp(2)
-            .text_size(px(style::size::DETAIL))
-            .line_height(px(17.))
-            .text_color(style::secondary_text(cx))
+            .text_size(px(style::size::WORK))
+            .line_height(px(20.))
             .child(said)
     })
 }
@@ -863,31 +1112,13 @@ pub(crate) fn text_button(
         .child(div().min_w_0().truncate().child(label.into()))
 }
 
-fn primary_button(id: &'static str, enabled: bool, cx: &App) -> Stateful<Div> {
-    let hover = style::control_accent(cx).opacity(0.88);
-    h_flex()
-        .id(id)
-        .role(Role::Button)
-        .flex_none()
-        .gap(px(5.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .bg(style::control_accent(cx))
-        .text_color(style::on_accent_text(cx))
-        .text_size(px(style::size::SMALL))
-        .font_semibold()
-        .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
-        .when(!enabled, |s| s.opacity(0.5))
-}
-
-fn icon_button(id: &'static str, cx: &App) -> Stateful<Div> {
+pub(crate) fn icon_button(id: &'static str, cx: &App) -> Stateful<Div> {
     let hover = style::hover_fill(cx);
     div()
         .id(id)
         .role(Role::Button)
         .flex_none()
-        .size(px(24.))
+        .size(px(28.))
         .flex()
         .items_center()
         .justify_center()

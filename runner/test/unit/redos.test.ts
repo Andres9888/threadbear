@@ -18,9 +18,9 @@ import { needsFromText, replyWithoutRepeat, splitReplySection } from '../../src/
 import { linkItem, linksIn, pushedBranches } from '../../src/highlights.ts';
 import { mainCheckout } from '../../src/librarian.ts';
 import { markdownImages } from '../../src/share-images.ts';
-import { hasScriptMarks, pageHasScripts } from '../../src/runner/highlights.ts';
+import { pageHasScripts } from '../../src/runner/highlights.ts';
 import { namedFiles } from '../../src/review-media.ts';
-import { cssUrlCaptures, cutQueryAndHash } from '../../src/linear-text.ts';
+import { hasScriptMarks, cssUrlCaptures, cutQueryAndHash } from '../../src/linear-text.ts';
 import { askedLine, cleanTitle, titleFrom } from '../../src/runner.ts';
 
 // Characters the Write tool and editors like to turn into the real thing.

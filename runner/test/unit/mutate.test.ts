@@ -7,11 +7,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { parseSync } from 'oxc-parser';
 import {
   applyMutant, buildReverseGraph, countOutcomes, formatReport, getFileKey, isGlue, listMutants, listNewSurvivors, listTargets, mergeTimes, pickTests, runMutation,
   sampleMutants, type FileResult, type Mutant, type State,
 } from '../../scripts/mutate.ts';
+import { patiently } from '../helpers/patience.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
 // "kind original -> replacement" for each mutant, in the order given.
@@ -243,7 +245,11 @@ test('a survivor is new when the state before the run did not have it', () => {
     'src/a.ts': fileResult({ results: [result('survived', 'old', 9), result('survived', 'was-killed', 4)] }),
     'src/b.ts': fileResult({ results: [result('survived', 'old'), result('killed', 'x')] }),
   } };
-  assert.deepEqual(listNewSurvivors(before, after).map((s) => `${s.file}:${s.line} ${s.sig}`), ['src/a.ts:4 was-killed', 'src/b.ts:1 old']);
+  const summary = () => listNewSurvivors(before, after).map((s) => `${s.file}:${s.line} ${s.sig}`);
+  assert.deepEqual(summary(), ['src/a.ts:4 was-killed', 'src/b.ts:1 old']);
+  // Nor is one from before a redo that an earlier run left partway.
+  before.files['src/b.ts'] = fileResult({ status: 'partial', results: [], had: ['old'] });
+  assert.deepEqual(summary(), ['src/a.ts:4 was-killed']);
 });
 
 test('the key of a file changes with the file, a test run for it, or how it was sampled', () => {
@@ -395,12 +401,17 @@ test('a module is run again when a test of its own that was too slow to run no l
 
   // The test that tries 100 itself is too slow to run for each mutant, so `>` for `>=` goes unnoticed.
   fs.writeFileSync(times, '300 test/unit/clamp.test.ts\n200000 test/unit/big.test.ts\n');
-  assert.deepEqual(summary(await runMutation(options)), ['src/clamp.ts done 2/2/0 with 1 of 2']);
+  const tonight = { ...options, night: path.join(work, 'results/nights/2026-12-26') };
+  const first = summary(await runMutation(tonight));
+  assert.deepEqual(first, ['src/clamp.ts done 2/2/0 with 1 of 2']);
   assert.deepEqual(tooSlow(), ['test/unit/big.test.ts']);
   assert.deepEqual((await runMutation(options)).ran, []);
 
-  // It's quick again: the module is done again with it, and that survivor is gone.
+  // It's quick again: the module is done again with it, and that survivor is
+  // gone. Not in a later run of the same night, which leaves it as it was.
   fs.writeFileSync(times, '300 test/unit/clamp.test.ts\n400 test/unit/big.test.ts\n');
+  assert.deepEqual(summary(await runMutation(tonight)), first);
+  assert.deepEqual(tooSlow(), ['test/unit/big.test.ts']);
   assert.deepEqual(summary(await runMutation(options)), ['src/clamp.ts done 3/1/0 with 2 of 2']);
   assert.equal(tooSlow(), undefined);
   assert.deepEqual((await runMutation(options)).ran, []);
@@ -429,4 +440,170 @@ test('a read-only folder a stopped test left in the temp folder goes with it, an
     if (fs.existsSync(stuck)) fs.chmodSync(stuck, 0o755);
     fs.rmSync(path.dirname(stuck), { recursive: true, force: true });
   }
+});
+
+// ---- giving way (--give-way, and the evening run's queue for another turn) ---
+
+// CLAMP_TEST, but it says each time it starts, and the start whose number is
+// in the `hold` file waits there until the file goes: a test caught partway.
+const HELD_TEST = `import fs from 'node:fs';
+const dir = process.env.TB_MUTATE_TEST_DIR ?? '';
+fs.appendFileSync(dir + '/starts', '.');
+const nth = String(fs.readFileSync(dir + '/starts', 'utf8').length);
+const isHeld = () => { try { return fs.readFileSync(dir + '/hold', 'utf8') === nth; } catch { return false; } };
+while (isHeld()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+${CLAMP_TEST}`;
+
+function makeHeldRunner(t: { after: (f: () => void) => void }, more: Record<string, string> = {}) {
+  const source = path.dirname(makeRunner({ 'package.json': '{ "type": "module" }', 'src/clamp.ts': CLAMP, 'test/helpers/clean-env.ts': 'export {};\n', 'test/unit/clamp.test.ts': HELD_TEST, ...more }));
+  fs.mkdirSync(path.join(source, 'scripts'));
+  fs.copyFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'host-turn.sh'), path.join(source, 'scripts/host-turn.sh'));
+  const dir = tmpDir('tb-mutate-work-');
+  const marks = path.join(dir, 'first');
+  fs.mkdirSync(marks);
+  const letGo: (() => void)[] = [];
+  t.after(() => {
+    fs.rmSync(path.join(dir, 'hold'), { force: true });
+    for (const f of letGo) f();
+  });
+  const starts = () => (fs.existsSync(path.join(dir, 'starts')) ? fs.readFileSync(path.join(dir, 'starts'), 'utf8').length : 0);
+  return {
+    source, dir, marks, starts,
+    // The nth start from now is held, and it's under way once this resolves.
+    hold: (n: number) => {
+      const nth = starts() + n;
+      fs.writeFileSync(path.join(dir, 'hold'), String(nth));
+      return async () => {
+        await patiently(() => starts() >= nth);
+        assert.equal(starts(), nth, 'the held test never started');
+      };
+    },
+    release: () => fs.rmSync(path.join(dir, 'hold')),
+    // A run that goes first, waiting: a mark someone holds the lock on.
+    mark: async (name: string): Promise<() => Promise<void>> => {
+      const holder = spawn('perl', ['-MFcntl=:flock', '-e', 'open(my $f, ">>", $ARGV[0]) or die $!; flock($f, LOCK_EX) or die $!; $| = 1; print "held\\n"; sleep 300', path.join(marks, name)], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const stop = () => void holder.kill('SIGKILL');
+      letGo.push(stop);
+      await new Promise<void>((r) => holder.stdout.once('data', () => r()));
+      return async () => {
+        const gone = new Promise((r) => holder.once('exit', r));
+        stop();
+        await gone;
+      };
+    },
+  };
+}
+const noMarks = process.platform === 'win32' ? 'lockf and flock are Mac and Linux tools' : false;
+
+test('a run gives way to one that goes first, and the next carries on: nothing judged is lost, and the night is one record', { skip: noMarks }, async (t) => {
+  // Beside the module it's stopped in, one no test reaches and one whose test fails as it is.
+  const h = makeHeldRunner(t, {
+    'src/unused.ts': 'export const isOn = (n: number) => n > 1;\n',
+    'src/broken.ts': 'export const isOff = (n: number) => n < 1;\n',
+    'test/unit/broken.test.ts': "import fs from 'node:fs';\nimport '../../src/broken.ts';\nfs.appendFileSync(process.env.TB_MUTATE_TEST_DIR + '/broken', '.');\nthrow new Error('broken');\n",
+  });
+  const brokenStarts = () => fs.readFileSync(path.join(h.dir, 'broken'), 'utf8').length;
+  const others = ['src/unused.ts uncovered 0/0/0', 'src/broken.ts untestable 0/0/0'];
+  process.env.TB_MUTATE_TEST_DIR = h.dir;
+  t.after(() => delete process.env.TB_MUTATE_TEST_DIR);
+  const results = path.join(h.dir, 'results');
+  const run = (night: string) => runMutation({ source: h.source, scratch: path.join(h.dir, 'scratch'), results, files: ['src/unused.ts', 'src/broken.ts', 'src/clamp.ts'], night: path.join(results, 'nights', night), concurrency: 1, quiet: true, giveWay: h.marks, lookEveryMs: 200 });
+  const rows = (night: Awaited<ReturnType<typeof runMutation>>) => night.ran.map((f) => `${f.file} ${f.status} ${f.killed}/${f.survived}/${f.timedOut}`);
+  const news = (night: Awaited<ReturnType<typeof runMutation>>) => night.newSurvivors.map((s) => `${s.line}:${s.column}`);
+  const onRecord = () => (JSON.parse(fs.readFileSync(path.join(results, 'state.json'), 'utf8')) as State).files['src/clamp.ts'];
+
+  // A mark nobody holds and a note are no reason to stop. The first two of
+  // the four mutants are judged (one killed, one survived), and the third is
+  // under way when a run that goes first comes in.
+  fs.writeFileSync(path.join(h.marks, 'killed-run'), '');
+  await h.mark('landing.yielded');
+  let underWay = h.hold(4);
+  let going = run('2026-12-26');
+  await underWay();
+  const landing = await h.mark('omi-transcribe-1');
+  const first = await going;
+  assert.equal(first.stopped, 'gave way');
+  assert.deepEqual(rows(first), [...others, 'src/clamp.ts partial 1/1/0']);
+  assert.deepEqual(onRecord()?.results.map((r) => r.outcome), ['killed', 'survived'], 'the one it was stopped in says nothing');
+  assert.equal(fs.readFileSync(path.join(h.dir, 'scratch/runner/src/clamp.ts'), 'utf8'), CLAMP);
+
+  // Its next turn does the other two, and the night's record has both runs.
+  await landing();
+  h.release();
+  const second = await run('2026-12-26');
+  assert.equal(second.stopped, 'finished');
+  assert.deepEqual(rows(second), [...others, 'src/clamp.ts done 2/2/0']);
+  assert.equal(brokenStarts(), 2, 'tried twice, by the first run alone');
+  assert.deepEqual(news(second), ['2:9', '6:12']);
+  assert.equal(second.gaveWay, 1);
+  assert.equal(second.started, first.started);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(results, 'nights/2026-12-26/mutation.json'), 'utf8')), second);
+  assert.match(formatReport(results), /3 modules run in \d+ min \(finished; gave way to a run that goes first once\)/);
+  // A third turn the same night has nothing to do, and takes nothing away.
+  const third = await run('2026-12-26');
+  assert.deepEqual([rows(third), news(third), third.carried], [rows(second), news(second), 0]);
+
+  // Another night its test has changed, so it's all done again. Stopped while
+  // the tests run with nothing changed, what's on record stays as it was.
+  const before = onRecord();
+  fs.appendFileSync(path.join(h.source, 'runner/test/unit/clamp.test.ts'), '// changed\n');
+  underWay = h.hold(1);
+  going = run('2026-12-27');
+  await underWay();
+  let release = await h.mark('perf-1');
+  assert.deepEqual(rows(await going), [others[1]]);
+  assert.deepEqual(onRecord(), before);
+  // Stopped partway through its mutants, the survivors found again aren't news.
+  await release();
+  underWay = h.hold(4);
+  going = run('2026-12-27');
+  await underWay();
+  release = await h.mark('perf-2');
+  assert.deepEqual(rows(await going), [others[1], 'src/clamp.ts partial 1/1/0']);
+  await release();
+  h.release();
+  const last = await run('2026-12-27');
+  assert.deepEqual([last.stopped, last.gaveWay, rows(last), news(last), last.carried], ['finished', 2, [others[1], 'src/clamp.ts done 2/2/0'], [], 1]);
+  assert.equal(onRecord()?.had, undefined);
+});
+
+test('the evening run gives its turn in the queue up to a run that goes first, and takes another after it', { skip: process.platform === 'darwin' ? false : 'only Tinker Desk, a Mac, runs it' }, async (t) => {
+  const h = makeHeldRunner(t);
+  const repo = path.join(import.meta.dirname, '..', '..', '..');
+  for (const rel of ['scripts/nightly-mutation.sh', 'runner/scripts/mutate.ts', 'runner/scripts/find-node.sh']) {
+    fs.mkdirSync(path.dirname(path.join(h.source, rel)), { recursive: true });
+    fs.copyFileSync(path.join(repo, rel), path.join(h.source, rel));
+  }
+  // The evening run goes through src/ by itself; its packages are a link, so nothing's installed.
+  assert.equal(spawnSync('git', ['init', '-q', h.source]).status, 0);
+  fs.writeFileSync(path.join(h.source, '.gitignore'), 'node_modules\n');
+  fs.symlinkSync(fs.realpathSync(path.join(repo, 'runner/node_modules')), path.join(h.source, 'runner/node_modules'));
+  fs.symlinkSync(fs.realpathSync(path.join(repo, 'node_modules')), path.join(h.source, 'node_modules'));
+  for (const dir of ['.', 'runner']) fs.writeFileSync(path.join(h.source, dir, 'package-lock.json'), '{}');
+  // Tinker Desk's `heavy`, as far as this goes: no turn while a mark is held.
+  const heavy = path.join(h.dir, 'home/.local/bin/heavy');
+  fs.mkdirSync(path.dirname(heavy), { recursive: true });
+  fs.writeFileSync(heavy, `#!/bin/bash\necho queued >>"${h.dir}/turns"\nwhile bash "${h.source}/scripts/host-turn.sh" waiting "$HEAVY_FIRST_DIR"; do sleep 0.1; done\necho turn >>"${h.dir}/turns"\n"$@"\nrc=$?\necho "over $rc" >>"${h.dir}/turns"\nexit $rc\n`, { mode: 0o755 });
+  const turns = () => (fs.existsSync(path.join(h.dir, 'turns')) ? fs.readFileSync(path.join(h.dir, 'turns'), 'utf8').trim().split('\n') : []);
+
+  const base = path.join(h.dir, 'mutation');
+  const underWay = h.hold(4);
+  const child = spawn('/bin/bash', [path.join(h.source, 'scripts/nightly-mutation.sh'), 'run', '--minutes', '30'], {
+    env: { ...process.env, HOME: path.join(h.dir, 'home'), NIGHTLY_MUTATION_BASE: base, HEAVY_FIRST_DIR: h.marks, THREADBEAR_NODE: process.execPath, TB_MUTATE_TEST_DIR: h.dir }, stdio: 'ignore',
+  });
+  t.after(() => child.kill('SIGKILL'));
+  const ended = new Promise((r) => child.once('exit', r));
+  await underWay();
+  const letGo = await h.mark('omi-transcribe-1');
+  await patiently(() => turns().length >= 4);
+  assert.deepEqual(turns(), ['queued', 'turn', 'over 75', 'queued'], 'its slot is free, and it waits behind the mark');
+  h.release();
+  await letGo();
+  await ended;
+  assert.deepEqual(turns().slice(4), ['turn', 'over 0']);
+  const [night] = fs.readdirSync(path.join(base, 'nights'));
+  const record = JSON.parse(fs.readFileSync(path.join(base, 'nights', night!, 'mutation.json'), 'utf8')) as Awaited<ReturnType<typeof runMutation>>;
+  assert.deepEqual([record.stopped, record.gaveWay, record.ran.map((f) => `${f.file} ${f.status} ${f.killed}/${f.survived}/${f.timedOut}`), record.newSurvivors.length], ['finished', 1, ['src/clamp.ts done 2/2/0'], 2]);
+  const log = fs.readFileSync(path.join(base, 'nights', night!, 'night.log'), 'utf8');
+  assert.match(log, /gave its turn up to a run that goes first: waiting for another\n[^]*run over \(exit 0\)/);
 });

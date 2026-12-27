@@ -842,14 +842,42 @@ pub fn arrowhead(stroke: &Stroke, size: f32) -> Stroke {
     }
 }
 
-/// The strokes of one of the agent's marks on a picture, before its pointer.
+/// A short bowed arrow landing on `to`, from the side with more room.
+fn arrow(picture: &Rect, to: (f32, f32)) -> Vec<Stroke> {
+    let dx = if to.0 > picture.x + picture.w / 2. {
+        -1.
+    } else {
+        1.
+    };
+    let dy = if to.1 > picture.y + picture.h / 2. {
+        -1.
+    } else {
+        1.
+    };
+    let from = (
+        to.0 + dx * (picture.w * 0.2).min(54.),
+        to.1 + dy * (picture.h * 0.2).min(40.),
+    );
+    let shaft = Stroke {
+        start: from,
+        curves: vec![[
+            (from.0, from.1 + (to.1 - from.1) * 0.55),
+            (to.0 + (from.0 - to.0) * 0.45, to.1),
+            to,
+        ]],
+    };
+    let head = arrowhead(&shaft, 12.);
+    vec![shaft, head]
+}
+
+/// The strokes of one of the agent's marks on a picture.
 pub fn agent_strokes(picture: &Rect, mark: &AgentMark, seed: u32) -> Vec<Stroke> {
     let part = picture.part(&mark.bbox);
     match mark.kind {
         MarkKind::Circle => vec![circle_round(&part, seed)],
         MarkKind::Underline => underline(&part, seed),
         MarkKind::Highlight => vec![swipe(&part)],
-        MarkKind::Arrow => Vec::new(),
+        MarkKind::Arrow => arrow(picture, (part.x + part.w / 2., part.y + part.h / 2.)),
     }
 }
 
@@ -1389,6 +1417,27 @@ mod tests {
                     || y > part.bottom() + 4.,
                 "a point on the loop sits inside the box: {x},{y}"
             );
+        }
+    }
+
+    #[test]
+    fn an_arrow_lands_on_the_middle_of_its_box_from_inside_the_picture() {
+        let picture = Rect::new(0., 0., 400., 300.);
+        for (bbox, to) in [
+            ([0.8, 0.8, 1., 1.], (360., 270.)),
+            ([0., 0., 0.2, 0.2], (40., 30.)),
+        ] {
+            let mark = AgentMark {
+                kind: MarkKind::Arrow,
+                bbox,
+                ..circle(bbox, "here")
+            };
+            let strokes = agent_strokes(&picture, &mark, 7);
+            assert_eq!(strokes.len(), 2);
+            let end = strokes[0].curves[0][2];
+            assert!((end.0 - to.0).abs() < 0.1 && (end.1 - to.1).abs() < 0.1);
+            assert!(strokes[0].start.0 > 0. && strokes[0].start.0 < 400.);
+            assert!(strokes[0].start.1 > 0. && strokes[0].start.1 < 300.);
         }
     }
 

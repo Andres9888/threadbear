@@ -39,6 +39,7 @@ mod automation_compat;
 mod automation_screenshot;
 mod chips;
 mod cloud_card;
+mod cloud_setup;
 mod code_colours;
 mod colour_space;
 mod composer;

@@ -429,6 +429,14 @@ class PhoneBackend(
         )
     }
 
+    /** Every page with a web copy, newest first (API 188). Read once, not live. */
+    suspend fun livePages(): List<PhoneLivePage> =
+        parseJson(transport.query("phone:livePages", args())).lossyList(PhoneLivePage::read)
+
+    /** One of them, or null once it's gone. */
+    suspend fun livePage(slug: String): LivePageBody? =
+        (parseJson(transport.query("phone:livePage", args("slug" to JsonPrimitive(slug)))) as? JsonObject)?.let(LivePageBody::read)
+
     // Tasks (docs/protocol/projects.md, "Tasks"). Written straight to Convex, so a sleeping Mac still gets them.
 
     /** Every task of a runner with Tasks on, live. */

@@ -588,7 +588,8 @@ the hash is kept there; setting a new one turns the old key off at once.
 Tasks has to be on for that runner, or every add is refused.
 
 Agents get two tools: `list_tasks` (a project's tasks, open ones nested,
-done ones with `all`) and `update_tasks` (`add` and `edit` lists in one
+done ones only with `all`, though a done parent of an open one shows, and a
+last line counts those left out) and `update_tasks` (`add` and `edit` lists in one
 call). `read_project` lists the open ones, and a thread's brief says how
 many there are.
 

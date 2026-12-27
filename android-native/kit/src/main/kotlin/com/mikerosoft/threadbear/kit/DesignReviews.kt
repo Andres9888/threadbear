@@ -25,15 +25,28 @@ data class PhoneDesignReview(
      * say true). A newer backend in front of an older runner would drop them.
      */
     val canMark: Boolean? = null,
+    /** Whether the answer may say None of these or Decide later for one question (API 189, from both the runner and its backend). */
+    val perQuestion: Boolean? = null,
 ) {
     data class Option(
         val id: String,
         val title: String,
+        /** With every shot's own note after the option's, unless [ownNote] is there. */
         val note: String? = null,
         val reference: Boolean? = null,
         val shots: List<Shot>,
+        /** Which of the review's questions it answers, in a review with some. */
+        val question: String? = null,
+        /** The title without the question [title] has in front of it. */
+        val optionTitle: String? = null,
+        /** The agent's pick for its question. */
+        val suggested: Boolean? = null,
+        /** The option's words alone, as its shots carry their own (API 189). Empty with none. */
+        val ownNote: String? = null,
     ) {
         val isReference get() = reference == true
+        val name: String get() = optionTitle ?: title
+        val words: String? get() = (ownNote ?: note)?.takeIf { it.isNotBlank() }
 
         companion object {
             fun read(o: JsonObject) = Option(
@@ -43,6 +56,10 @@ data class PhoneDesignReview(
                 reference = o.bool("reference"),
                 // Strict: a mark points at a shot by its place in this list.
                 shots = (o.arr("shots") ?: throw BadRow("No shots")).map { Shot.read(it as? JsonObject ?: throw BadRow("Not a shot")) },
+                question = o.str("question"),
+                optionTitle = o.str("optionTitle"),
+                suggested = o.bool("suggested"),
+                ownNote = o.str("ownNote"),
             )
         }
     }
@@ -51,12 +68,14 @@ data class PhoneDesignReview(
         val src: String,
         val title: String? = null,
         val kind: String,
-        /** False when the runner can't send this still, so the board says so rather than waiting. */
+        /** False when the runner can't send this still, so the pane says so rather than waiting. */
         val preview: Boolean? = null,
         /** The agent's marks on the still (API 106). */
         val marks: List<AgentMark>? = null,
         /** The video or sound itself (API 106), a src like the still's, for one of 10 MB or less. */
         val media: String? = null,
+        /** The agent's words for this shot (API 189). */
+        val note: String? = null,
     ) {
         val isVideo get() = kind == "video"
         val isAudio get() = kind == "audio"
@@ -70,6 +89,7 @@ data class PhoneDesignReview(
                 // One the phone can't read (a newer kind's shape, a bad box) is dropped, not the review.
                 marks = o.arr("marks")?.lossy { AgentMark.read(it as JsonObject) }?.filter { it.isValid },
                 media = o.str("media"),
+                note = o.str("note"),
             )
         }
     }
@@ -92,6 +112,24 @@ data class PhoneDesignReview(
     val sources: List<String> get() = options.flatMap { o -> o.shots.flatMap { listOfNotNull(it.src, it.media) } }.toSortedSet().toList()
     val pending get() = status == "pending"
 
+    /** The questions it asks, in its options' order. */
+    val questions: List<String> get() = options.mapNotNull { it.question }.distinct()
+
+    /** Two questions or more are answered one by one, as the desktop's answer tray does. One is an ordinary review. */
+    val asksSeveral: Boolean get() = questions.size > 1
+
+    /** The options' places in the order they're stepped through: a question's together, however they came, with any that answer none last. */
+    val steps: List<Int> get() {
+        if (!asksSeveral) return options.indices.toList()
+        val order = questions
+        return options.indices.sortedBy { i -> options[i].question?.let(order::indexOf) ?: order.size }
+    }
+
+    /** The option one step on (1) or back (-1) from `index`, if there is one. */
+    fun optionBeside(index: Int, step: Int): Int? = steps.let { s -> s.indexOf(index).takeIf { it >= 0 }?.let { s.getOrNull(it + step) } }
+
+    fun isRecommended(option: Option): Boolean = recommended == option.id || option.suggested == true
+
     companion object {
         fun read(o: JsonObject) = PhoneDesignReview(
             id = o.needStr("id"),
@@ -103,12 +141,13 @@ data class PhoneDesignReview(
             draft = DesignReviewDraft.read(o.obj("draft") ?: throw BadRow("No draft")),
             options = (o.arr("options") ?: throw BadRow("No options")).map { Option.read(it as? JsonObject ?: throw BadRow("Not an option")) },
             canMark = o.bool("canMark"),
+            perQuestion = o.bool("perQuestion"),
         )
     }
 }
 
 /**
- * A mark drawn on the phone's board (API 106): a circle, highlight or pin
+ * A mark drawn on the phone (API 106): a circle, highlight or pin
  * on part of a shot's still, `box` as fractions of it. `n` is what
  * "[Mark n]" in the reply points at; `storageId` the uploaded cut-out.
  */
@@ -146,6 +185,10 @@ data class DesignReviewDraft(
     val notes: Map<String, String> = emptyMap(),
     val reply: String? = null,
     val none: Boolean? = null,
+    /** Questions answered None of these (API 189). */
+    val noneFor: List<String>? = null,
+    /** Questions put off with Decide later (API 189). */
+    val later: List<String>? = null,
     /** The phone's own marks, added to the Mac's saved ones. Never read from the runner: a Mac's marks point at its own cut-outs. */
     val marks: List<ReviewUserMark>? = null,
     /** The highest number among the Mac's saved marks: the phone's number on from there. */
@@ -181,7 +224,92 @@ data class DesignReviewDraft(
     }
 
     fun pickNone(selected: Boolean): DesignReviewDraft =
-        if (selected) copy(none = true, pickedId = null, pickedIds = null) else copy(none = null)
+        if (selected) copy(none = true, pickedId = null, pickedIds = null, noneFor = null, later = null) else copy(none = null)
+
+    /**
+     * Picks an option as its review has it: one a question, and in place of
+     * that question's None of these or Decide later. With no question, any
+     * number. A reference can't be picked.
+     */
+    fun pick(option: PhoneDesignReview.Option, selected: Boolean, review: PhoneDesignReview): DesignReviewDraft {
+        if (option.isReference) return this
+        val question = option.question
+        if (!selected || question == null) return pick(option.id, selected)
+        return clearing(question, review).pick(option.id, true)
+    }
+
+    /** None of these said of a review with fewer than two questions, which has no row of its own to say so in. */
+    fun saysNone(review: PhoneDesignReview): Boolean = !review.asksSeveral && (none == true || !noneFor.isNullOrEmpty())
+
+    fun takingBackNone(): DesignReviewDraft = copy(none = null, noneFor = null)
+
+    /**
+     * Without what the review no longer asks or its runner doesn't take, none
+     * of which shows, so couldn't be taken back: it would hold Send for good.
+     */
+    fun fitting(review: PhoneDesignReview): DesignReviewDraft {
+        val asked = if (review.perQuestion == true) review.questions else emptyList()
+        val pickable = review.options.filter { !it.isReference }.map { it.id }
+        val known = review.options.map { it.id }.toSet()
+        return copy(
+            pickedId = pickedId?.takeIf { it in pickable },
+            pickedIds = pickedIds?.filter { it in pickable },
+            notes = notes.filterKeys { it in known },
+            noneFor = noneFor?.filter { it in asked }?.ifEmpty { null },
+            later = later?.filter { it in asked && review.asksSeveral }?.ifEmpty { null },
+        )
+    }
+
+    enum class Skip { NONE_OF_THESE, LATER }
+
+    /** None of these or Decide later for one question, instead of its picks; or taken back. */
+    fun skip(question: String, how: Skip, selected: Boolean, review: PhoneDesignReview): DesignReviewDraft {
+        // `none` answers every question at once, so it can't stand beside this one's own answer.
+        val cleared = clearing(question, review).copy(none = null)
+        if (!selected) return cleared
+        return when (how) {
+            Skip.NONE_OF_THESE -> cleared.copy(noneFor = cleared.noneFor.orEmpty() + question)
+            Skip.LATER -> cleared.copy(later = cleared.later.orEmpty() + question)
+        }
+    }
+
+    /** With nothing picked or put off for a question. */
+    private fun clearing(question: String, review: PhoneDesignReview): DesignReviewDraft {
+        val without = review.options.filter { it.question == question && it.id in picks }.fold(this) { d, o -> d.pick(o.id, false) }
+        return without.copy(noneFor = (noneFor.orEmpty() - question).ifEmpty { null }, later = (later.orEmpty() - question).ifEmpty { null })
+    }
+
+    sealed interface Answer {
+        /** What the question's row says; null while it's open. */
+        val words: String?
+
+        data object Open : Answer { override val words: String? = null }
+        data object NoneOfThese : Answer { override val words = "None of these" }
+        data object Later : Answer { override val words = "Decide later" }
+        data class Picked(override val words: String) : Answer
+    }
+
+    fun answer(question: String, review: PhoneDesignReview): Answer {
+        val chosen = picks
+        val names = review.options.filter { it.question == question && it.id in chosen }.map { it.name }
+        return when {
+            names.isNotEmpty() -> Answer.Picked(names.joinToString(" + "))
+            none == true || question in noneFor.orEmpty() -> Answer.NoneOfThese
+            question in later.orEmpty() -> Answer.Later
+            else -> Answer.Open
+        }
+    }
+
+    /** How many of its questions still have no answer; none for a review with fewer than two. */
+    fun openCount(review: PhoneDesignReview): Int =
+        if (review.asksSeveral) review.questions.count { answer(it, review) == Answer.Open } else 0
+
+    /** What the Send button says. */
+    fun sendLabel(review: PhoneDesignReview, sending: Boolean): String {
+        if (sending) return "Sending…"
+        val open = openCount(review)
+        return if (open > 0) "$open to go" else "Send"
+    }
 
     /**
      * Takes the Mac's marks as a freshly loaded review has them. A phone mark
@@ -227,7 +355,13 @@ data class DesignReviewDraft(
         if (none == true && p.isNotEmpty()) return false
         if ((reply?.length ?: 0) > 8000 || notes.values.any { it.length > 4000 }) return false
         if (!marksFit(review)) return false
-        return p.isNotEmpty() || none == true || !marks.isNullOrEmpty() || !reply.isNullOrBlank() || notes.values.any { it.isNotBlank() }
+        val skipped = noneFor.orEmpty() + later.orEmpty()
+        val questions = review.questions
+        if (skipped.isNotEmpty() && (review.perQuestion != true || !questions.containsAll(skipped))) return false
+        // The runner takes at least one answer now.
+        if (questions.isNotEmpty() && questions.all { answer(it, review) == Answer.Later }) return false
+        if (review.asksSeveral) return openCount(review) == 0
+        return p.isNotEmpty() || none == true || !noneFor.isNullOrEmpty() || !marks.isNullOrEmpty() || !reply.isNullOrBlank() || notes.values.any { it.isNotBlank() }
     }
 
     /** The phone's marks are within the cap, numbered clear of the Mac's and each other, on real shots of answerable options. */
@@ -254,6 +388,9 @@ data class DesignReviewDraft(
         else if (pickedId != null) put("pickedId", JsonPrimitive(pickedId))
         reply?.let { put("reply", JsonPrimitive(it)) }
         if (none == true) put("none", JsonPrimitive(true))
+        // Only when there are some: a backend before API 189 refuses the fields.
+        if (!noneFor.isNullOrEmpty()) put("noneFor", JsonArray(noneFor.map(::JsonPrimitive)))
+        if (!later.isNullOrEmpty()) put("later", JsonArray(later.map(::JsonPrimitive)))
         // Only when there are some: a backend before API 106 refuses the field.
         if (!marks.isNullOrEmpty()) put("marks", JsonArray(marks.sortedBy { it.n }.map { it.arguments }))
     }
@@ -266,6 +403,8 @@ data class DesignReviewDraft(
             notes = o.obj("notes")?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.takeIf { it.isString }?.let { k to it.content } }?.toMap() ?: emptyMap(),
             reply = o.str("reply"),
             none = o.bool("none"),
+            noneFor = o.strings("noneFor"),
+            later = o.strings("later"),
             nextMark = o.num("nextMark")?.wholeCount(),
             markCount = o.num("markCount")?.wholeCount(),
         )
@@ -273,11 +412,11 @@ data class DesignReviewDraft(
         /**
          * What a freshly loaded review shows: an answered one exactly as the
          * runner keeps it; a pending one the phone's own draft if there is one
-         * (`kept`), brought up to date with the Mac's marks.
+         * (`kept`), brought up to date with the Mac's marks and what it asks now.
          */
         fun reopening(loaded: PhoneDesignReview, kept: DesignReviewDraft?): DesignReviewDraft {
             if (!loaded.pending) return loaded.draft
-            return (kept ?: loaded.draft).takeMacMarks(loaded.draft)
+            return (kept ?: loaded.draft).fitting(loaded).takeMacMarks(loaded.draft)
         }
     }
 }

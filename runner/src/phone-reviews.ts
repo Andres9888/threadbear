@@ -25,16 +25,22 @@ function shotsOf(option: DesignReview['options'][number]) {
   return option.shots ?? [{ image: option.image }];
 }
 
+function shotNote(shot: { note?: string }): string | undefined {
+  return shot.note?.trim() ? shot.note : undefined;
+}
+
 // What the phone may see of a draft: the picks, notes and reply. Not its
 // pictures, which are local paths; an answer from the phone keeps the ones
 // saved on the Mac (withSavedImages in runner/reviews.ts).
-function phoneDraft(d: ReviewDraft) {
+function phoneDraft(d: ReviewDraft, perQuestion: boolean) {
   return {
     notes: d.notes ?? {},
     ...(d.pickedId !== undefined ? { pickedId: d.pickedId } : {}),
     ...(d.pickedIds ? { pickedIds: d.pickedIds } : {}),
     ...(d.reply !== undefined ? { reply: d.reply } : {}),
     ...(d.none ? { none: true as const } : {}),
+    ...(perQuestion && d.noneFor?.length ? { noneFor: d.noneFor } : {}),
+    ...(perQuestion && d.later?.length ? { later: d.later } : {}),
   };
 }
 
@@ -56,23 +62,31 @@ function phoneMarks(marks: AgentMark[]) {
 //
 // canMark: this runner takes the phone's own marks (mergePhoneMarks), which
 // an older one would drop, so the phone offers marking only with it.
+// perQuestion (API 189): this runner and its backend take None of these and
+// Decide later for one question (noneFor, later), so the phone offers them.
 // draft.nextMark: the highest number among the marks saved on the Mac (0
 // with none); the phone numbers its own from the one after, so numbers can
 // go past 20. draft.markCount: how many there are, for the 20-mark limit,
 // which counts marks, not numbers.
-export function phoneReview(review: DesignReview, noPreview: ReadonlySet<string> = new Set(), media: ReadonlySet<string> = new Set()) {
+export function phoneReview(review: DesignReview, noPreview: ReadonlySet<string> = new Set(), media: ReadonlySet<string> = new Set(), perQuestion = false) {
   return {
     id: review.id, title: review.title, status: review.status, revision: review.revision,
     canMark: true as const,
     canReplyImages: true as const,
+    ...(perQuestion ? { perQuestion: true as const } : {}),
     ...(review.note ? { note: review.note } : {}),
     ...(review.recommended ? { recommended: review.recommended } : {}),
-    draft: { ...phoneDraft(review.response ?? review.draft), nextMark: Math.max(0, ...(review.draft.marks ?? []).map((m) => m.n)), markCount: review.draft.marks?.length ?? 0 },
+    draft: { ...phoneDraft(review.response ?? review.draft, perQuestion), nextMark: Math.max(0, ...(review.draft.marks ?? []).map((m) => m.n)), markCount: review.draft.marks?.length ?? 0 },
     options: review.options.map((option) => ({
       id: option.id, title: option.question ? `${option.question} · ${option.title}${option.suggested ? ' ★' : ''}`.slice(0,200).replace(/[\uD800-\uDBFF]$/, '') : option.title,
       ...(option.question ? {question:option.question, optionTitle:option.title, suggested:!!option.suggested} : {}),
-      // A shot's own note goes with the option's: the phone has one place for them.
+      // `note` has the shots' own notes in it, for an app from before 189,
+      // which has one place for them. Where they differ, `ownNote` is the
+      // option's alone (empty with none), and each shot carries its own.
       ...(optionWords(option) ? { note: optionWords(option) } : {}),
+      // A backend before 189 would count the words twice (reviewResult.ts), so
+      // it gets `note` alone.
+      ...(perQuestion && shotsOf(option).some(shotNote) ? { ownNote: option.note?.trim() ? option.note : '' } : {}),
       ...(option.reference ? { reference: true } : {}),
       shots: shotsOf(option).map((shot) => {
         const src = reviewImageSource(review.id, shot.image.path);
@@ -80,6 +94,7 @@ export function phoneReview(review: DesignReview, noPreview: ReadonlySet<string>
         return {
           src,
           ...(shot.title ? { title: shot.title } : {}),
+          ...(perQuestion && shotNote(shot) ? { note: shotNote(shot) } : {}),
           kind: shot.media?.mediaType === 'text/html' ? 'page' : shot.media?.mediaType.startsWith('audio/') ? 'audio' : shot.media ? 'video' : 'image',
           ...(noPreview.has(src) ? { preview: false } : {}),
           ...(play && media.has(play) ? { media: play } : {}),
@@ -128,6 +143,13 @@ export function draftFromPhone(raw: unknown, images: readonly ImageRef[] = []): 
     out.reply = r.reply;
   }
   if (r.none === true) out.none = true;
+  // By question, API 189; reviews.respond checks they're this review's.
+  for (const key of ['noneFor', 'later'] as const) {
+    const names = r[key];
+    if (names === undefined) continue;
+    if (!Array.isArray(names) || !names.every((q) => typeof q === 'string')) throw bad();
+    if (names.length) out[key] = names as string[];
+  }
   if (r.replyImages !== undefined) {
     if (!Array.isArray(r.replyImages)) throw bad();
     const replyImages = r.replyImages.map((idx): ImageRef => {

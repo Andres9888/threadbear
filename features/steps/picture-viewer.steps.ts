@@ -173,6 +173,10 @@ Then('the clipboard holds the picture {string}', async function (this: Threadbea
   }
 });
 
+async function assertNoFlight(world: ThreadbearWorld) {
+  assert.equal(await world.app.do({ cmd: 'viewer', flew: true }), 'ok grew from nowhere, shrank to nowhere');
+}
+
 // Where the last picture grew from and shrank back to, each said once it's done.
 async function flew(world: ThreadbearWorld, pattern: RegExp): Promise<number[]> {
   const deadline = Date.now() + 5_000;
@@ -186,6 +190,7 @@ async function flew(world: ThreadbearWorld, pattern: RegExp): Promise<number[]> 
 }
 
 Then('the picture grew out of its place in the reply', async function (this: ThreadbearWorld) {
+  if ((await this.app.dump()).reduceMotion) return assertNoFlight(this);
   const [x, y] = await flew(this, /grew from (-?\d+) (-?\d+),/);
   // The middle of the picture's own tile, which is what was clicked.
   const point = String(await this.app.do({ cmd: 'label-point', label: 'Enlarge upload-times.png' }));
@@ -195,6 +200,7 @@ Then('the picture grew out of its place in the reply', async function (this: Thr
 });
 
 Then('the picture shrank back into its place', async function (this: ThreadbearWorld) {
+  if ((await this.app.dump()).reduceMotion) return assertNoFlight(this);
   const [fromX, fromY, toX, toY] = await flew(this, /grew from (-?\d+) (-?\d+), shrank to (-?\d+) (-?\d+)/);
   assert.deepEqual([toX, toY], [fromX, fromY]);
 });

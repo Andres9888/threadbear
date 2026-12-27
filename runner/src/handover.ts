@@ -1287,9 +1287,9 @@ export class ThreadRouter implements ThreadControl {
     return e ? e.call('reviews.get', {threadId, reviewId}) : this.runner.getReview(threadId, reviewId);
   }
 
-  async createReview(threadId: string, input: Parameters<Runner['createReview']>[1]): Promise<ReturnType<Runner['createReview']>> {
+  async createReview(threadId: string, input: Parameters<Runner['createReview']>[1]): ReturnType<Runner['createDrawnReview']> {
     const e = this.away(threadId);
-    return e ? e.call('reviews.create', {threadId, ...input}) : this.runner.createReview(threadId, input);
+    return e ? e.call('reviews.create', {threadId, ...input}) : this.runner.createDrawnReview(threadId, input);
   }
 
   async listReviews(threadId: string): Promise<ReturnType<Runner['listReviews']>> {

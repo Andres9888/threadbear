@@ -67,7 +67,7 @@ what the iPhone has.
 | NotifyMode, AppModel's runner order and offline line | `Settings.kt` | 5 |
 | AppModel's StartingThread (new threads on their way) | `Starting.kt` | 5 |
 | PendingCommand.swift, PendingCommands.swift (a command sent and waited on, and its one watcher; shared/cases/pending-commands.json) | `PendingCommand.kt`, `PendingCommands.kt` | 6 |
-| DesignReviews.swift, ReviewCanvas.swift (the review, its draft and marks, the board's layout, tour, camera and doodles) | `DesignReviews.kt`, `ReviewCanvas.kt` | 8 |
+| DesignReviews.swift, ReviewDoodle.swift (the review, its draft and marks, and the doodles) | `DesignReviews.kt`, `ReviewDoodle.kt` | 8 |
 | The Mac's note_view.rs (a note's pill and box, from the runner's `noteCard` or its sentence; the wait line's and a schedule's pills) and rows/note.rs's `note_buttons` (Wake now; Should've shown me from API 156; the rest go to screens Android hasn't got) | `Notes.kt` (`NoteButton`), drawn by the app's `NotePills.kt` | 9 |
 | The website's ShareControl (web/src/share.tsx): the link from site and slug, what the sheet shows with a tap on its way | `Share.kt` | 7 |
 | TasksStore.swift, TaskViews and SavedTaskViews.swift, TaskCapture, the activity's words (the Tasks page: its filters, layouts, changes shown at once and new tasks; shared/cases/task-*.json) | `ProjectTasks.kt`, `TaskView.kt`, `TaskSort.kt`, `TaskFilters.kt`, `TaskMonth.kt`, `SavedTaskViews.kt`, `TaskEdits.kt`, `TaskDates.kt`, `TaskCapture.kt`, `TaskActivityWords.kt`, `TasksStore.kt`, `InboxTasks.kt` (tasks in the Inbox, drawn by the app's `InboxTaskRows.kt`), drawn by the app's `TasksScreen.kt`, `TasksLists.kt`, `TasksMonth.kt`, `TaskSheets.kt` and `NewTaskScreen.kt` | 10 |
@@ -225,14 +225,17 @@ for them to be built from source in the recipe.
    and their order (drag by the handles), Notify me once push is on, the
    self-hosted note, Unpair with a confirm.
 6. Design reviews (backend API 86; the bar's Reviews button while one is
-   pending, or a `review:` link): the list, then the Mac's comparison board
-   in Compose (`ReviewBoard.kt`): pinch and drag, tap a picture to fly to it
-   and again to look closer, the tour's ‹ n of m ›, the agent's marks with
-   Caveat notes (`res/font`, OFL in `assets/caveat-OFL.txt`), Play/Stop for a
-   video (MediaPlayer on a TextureView over its still) or sound, one at a
-   time. From API 106, when the runner says `canMark`, circle, highlight
-   and pin tools; each mark's cut-out is uploaded fresh for every Send and
-   let go if it fails, as the iPhone's.
+   pending, or a `review:` link): the list, then one option at a time as the
+   Mac's pane shows them (`ReviewPane.kt`, `ReviewShot.kt`,
+   `ReviewPaneParts.kt`; since 26 Dec 2026, in place of the comparison
+   board): its shots down the page with the agent's marks and notes, a swipe
+   sideways or the strip along the bottom for another, a tap for the picture
+   full screen, Play/Stop for a video (MediaPlayer on a TextureView over its
+   still) or sound, one at a time. With several questions, numbers go between
+   them, and from API 189 `⋯` has None of these and Decide later. From API
+   106, when the runner says `canMark`, circle, highlight and pin tools; each
+   mark's cut-out is uploaded fresh for every Send and let go if it fails, as
+   the iPhone's.
 
 The inbox's search is always showing. It matches titles, last replies, the
 librarian's search words and places in what the phone has, and after a 300 ms

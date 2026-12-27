@@ -1,6 +1,9 @@
 import SwiftUI
 import ThreadbearKit
 
+/// A page the Inbox's bar opens.
+private enum InboxPage: Hashable { case settings, tasks, livePages }
+
 struct InboxView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -10,7 +13,8 @@ struct InboxView: View {
     @State private var composing = false
     /// New › New task's sheet.
     @State private var newTaskShown = false
-    @State private var tasksShown = false
+    /// Settings, Tasks or Live pages, over the list.
+    @State private var page: InboxPage?
     @State private var projectsShown = false
     @State private var projectShown: ProjectTarget?
     @State private var composeText = ""
@@ -19,7 +23,6 @@ struct InboxView: View {
     @State private var query = ""
     @State private var olderArchived: [PhoneThread] = []
     @FocusState private var searchFocused: Bool
-    @State private var settingsOpen = false
     /// A thread started from the sheet that's ready before the sheet's gone,
     /// to open once it has.
     @State private var afterCompose: String?
@@ -46,11 +49,12 @@ struct InboxView: View {
         .overlay(alignment: .bottom) { BottomToasts() }
         // Reserve space for the last row and keep Undo above the bar.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if path.isEmpty && !settingsOpen && !tasksShown && !searchFocused && query.isEmpty {
+            if path.isEmpty && page == nil && !searchFocused && query.isEmpty {
                 InboxActionBar(
-                    settings: { settingsOpen = true },
-                    tasks: { tasksShown = true },
+                    settings: { page = .settings },
+                    tasks: { page = .tasks },
                     projects: { projectsShown = true },
+                    livePages: { page = .livePages },
                     newThread: { composing = true },
                     newTask: { newTaskShown = true }
                 )
@@ -165,17 +169,22 @@ struct InboxView: View {
                     if !Task.isCancelled { olderArchived = found }
                 }
                 .navigationDestination(for: String.self) { ThreadView(threadId: $0) }
-                .navigationDestination(isPresented: $settingsOpen) {
-                    if model.opensRunnerOrderAtLaunch { RunnerOrderView() } else { SettingsView() }
+                // One destination for all three. With one `isPresented` each, a push
+                // while the app was busy could have SwiftUI rebuild the new page
+                // for ever, on a black screen (26 Dec 2026).
+                .navigationDestination(item: $page) { page in
+                    switch page {
+                    case .settings: if model.opensRunnerOrderAtLaunch { RunnerOrderView() } else { SettingsView() }
+                    case .tasks: TasksPage()
+                    case .livePages: LivePagesPage()
+                    }
                 }
                 .onAppear {
                     if model.opensSettingsAtLaunch || model.opensRunnerOrderAtLaunch {
                         model.opensSettingsAtLaunch = false
-                        settingsOpen = true
+                        page = .settings
                     }
                 }
-                // A page of its own, as Settings is, with its own bar at the bottom.
-                .navigationDestination(isPresented: $tasksShown) { TasksPage() }
                 .sheet(isPresented: $newTaskShown) { NewTaskSheet() }
                 .sheet(isPresented: $projectsShown) {
                     ProjectsList { id in path.append(id) }
@@ -190,7 +199,9 @@ struct InboxView: View {
                         projectShown = ProjectTarget(runnerId: "", projectId: args[i + 1])
                     }
                     // `-ThreadbearTasks`: start on the Tasks page, for screenshots.
-                    if args.contains("-ThreadbearTasks") { tasksShown = true }
+                    if args.contains("-ThreadbearTasks") { page = .tasks }
+                    // `-ThreadbearLivePages`: on Live pages (`-ThreadbearLivePage` opens the first).
+                    if args.contains("-ThreadbearLivePages") { page = .livePages }
                     // `-ThreadbearNewTask`: start with New task open (`-ThreadbearNewTaskText <text>` fills it).
                     if args.contains("-ThreadbearNewTask") { newTaskShown = true }
                 }
@@ -274,6 +285,8 @@ struct InboxView: View {
                 .onChange(of: model.openThreadId, initial: true) { _, id in
                     guard let id else { return }
                     if id.hasPrefix("artifact-access-") {
+                        // The question is at the top of the Inbox.
+                        page = nil
                         path = []
                     } else {
                         path = [id]

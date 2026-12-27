@@ -49,9 +49,11 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   For ordinary threads the runner checks each direct approval question
   ("Merge PR #407?", "Should I send it?") on every call. It asks the agent
   to supply at least two answers on that question, even if it links to a PR
-  or another question already has answers. A refused card with missing
+  or another question already has answers. A yes/no question ("Does it feel
+  right?") is checked the same way, and a linked comparison doesn't stand in
+  for its answers. A refused card with missing
   choices cannot become the fallback. Free-form questions and steps can
-  omit options. A comparison can carry the choices in its review window.
+  omit options. A comparison can carry an approval's choices in its review window.
   `suggested` is the index of the
   agent's own pick (dropped unless it points at an option). `links` (up
   to three) are where to go to do it or judge it, `{ title, url }`: a web

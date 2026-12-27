@@ -39,7 +39,7 @@ What goes with it:
 
 | Step | Means | The card |
 |---|---|---|
-| `setup` | Cloud isn't set up | goes by `cloudRunner.state` |
+| `setup` | Cloud isn't set up | one line, by `cloudRunner.state`, with the way to the window that sets it up |
 | `starting` | it's ready, and the thread is being started there | a spinner |
 | `github` | Cloud can't fetch `repo` until it's signed in to GitHub. The code, once asked for, is `cloudRunner.state`'s `github` | the code, and a button that copies it and opens `url` |
 | `failed` | `message` says why | Try again, or run here |

@@ -210,3 +210,19 @@ test('every lockf it runs keeps its file, so a waiter and a later run lock the s
   assert.ok(uses.length >= 2);
   for (const u of uses) assert.match(u[1], /(^|\s)-k(\s|$)/, u[0]);
 });
+
+test('host-turn.sh waiting says whether a run that goes first is waiting: only a mark someone holds', { skip }, async (t) => {
+  const h = host(t);
+  const ask = () => spawnSync('/bin/bash', [SCRIPT, 'waiting', path.join(h.base, 'first')]).status;
+  assert.equal(ask(), 1, 'no folder of marks yet');
+  fs.mkdirSync(path.join(h.base, 'first'));
+  fs.writeFileSync(path.join(h.base, 'first/killed'), '');
+  await h.hold('first/other.yielded');
+  assert.equal(ask(), 1, 'a mark nobody holds, and a note');
+  const waiting = await h.hold('first/omi-transcribe-1');
+  assert.equal(ask(), 0);
+  const gone = new Promise((r) => waiting.once('exit', r));
+  waiting.kill('SIGKILL');
+  await gone;
+  assert.equal(ask(), 1);
+});

@@ -15,8 +15,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use threadbear_core::chrono::{DateTime, Local};
-use threadbear_core::project_tasks::{ProjectTask, Status};
-use threadbear_core::task_activity::{actor, said_by, turns, Entry, Tone, Turn};
+use threadbear_core::project_tasks::ProjectTask;
+use threadbear_core::task_activity::{actor, fold_changes, said_by, turns, Entry, Row, Turn};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -55,50 +55,6 @@ pub(crate) struct Page {
     pub(crate) before: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
-enum ActivityIcon {
-    State(Status),
-    Symbol(&'static str),
-}
-
-fn get_activity_icon(kind: &str, body: &str) -> ActivityIcon {
-    match kind {
-        "created" => ActivityIcon::Symbol("plus"),
-        "comment" => ActivityIcon::Symbol("bubble.left"),
-        "updated" => find_changed_status(body)
-            .map(ActivityIcon::State)
-            .unwrap_or_else(|| ActivityIcon::Symbol(change_symbol(body))),
-        _ => ActivityIcon::Symbol("pencil"),
-    }
-}
-
-// What a change that isn't a status move touched first.
-fn change_symbol(body: &str) -> &'static str {
-    let first = body.split(" · ").next().unwrap_or_default();
-    match first.split_once(' ').map_or(first, |(word, _)| word) {
-        "priority" => "flag",
-        "due" => "calendar",
-        "Linked" | "Unlinked" => "link",
-        "Changed" if first == "Changed tags" => "tag",
-        _ => "pencil",
-    }
-}
-
-// The runner puts a status transition first, before any other edits.
-// Match both ends so an owner or title can't look like a transition.
-fn find_changed_status(body: &str) -> Option<Status> {
-    let (from, to) = body.split(" · ").next()?.split_once(" → ")?;
-    let states = [
-        Status::Todo,
-        Status::Doing,
-        Status::Waiting,
-        Status::Done,
-        Status::Dropped,
-    ];
-    states.iter().find(|s| s.heading() == from)?;
-    states.into_iter().find(|s| s.heading() == to)
-}
-
 impl Page {
     pub(crate) fn prepend(&mut self, mut older: Self) {
         let ids: HashSet<_> = self.items.iter().map(|i| &i.id).collect();
@@ -129,6 +85,9 @@ pub(crate) struct TaskActivityState {
     page: Page,
     drafts: HashMap<String, (Entity<TextareaState>, Subscription)>,
     sending: HashSet<String>,
+    /// The changes in folds that are open, by id: a fold's own changes as
+    /// others join it.
+    unfolded: HashSet<String>,
 }
 
 impl TaskActivityState {
@@ -347,18 +306,13 @@ impl Threadbear {
         }
         let state = &self.tasks.activity;
         let mut col = v_flex()
-            .gap(px(10.))
+            .gap(px(8.))
             .w_full()
             .border_t_1()
             .border_color(style::hairline(cx))
-            .pt(px(12.))
-            .text_size(px(style::size::SMALL))
-            .child(
-                div()
-                    .font_semibold()
-                    .text_color(style::secondary_text(cx))
-                    .child("Activity"),
-            );
+            .pt(px(14.))
+            .text_size(px(style::size::LABEL))
+            .line_height(px(18.));
         if state.loading {
             col = col.child(
                 div()
@@ -390,12 +344,18 @@ impl Threadbear {
                 );
         }
         let now_ms = crate::now_ms();
-        let turns = turns(&state.page.items);
-        let mut rail = v_flex().w_full();
-        for (i, turn) in turns.iter().enumerate() {
-            rail = rail.child(self.render_activity_turn(turn, i + 1 == turns.len(), now_ms, cx));
+        let rows = fold_changes(turns(&state.page.items));
+        let last = rows.len().saturating_sub(1);
+        let mut list = v_flex().w_full();
+        for (i, row) in rows.iter().enumerate() {
+            list = match row {
+                Row::One(turn) => list.child(self.render_activity_turn(turn, now_ms, cx)),
+                Row::Folded(run) => {
+                    list.child(self.render_folded_changes(run, i == last, now_ms, cx))
+                }
+            };
         }
-        col = col.child(rail);
+        col = col.child(list);
         if state.page.items.is_empty() && !state.loading && state.error.is_none() {
             col = col.child(
                 div()
@@ -409,12 +369,7 @@ impl Threadbear {
         )
     }
 
-    fn render_activity_source(
-        &self,
-        item: &Change,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn render_activity_source(&self, item: &Change, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = item.thread_id.clone()?;
         let when = item.created_at.clone();
         Some(
@@ -423,8 +378,8 @@ impl Threadbear {
                     .id(SharedString::from(format!("task-source-{}", item.id)))
                     .flex_none()
                     .cursor_pointer()
-                    .text_color(style::link_text(cx))
-                    .child(label),
+                    .text_color(style::secondary_text(cx))
+                    .child("↗"),
                 "View the source thread",
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -440,12 +395,100 @@ impl Threadbear {
         )
     }
 
-    /// One entry on the timeline rail: its mark on the rail, a sentence
-    /// saying who did what, and the comment written with it underneath.
+    /// Changes in a row with nothing said between them: one row that opens.
+    /// The newest one says what it was.
+    fn render_folded_changes(
+        &self,
+        run: &[Turn<'_, Change>],
+        newest: bool,
+        now_ms: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ids: Vec<String> = run
+            .iter()
+            .filter_map(|turn| turn.change.map(|c| c.id.clone()))
+            .collect();
+        let open = ids
+            .iter()
+            .any(|id| self.tasks.activity.unfolded.contains(id));
+        let mut label = format!("{} changes", run.len());
+        if let Some(last) = run.last().and_then(|t| t.change).filter(|_| newest) {
+            let ago = DateTime::parse_from_rfc3339(&last.created_at)
+                .map(|at| threadbear_core::highlights::run_ago(at.timestamp_millis(), now_ms));
+            let did = said_by(&last.by, &last.body)
+                .first()
+                .map(|p| match &p.value {
+                    Some((value, _)) => format!("{} {value}", p.verb),
+                    None => p.verb.clone(),
+                });
+            if let (Ok(ago), Some(did)) = (ago, did) {
+                let who = match last.by.as_str() {
+                    "you" => "you".to_owned(),
+                    by => actor(by, last.provider.as_deref(), last.model.as_deref()),
+                };
+                label.push_str(&format!(", last one {ago}: {who} {did}"));
+            }
+        }
+        let fg = style::label_text(cx);
+        let count = run.len();
+        let head = tipped(
+            h_flex()
+                .id(SharedString::from(format!(
+                    "task-changes-{}",
+                    ids.first().map_or("", String::as_str)
+                )))
+                .w_full()
+                .min_w_0()
+                .gap(px(8.))
+                .py(px(5.))
+                .items_center()
+                .cursor_pointer()
+                .text_color(style::secondary_text(cx))
+                .hover(move |s| s.text_color(fg))
+                .child(crate::icons::symbol("clock").with_size(px(13.)))
+                .child(div().min_w_0().truncate().child(label))
+                .child(
+                    crate::icons::symbol(if open {
+                        "chevron.down"
+                    } else {
+                        "chevron.right"
+                    })
+                    .with_size(px(12.)),
+                ),
+            if open {
+                format!("Hide {count} changes")
+            } else {
+                format!("Show {count} changes")
+            },
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let unfolded = &mut this.tasks.activity.unfolded;
+            if open {
+                unfolded.retain(|id| !ids.contains(id));
+            } else {
+                unfolded.extend(ids.iter().cloned());
+            }
+            cx.notify();
+        }));
+        v_flex()
+            .w_full()
+            .child(head)
+            .when(open, |s| {
+                s.child(
+                    v_flex().w_full().pl(px(21.)).children(
+                        run.iter()
+                            .map(|turn| self.render_activity_turn(turn, now_ms, cx)),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// One entry: a sentence saying who did what, and the comment written
+    /// with it underneath.
     fn render_activity_turn(
         &self,
         turn: &Turn<'_, Change>,
-        last: bool,
         now_ms: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -461,59 +504,18 @@ impl Threadbear {
                     div()
                         .id(SharedString::from(format!("task-time-{}", head.id)))
                         .flex_none()
-                        .text_color(style::quiet_text(cx))
+                        .text_size(px(style::size::DETAIL))
+                        .text_color(style::secondary_text(cx))
                         .child(threadbear_core::highlights::run_ago(ms, now_ms)),
                     threadbear_core::schedules::full_time(ms, &Local),
                     Role::GenericContainer,
                 )
             });
-        // An agent's comment is marked by its model's logo; a change on its
-        // own by what it changed.
-        let mark = match (turn.comment, head.provider.as_deref()) {
-            (Some(_), Some(provider)) if head.by == "agent" => {
-                crate::icons::provider_mark(provider)
-                    .with_size(px(12.))
-                    .text_color(style::label_text(cx))
-                    .into_any_element()
-            }
-            _ => match turn.change.map(|c| get_activity_icon(&c.kind, &c.body)) {
-                Some(ActivityIcon::State(status)) => crate::project_tasks::status_icon(status, cx),
-                Some(ActivityIcon::Symbol(name)) => crate::icons::symbol(name)
-                    .with_size(px(11.))
-                    .text_color(style::secondary_text(cx))
-                    .into_any_element(),
-                None => crate::icons::symbol("bubble.left")
-                    .with_size(px(11.))
-                    .text_color(style::secondary_text(cx))
-                    .into_any_element(),
-            },
-        };
-        let rail = v_flex()
-            .flex_none()
-            .w(px(21.))
-            .items_center()
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(21.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(style::hairline(cx))
-                    .bg(style::chip_fill(cx))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(mark),
-            )
-            .when(!last, |s| {
-                s.child(div().flex_1().w(px(1.)).bg(style::hairline(cx)))
-            });
         let mut words = h_flex()
             .flex_1()
             .min_w_0()
             .flex_wrap()
-            .gap_x(px(5.))
-            .gap_y(px(2.))
+            .gap_x(px(4.))
             .text_color(style::secondary_text(cx))
             .child(
                 div()
@@ -530,25 +532,10 @@ impl Threadbear {
                 words = words.child(div().text_color(style::faint_text(cx)).child("·"));
             }
             words = words.child(phrase.verb.clone());
-            if let Some((value, tone)) = &phrase.value {
-                let colour = match tone {
-                    Tone::Status(status) => crate::project_tasks::status_color(*status, cx),
-                    Tone::Priority(p) => crate::project_tasks::priority_color(*p, cx),
-                    Tone::Date => style::status_progress(cx),
-                    Tone::Plain => style::label_text(cx),
-                };
-                words = words.child(
-                    div()
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .bg(colour.opacity(0.14))
-                        .text_color(colour)
-                        .child(value.clone()),
-                );
+            if let Some((value, _)) = &phrase.value {
+                words = words.child(div().text_color(style::label_text(cx)).child(value.clone()));
             }
-            if let Some(rest) = &phrase.rest {
-                words = words.child(div().text_color(style::faint_text(cx)).child(rest.clone()));
-            }
+            words = words.children(phrase.rest.clone());
         }
         if turn.comment.is_some() {
             words = words.child(if said.is_empty() {
@@ -557,42 +544,30 @@ impl Threadbear {
                 "and commented"
             });
         }
-        let source = turn
-            .change
-            .filter(|_| turn.comment.is_none())
-            .and_then(|c| self.render_activity_source(c, "↗", cx));
         let header = h_flex()
             .items_start()
-            .gap(px(6.))
+            .gap(px(8.))
             .w_full()
             .child(words)
-            .children(source)
+            .children(self.render_activity_source(turn.comment.unwrap_or(head), cx))
             .children(when);
         let comment = turn.comment.map(|c| {
-            v_flex()
-                .mt(px(6.))
-                .gap(px(6.))
-                .p(px(10.))
-                .rounded(px(10.))
-                .bg(style::hover_fill(cx))
+            div()
+                .w_full()
+                .mt(px(3.))
+                .pl(px(12.))
+                .border_l_2()
+                .border_color(style::hairline(cx))
+                .text_size(px(style::size::WORK))
+                .line_height(px(21.))
                 .text_color(style::label_text(cx))
                 .child(c.body.clone())
-                .children(self.render_activity_source(c, "View message ↗", cx))
         });
-        h_flex()
-            .items_stretch()
-            .gap(px(9.))
+        v_flex()
             .w_full()
-            .child(rail)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .pt(px(1.))
-                    .when(!last, |s| s.pb(px(14.)))
-                    .child(header)
-                    .children(comment),
-            )
+            .py(px(5.))
+            .child(header)
+            .children(comment)
             .into_any_element()
     }
 
@@ -607,7 +582,7 @@ impl Threadbear {
         let (input, _) = state.drafts.entry(id.clone()).or_insert_with(|| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .auto_grow(2, 6)
+                    .auto_grow(1, 6)
                     .placeholder("Add a comment…")
                     .submit_on_enter(true)
             });
@@ -646,10 +621,10 @@ impl Threadbear {
         v_flex()
             .w_full()
             .gap(px(6.))
-            .p(px(10.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(style::card_border(cx))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(9.))
+            .bg(style::hover_fill(cx))
             .child(
                 crate::highlights::tipped_as(
                     div().id("task-comment-input").w_full(),
@@ -658,61 +633,23 @@ impl Threadbear {
                 )
                 .child(
                     crate::composer::bare_textarea(Textarea::new(input))
-                        .text_size(px(style::size::DETAIL))
-                        .line_height(px(18.)),
+                        .text_size(px(style::size::WORK))
+                        .line_height(px(20.)),
                 ),
             )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .w_full()
-                    .child(div().flex_1())
-                    .child(post),
-            )
+            // Nothing to press until there's something to post.
+            .when(enabled || sending, |s| {
+                s.child(h_flex().w_full().justify_end().child(post))
+            })
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{get_activity_icon, open_task_label, ActivityIcon, Change, Page, Status};
+    use super::{open_task_label, Page};
     use serde_json::json;
     use threadbear_core::project_tasks::ProjectTask;
-
-    #[test]
-    fn activity_icons_follow_the_event_even_after_the_task_changes_again() {
-        use ActivityIcon::{State, Symbol};
-        for (kind, body, icon) in [
-            ("created", "Created a task", Symbol("plus")),
-            ("comment", "Waiting → Done", Symbol("bubble.left")),
-            (
-                "updated",
-                "Changed description · Changed links",
-                Symbol("pencil"),
-            ),
-            (
-                "updated",
-                "Waiting → Done · Changed description",
-                State(Status::Done),
-            ),
-            ("updated", "Done → In progress", State(Status::Doing)),
-            ("updated", "In progress → Waiting", State(Status::Waiting)),
-            ("updated", "Dropped → To do", State(Status::Todo)),
-            ("updated", "To do → Dropped", State(Status::Dropped)),
-            ("updated", "Owner Pat → Done", Symbol("pencil")),
-            ("updated", "To do → Unknown", Symbol("pencil")),
-            (
-                "updated",
-                "Linked thread · priority medium → high",
-                Symbol("link"),
-            ),
-            ("updated", "priority medium → high", Symbol("flag")),
-            ("updated", "due 2026-12-14 → 2026-12-21", Symbol("calendar")),
-            ("updated", "Changed tags", Symbol("tag")),
-        ] {
-            assert_eq!(get_activity_icon(kind, body), icon, "{kind}: {body}");
-        }
-    }
 
     #[test]
     fn the_badge_counts_a_parent_and_children_by_open_subtasks() {

@@ -116,6 +116,7 @@ export const artifactListItem = v.object({
   visibility: artifactVisibility,
   hasTables: v.boolean(),
   source: v.optional(v.string()),
+  projectId: v.optional(v.string()),
   bytes: v.optional(v.number()),
   updatedAt: v.optional(v.number()),
 });
@@ -128,9 +129,23 @@ export async function listArtifacts(ctx: QueryCtx): Promise<(typeof artifactList
     visibility: row.visibility ?? 'public',
     hasTables: Boolean(row.hasTables),
     ...(row.source !== undefined ? { source: row.source } : {}),
+    ...(row.projectId !== undefined ? { projectId: row.projectId } : {}),
     ...(row.bytes !== undefined ? { bytes: row.bytes } : {}),
     updatedAt: row.updatedAt ?? Math.floor(row._creationTime),
   }));
+}
+
+// Which project each page is shown under (API 190), from the runner that knows
+// the files; null takes it out. A page with no web copy now is passed over.
+export const ARTIFACT_PROJECTS_MAX = 200;
+export const artifactProject = v.object({ source: v.string(), projectId: v.union(v.string(), v.null()) });
+export async function fileArtifacts(ctx: MutationCtx, pages: (typeof artifactProject.type)[]): Promise<void> {
+  if (pages.length > ARTIFACT_PROJECTS_MAX) throw new ConvexError(`At most ${ARTIFACT_PROJECTS_MAX} pages at a time.`);
+  for (const { source, projectId } of pages) {
+    if (!DIGEST_RE.test(source) || (projectId !== null && (!projectId || projectId.length > 100))) throw new ConvexError('Not a page and its project.');
+    const row = await ctx.db.query('artifacts').withIndex('by_source', (q) => q.eq('source', source)).unique();
+    if (row && (row.projectId ?? null) !== projectId) await ctx.db.patch('artifacts', row._id, { projectId: projectId ?? undefined });
+  }
 }
 
 function expectedMatches(expected: string | null | undefined, current: { slug: string } | null): boolean {

@@ -65,6 +65,8 @@ struct ThreadView: View {
     /// The card of asks' Add details box: sent after the picks, before
     /// anything typed in the composer, and kept if the send's refused.
     @State private var askNote = ""
+    /// What went from that box with the last answer, to put back if it's refused.
+    @State private var sentAskNote = ""
     /// Follow-ups ticked on the done card, and the reply it's under.
     @State private var nextPicks: Set<Int> = []
     /// Done card rows with Ask what this means on, for the card ticked on (nextPickedFor).
@@ -242,6 +244,17 @@ struct ThreadView: View {
                 model.opensModelPickerAtLaunch = false
                 modelPickerShown = true
             }
+            // For sim-shots.sh: words in the card's Add details box ("asks-note"),
+            // and with -ThreadbearAskSend, sent on their own a few seconds after.
+            let launchArgs = ProcessInfo.processInfo.arguments
+            if model.isFake, let i = launchArgs.firstIndex(of: "-ThreadbearAskNote"), i + 1 < launchArgs.count {
+                for _ in 0..<50 where pickedFor == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                askNote = launchArgs[i + 1]
+                if launchArgs.contains("-ThreadbearAskSend"), let thread = detail?.thread {
+                    try? await Task.sleep(for: .seconds(1))
+                    sendCard(thread, lastSeq: nil)
+                }
+            }
             // For sim-shots.sh: Save as task on the card's first follow-up,
             // its sheet open ("savetask"), or saved already ("savedtask").
             let args = ProcessInfo.processInfo.arguments
@@ -298,6 +311,7 @@ struct ThreadView: View {
             guard let id = answeredCommand, await model.commands.outcome(.answer(threadId), commandId: id, throughTimeOuts: true).isFailed,
                   answeredCommand == id else { return }
             // Refused, even after the runner took it: its card comes back.
+            restoreNote()
             answeredAsks = nil
             answeredDone = nil
         }
@@ -416,7 +430,7 @@ struct ThreadView: View {
                         }
                         .onChange(of: thread.asksSeq, initial: true) {
                             // A new card starts with nothing picked.
-                            if pickedFor != thread.asksSeq { picks = [:]; askNote = ""; pickedFor = thread.asksSeq }
+                            if pickedFor != thread.asksSeq { picks = [:]; askNote = ""; sentAskNote = ""; pickedFor = thread.asksSeq }
                         }
                         .transition(Juice.cardGoes)
                     } else if thread.waitingForRoom != nil, thread.archivedAt == nil, !InboxSections.isSnoozed(thread, now: model.now) {
@@ -892,6 +906,13 @@ struct ThreadView: View {
         }
     }
 
+    /// A refused answer's words, back in the card's box unless he's typed more.
+    /// A newer card empties both.
+    private func restoreNote() {
+        if askNote.isEmpty { askNote = sentAskNote }
+        sentAskNote = ""
+    }
+
     private func followCommand() async {
         guard let id = sent?.id, let backend = model.backend else { return }
         do {
@@ -900,6 +921,7 @@ struct ThreadView: View {
                 sent?.status = status
                 if status?.state == .failed {
                     // Its card comes back, with why under it.
+                    restoreNote()
                     answeredAsks = nil
                     answeredDone = nil
                 }
@@ -990,11 +1012,13 @@ struct ThreadView: View {
         let lastSeq = Turns.doneCardSeq(history.live?.messages ?? detail?.messages ?? [])
         let followUps = nextPickedFor == lastSeq ? next.indices.filter { nextPicks.contains($0) }.map { next[$0] } : []
         let explain = nextPickedFor == lastSeq ? next.indices.filter { nextExplains.contains($0) }.map { next[$0] } : []
-        // The card's Add details, then what's typed in the composer.
-        let parts: [String] = [askNote, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // The card's Add details, then what's typed in the composer. Only while
+        // the card it was typed on is up, picked an answer or not.
+        let note = asksShowing(thread) && pickedFor == thread.asksSeq ? askNote : ""
+        let parts: [String] = [note, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let extra: String = parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
         let message = !followUps.isEmpty || !explain.isEmpty ? AskAnswer.followUpMessage(followUps, explain: explain, extra: text)
-            : answers.isEmpty ? text : AskAnswer.message(asks: asks, picks: picks, extra: extra)
+            : AskAnswer.message(asks: asks, picks: picks, extra: extra)
         guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty else { return false }
         do {
             let (images, videos) = try await model.upload(photos, forPairing: pairingEpoch)
@@ -1004,7 +1028,8 @@ struct ThreadView: View {
             model.sent(photos)
             sent = (id, nil)
             picks = [:]
-            if !answers.isEmpty { askNote = "" }
+            sentAskNote = note
+            askNote = ""
             nextPicks = []
             nextExplains = []
             newest.sent()

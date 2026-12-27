@@ -2,6 +2,7 @@ package com.mikerosoft.threadbear.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,13 +28,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.mikerosoft.threadbear.android.AppModel
 import com.mikerosoft.threadbear.android.LocalModel
 import com.mikerosoft.threadbear.kit.BackendApi
@@ -47,24 +52,37 @@ import com.mikerosoft.threadbear.kit.PhoneDesignReview
 import com.mikerosoft.threadbear.kit.ReviewUserMark
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * A thread's design reviews, over the thread (the iPhone's DesignReviewsView):
- * the pending list, and the wait for the runner, then a review's board.
+ * the pending list, and the wait for the runner, then a review ([ReviewPane]).
  * `reviewId` empty opens the list. `drafts` keeps each review's answer while
  * the thread's open, so closing and opening again loses nothing.
  */
 @Composable
 fun DesignReviewsDialog(threadId: String, reviewId: String, drafts: MutableMap<String, DesignReviewDraft>, close: () -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // A dialog's window starts with white status and navigation icons, lost on the light theme.
+        val view = LocalView.current
+        val light = !isSystemInDarkTheme()
+        LaunchedEffect(view, light) {
+            val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = light
+                isAppearanceLightNavigationBars = light
+            }
+        }
         DesignReviewsScreen(threadId, reviewId, drafts, close)
     }
 }
 
 private class Problem(message: String) : Exception(message)
 
-/** The board's state of a review command: one at a time per thread, through the app's watcher. */
+/** How a review command ended: one at a time per thread, through the app's watcher. */
 private suspend fun AppModel.reviewCommand(threadId: String, send: suspend () -> String): PendingCommand {
     val result = CompletableDeferred<PendingCommand>()
     val started = commands.start(CommandKey.Review(threadId), settleMs = 0, send = send, then = { if (!result.isCompleted) result.complete(it) })
@@ -154,16 +172,23 @@ private fun DesignReviewsScreen(threadId: String, reviewId: String, drafts: Muta
     // Only addresses the phone may load: the backend's own storage.
     val loadable = pictures.filter { it.src != null && PictureLoader.allowed(it.url) }.associateBy { it.src!! }
 
+    fun stillUrl(src: String): String? = pictures.firstOrNull { it.src == src && PictureLoader.allowed(it.url) }?.url
+
     /**
      * Each mark's part of its still, cut out and uploaded, for the runner to
      * show beside the mark's line. A still the phone can't read leaves the
-     * mark without one: its box still goes.
+     * mark without one: its box still goes. One not here yet (just after a
+     * reload) is waited for a little.
      */
-    suspend fun uploadCutOuts(marks: List<ReviewUserMark>, r: PhoneDesignReview, b: PhoneBackend, uploaded: MutableList<String>): List<ReviewUserMark> =
-        marks.map { m ->
+    suspend fun uploadCutOuts(marks: List<ReviewUserMark>, r: PhoneDesignReview, b: PhoneBackend, uploaded: MutableList<String>): List<ReviewUserMark> {
+        val until = System.nanoTime() + STILL_WAIT_MS * 1_000_000
+        return marks.map { m ->
             val bare = m.copy(storageId = null)
             val shot = r.options.firstOrNull { it.id == m.optionId }?.shots?.getOrNull(m.shot) ?: return@map bare
-            val url = loadable[shot.src]?.url ?: return@map bare
+            if (shot.preview == false) return@map bare
+            val left = (until - System.nanoTime()) / 1_000_000
+            // Read live: the pictures this was called with may be from before they came.
+            val url = stillUrl(shot.src) ?: withTimeoutOrNull(left) { snapshotFlow { stillUrl(shot.src) }.filterNotNull().first() } ?: return@map bare
             val image = try {
                 PictureLoader.picture(context, url, REVIEW_STILL_PIXELS).image
             } catch (e: CancellationException) {
@@ -177,6 +202,7 @@ private fun DesignReviewsScreen(threadId: String, reviewId: String, drafts: Muta
             uploaded += id
             bare.copy(storageId = id)
         }
+    }
 
     fun send(r: PhoneDesignReview) {
         val b = backend ?: return
@@ -223,7 +249,7 @@ private fun DesignReviewsScreen(threadId: String, reviewId: String, drafts: Muta
 
     if (current != null) {
         val canMark = model.apiVersion >= BackendApi.REVIEW_MARKS && current.canMark == true
-        ReviewBoard(
+        ReviewPane(
             review = current,
             draft = draft,
             setDraft = { d ->
@@ -250,6 +276,9 @@ private fun DesignReviewsScreen(threadId: String, reviewId: String, drafts: Muta
         ReviewList(entries, loading, problem, truncated, close, open = { id -> scope.launch { load(id) } }, reload = { scope.launch { load(reviewId.ifEmpty { null }, preserveDraft = true) } })
     }
 }
+
+/** How long Send waits for the stills its marks are on. */
+private const val STILL_WAIT_MS = 5_000L
 
 private const val OVER_PREFIX = "The Mac added marks"
 

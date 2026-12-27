@@ -1,11 +1,10 @@
-// A design review as the comparison board, the part with no React in it:
-// what the runner sends (phone:designReviews' JSON), the answer's draft
-// (picks, notes, the reply, None of them, and the browser's own marks), the
-// board's layout and tour, the camera, and the agent's ink. A port of the
-// iPhone's ThreadbearKit DesignReviews.swift and Threadbear/ReviewCanvas.swift,
-// which port desktop/core/src/review_canvas.rs, the source of truth. The
-// board is in world units, where a picture is 640 wide; the camera maps them
-// to the screen (screen = world × s + t).
+// A design review, the part with no React in it: what the runner sends
+// (phone:designReviews' JSON), the answer's draft (picks, None of these and
+// Decide later by question, notes, the reply, and the browser's own marks),
+// and the agent's ink. The draft follows the same rules as the iPhone's
+// (ThreadbearKit DesignReviews.swift) and the desktop's
+// (desktop/core/src/review.rs). review-pane-host.tsx, the desktop app's page,
+// draws its marks with the ink here too.
 //
 // node --test web/src/review-model.test.ts
 
@@ -14,7 +13,14 @@ import { boundedReviewResult, REVIEW_LIMITS } from '../../convex/reviewResult.ts
 
 export type AgentMark = { kind: string; box: number[]; note?: string; ink?: string };
 export type ReviewShot = { src: string; title?: string; note?: string; kind: string; preview?: boolean; marks?: AgentMark[]; media?: string };
-export type ReviewOption = { id: string; title: string; note?: string; reference?: boolean; shots: ReviewShot[] };
+export type ReviewOption = {
+  id: string; title: string; note?: string; reference?: boolean; shots: ReviewShot[];
+  // The question it answers, its title without that question in front, and
+  // whether it's the agent's pick for it.
+  question?: string; optionTitle?: string; suggested?: boolean;
+  // The option's words alone, when its shots carry their own ('' for none). `note` then has them all together.
+  ownNote?: string;
+};
 
 // The browser's own mark: a circle, highlight or pin on part of a shot's
 // still, box as fractions of it. `n` is what "[Mark n]" in the reply points
@@ -27,6 +33,9 @@ export type ReviewDraft = {
   notes: Record<string, string>;
   reply?: string;
   none?: boolean;
+  // Questions answered None of these, and ones put off (API 189).
+  noneFor?: string[];
+  later?: string[];
   // The browser's own marks, added to the Mac's saved ones. Never read from
   // the runner's draft: a Mac's marks point at its own cut-outs.
   marks?: UserMark[];
@@ -47,6 +56,8 @@ export type DesignReview = {
   options: ReviewOption[];
   // Whether this thread's runner takes marks from the phone and the website.
   canMark?: boolean;
+  // Whether the answer may say None of these or Decide later for one question.
+  perQuestion?: boolean;
 };
 
 export type ReviewListResult = { reviews?: { id: string; title: string }[]; review?: DesignReview; truncated?: boolean };
@@ -83,6 +94,8 @@ function readShot(v: unknown): ReviewShot | undefined {
   };
 }
 
+const readNames = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
 function readDraft(v: unknown): ReviewDraft {
   const d = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
   const notes: Record<string, string> = {};
@@ -90,12 +103,16 @@ function readDraft(v: unknown): ReviewDraft {
     for (const [k, text] of Object.entries(d.notes)) if (typeof text === 'string') notes[k] = text;
   }
   const ids = Array.isArray(d.pickedIds) ? d.pickedIds.filter((x): x is string => typeof x === 'string') : undefined;
+  const noneFor = readNames(d.noneFor);
+  const later = readNames(d.later);
   return {
     notes,
     ...(str(d.pickedId) ? { pickedId: str(d.pickedId) } : {}),
     ...(ids ? { pickedIds: ids } : {}),
     ...(str(d.reply) !== undefined ? { reply: str(d.reply) } : {}),
     ...(d.none === true ? { none: true } : {}),
+    ...(noneFor.length ? { noneFor } : {}),
+    ...(later.length ? { later } : {}),
     ...(finite(d.nextMark) ? { nextMark: d.nextMark } : {}),
     ...(finite(d.markCount) ? { markCount: d.markCount } : {}),
   };
@@ -115,6 +132,10 @@ function readReview(v: unknown): DesignReview | undefined {
       title: str(x.title) ?? x.id,
       ...(str(x.note) ? { note: str(x.note) } : {}),
       ...(x.reference === true ? { reference: true } : {}),
+      ...(str(x.question) ? { question: str(x.question) } : {}),
+      ...(str(x.optionTitle) ? { optionTitle: str(x.optionTitle) } : {}),
+      ...(x.suggested === true ? { suggested: true } : {}),
+      ...(str(x.ownNote) !== undefined ? { ownNote: str(x.ownNote) } : {}),
       shots: x.shots.map(readShot).filter((s): s is ReviewShot => !!s),
     });
   }
@@ -128,6 +149,7 @@ function readReview(v: unknown): DesignReview | undefined {
     ...(str(r.note) ? { note: str(r.note) } : {}),
     ...(str(r.recommended) ? { recommended: str(r.recommended) } : {}),
     ...(r.canMark === true ? { canMark: true } : {}),
+    ...(r.perQuestion === true ? { perQuestion: true } : {}),
   };
 }
 
@@ -162,6 +184,37 @@ export function reviewSources(review: DesignReview): string[] {
 }
 
 export const isPending = (review: DesignReview) => review.status === 'pending';
+
+// ------------------------------------------------------------ the options and their questions
+
+/** An option's name: its title without the question in front. */
+export const optionName = (o: ReviewOption) => o.optionTitle ?? o.title;
+
+export const isRecommended = (review: DesignReview, o: ReviewOption) => review.recommended === o.id || o.suggested === true;
+
+/** The option's words, under its first shot. */
+export const optionWords = (o: ReviewOption) => (o.ownNote ?? o.note ?? '').trim();
+
+/** A shot's own words. Without an `ownNote` the option's note has them already. */
+export const shotWords = (o: ReviewOption, s: ReviewShot) => (o.ownNote === undefined ? '' : (s.note ?? '').trim());
+
+/** The questions a review asks, in its options' order. */
+export function listQuestions(review: DesignReview): string[] {
+  return [...new Set(review.options.flatMap((o) => (o.question ? [o.question] : [])))];
+}
+
+/** Two questions or more are answered one by one, as on the desktop's answer tray. One is an ordinary review. */
+export const asksSeveral = (review: DesignReview) => listQuestions(review).length > 1;
+
+export type OptionGroup = { question?: string; options: ReviewOption[] };
+
+/** The options as the strip shows them: a group a question, any with no question last. All in one unless it asks several. */
+export function groupOptions(review: DesignReview): OptionGroup[] {
+  if (!asksSeveral(review)) return [{ options: review.options }];
+  const groups: OptionGroup[] = listQuestions(review).map((question) => ({ question, options: review.options.filter((o) => o.question === question) }));
+  const rest = review.options.filter((o) => !o.question);
+  return rest.length ? [...groups, { options: rest }] : groups;
+}
 
 // ------------------------------------------------------------ the draft
 
@@ -225,34 +278,94 @@ export function takeMacMarks(d: ReviewDraft, fresh: ReviewDraft): ReviewDraft {
  * brought up to date with the Mac's marks. */
 export function reopening(loaded: DesignReview, kept?: ReviewDraft): ReviewDraft {
   if (!isPending(loaded)) return loaded.draft;
-  return takeMacMarks(kept ?? loaded.draft, loaded.draft);
+  return keepSkips(takeMacMarks(kept ?? loaded.draft, loaded.draft), loaded);
+}
+
+/** Drops None of these and Decide later for questions the review no longer
+ * asks, or all of them when it doesn't take them, and Decide later for its
+ * only question: the runner refuses those. */
+function keepSkips(d: ReviewDraft, review: DesignReview): ReviewDraft {
+  const asked = review.perQuestion ? listQuestions(review) : [];
+  const out = { ...d };
+  for (const key of ['noneFor', 'later'] as const) setNames(out, key, key === 'later' && asked.length < 2 ? [] : (d[key] ?? []).filter((q) => asked.includes(q)));
+  return out;
+}
+
+function setNames(d: ReviewDraft, key: 'noneFor' | 'later', names: string[]) {
+  if (names.length) d[key] = names;
+  else delete d[key];
 }
 
 export function picks(d: ReviewDraft): Set<string> {
   return new Set(d.pickedIds ?? (d.pickedId ? [d.pickedId] : []));
 }
 
-export function pick(d: ReviewDraft, id: string, selected: boolean): ReviewDraft {
-  const chosen = picks(d);
+function setPicks(d: ReviewDraft, chosen: Set<string>) {
+  d.pickedIds = [...chosen].sort();
+  if (d.pickedIds[0] !== undefined) d.pickedId = d.pickedIds[0];
+  else delete d.pickedId;
+}
+
+/** Takes away whatever answers a question: its picks, None of these, Decide later. */
+function clearQuestion(d: ReviewDraft, review: DesignReview, question: string): ReviewDraft {
   const out = { ...d };
+  delete out.none;
+  setPicks(out, new Set([...picks(d)].filter((id) => review.options.find((o) => o.id === id)?.question !== question)));
+  setNames(out, 'noneFor', (d.noneFor ?? []).filter((q) => q !== question));
+  setNames(out, 'later', (d.later ?? []).filter((q) => q !== question));
+  return out;
+}
+
+/** Picks an option or takes it back. One with a question takes the place of
+ * that question's other pick, None of these or Decide later; with none, any
+ * number go together. A reference is there to compare with, not to pick. */
+export function pick(d: ReviewDraft, review: DesignReview, id: string, selected: boolean): ReviewDraft {
+  const option = review.options.find((o) => o.id === id);
+  if (!option || option.reference) return d;
+  const out = selected && option.question ? clearQuestion(d, review, option.question) : { ...d };
+  const chosen = picks(out);
   if (selected) {
     chosen.add(id);
     delete out.none;
   } else chosen.delete(id);
-  out.pickedIds = [...chosen].sort();
-  if (out.pickedIds[0] !== undefined) out.pickedId = out.pickedIds[0];
-  else delete out.pickedId;
+  setPicks(out, chosen);
   return out;
 }
 
-export function pickNone(d: ReviewDraft, selected: boolean): ReviewDraft {
-  const out = { ...d };
-  if (selected) {
-    out.none = true;
-    delete out.pickedId;
-    delete out.pickedIds;
-  } else delete out.none;
+/** Turns None of these (`noneFor`) or Decide later (`later`) on or off for one question. */
+export function toggleSkip(d: ReviewDraft, review: DesignReview, question: string, how: 'noneFor' | 'later'): ReviewDraft {
+  const was = answerTo(d, review, question).kind === (how === 'later' ? 'later' : 'none');
+  const out = clearQuestion(d, review, question);
+  if (!was) {
+    const names = new Set([...(out[how] ?? []), question]);
+    setNames(out, how, listQuestions(review).filter((q) => names.has(q)));
+  }
   return out;
+}
+
+/** Takes back a None of them saved for the whole review. */
+export function clearNone(d: ReviewDraft): ReviewDraft {
+  const out = { ...d };
+  delete out.none;
+  delete out.noneFor;
+  return out;
+}
+
+export type Answer = { kind: 'picked' | 'none' | 'later'; words: string } | { kind: 'open' };
+
+/** What a question has for an answer. A `none` for the whole review answers them all. */
+export function answerTo(d: ReviewDraft, review: DesignReview, question: string | undefined): Answer {
+  const chosen = picks(d);
+  const names = review.options.filter((o) => o.question === question && chosen.has(o.id)).map(optionName);
+  if (names.length) return { kind: 'picked', words: names.join(' + ') };
+  if (question === undefined) return { kind: 'open' };
+  if (d.none || d.noneFor?.includes(question)) return { kind: 'none', words: 'None of these' };
+  return d.later?.includes(question) ? { kind: 'later', words: 'Decide later' } : { kind: 'open' };
+}
+
+/** How many questions still have no answer; none for a review that doesn't ask several. */
+export function countOpenQuestions(d: ReviewDraft, review: DesignReview): number {
+  return asksSeveral(review) ? listQuestions(review).filter((q) => answerTo(d, review, q).kind === 'open').length : 0;
 }
 
 const blank = (s: string | undefined) => !(s ?? '').trim();
@@ -278,21 +391,23 @@ export function canSend(d: ReviewDraft, review: DesignReview): boolean {
   if (d.none && chosen.size) return false;
   if ((d.reply?.length ?? 0) > 8000 || Object.values(d.notes).some((n) => n.length > 4000)) return false;
   if (!marksFit(d, review)) return false;
-  return chosen.size > 0 || d.none === true || (d.marks ?? []).length > 0 || !blank(d.reply) || Object.values(d.notes).some((n) => !blank(n));
+  const questions = listQuestions(review);
+  const skipped = [...(d.noneFor ?? []), ...(d.later ?? [])];
+  if (skipped.length && (!review.perQuestion || skipped.some((q) => !questions.includes(q)))) return false;
+  // The runner takes an answer to each, at least one of them now.
+  if (questions.length > 1) return countOpenQuestions(d, review) === 0 && questions.some((q) => answerTo(d, review, q).kind !== 'later');
+  return chosen.size > 0 || d.none === true || !!d.noneFor?.length || (d.marks ?? []).length > 0 || !blank(d.reply) || Object.values(d.notes).some((n) => !blank(n));
 }
 
-/** What Send will send, as the Mac's button says it. */
+/** What Send says: how many questions are left while some are. */
 export function sendLabel(d: ReviewDraft, review: DesignReview, sending: boolean): string {
   if (sending) return 'Sending…';
-  const chosen = picks(d);
-  const ids = review.options.map((o) => o.id).filter((id) => chosen.has(id));
-  if (ids.length) return `Send ${ids.join(' + ')}`;
-  if (d.none) return 'Send none of them';
-  return !blank(d.reply) || (d.marks ?? []).length || Object.values(d.notes).some((n) => n) ? 'Send reply' : 'Send';
+  const open = countOpenQuestions(d, review);
+  return open ? `${open} to go` : 'Send';
 }
 
 type MarkArgument = { n: number; kind: UserMark['kind']; optionId: string; shot: number; box: number[]; storageId?: string };
-export type DraftArgument = { pickedId?: string; pickedIds?: string[]; notes: { id: string; text: string }[]; reply?: string; none?: boolean; marks?: MarkArgument[] };
+export type DraftArgument = { pickedId?: string; pickedIds?: string[]; notes: { id: string; text: string }[]; reply?: string; none?: boolean; noneFor?: string[]; later?: string[]; marks?: MarkArgument[] };
 
 /** phone:respondReview's draft. Notes go as a list: an option id can be any
  * text, and Convex refuses an object key that isn't plain ASCII or starts
@@ -303,6 +418,9 @@ export function draftArgument(d: ReviewDraft, cutOuts: Map<number, string> = new
   else if (d.pickedId) out.pickedId = d.pickedId;
   if (d.reply !== undefined) out.reply = d.reply;
   if (d.none) out.none = true;
+  // Only when there are some: a backend before API 189 refuses the fields.
+  if (d.noneFor?.length) out.noneFor = d.noneFor;
+  if (d.later?.length) out.later = d.later;
   // Only when there are some: a backend before API 106 refuses the field.
   if (d.marks?.length) {
     out.marks = [...d.marks]
@@ -348,70 +466,13 @@ export function removeMark(d: ReviewDraft, n: number): ReviewDraft {
   return out;
 }
 
-/** "A. Title", unless the title already starts with its letter. */
-export function optionLabel(o: ReviewOption): string {
-  const t = o.title;
-  return t.startsWith(`${o.id}.`) || t.startsWith(`${o.id} `) || t === o.id ? t : `${o.id}. ${t}`;
-}
-
-// ------------------------------------------------------------ the layout
+// ------------------------------------------------------------ rects
 
 export type Rect = { x: number; y: number; w: number; h: number };
 export type Point = { x: number; y: number };
 
-/** Label width in world units, reserving the fixed screen-space HTML pill
- * only when its row overlaps this title/caption. */
-export function htmlLabelWidth(label: Rect, picture: Rect, scale: number): number {
-  const top = picture.y - 32 / scale;
-  return picture.w * scale >= 210 && label.y < top + 26 / scale && label.y + label.h > top
-    ? Math.min(label.w, Math.max(0, picture.w - 220 / scale)) : label.w;
-}
-
-export const M = {
-  pictureWidth: 640,
-  gap: 22,
-  shotGap: 48,
-  captionHeight: 34,
-  wordsSize: 22,
-  noteSize: 36,
-  noteGap: 96,
-  noteWidth: 330,
-  gutter: 96 + 330 + 130,
-  haloPad: 40,
-  titleRow: 52,
-  titleGap: 10,
-  titleSize: 26,
-  letterSize: 230,
-  letterLeft: 0.62,
-  letterAbove: 0.86,
-  leadWidth: 440,
-  stagger: [0, 130, 50, 170],
-  noteSpacing: 30,
-  minZoom: 0.05,
-  maxZoom: 3,
-  // The tour never zooms past this.
-  stopZoom: 1.4,
-  flightMs: 650,
-} as const;
-
-const maxX = (r: Rect) => r.x + r.w;
-const maxY = (r: Rect) => r.y + r.h;
 const midX = (r: Rect) => r.x + r.w / 2;
 const midY = (r: Rect) => r.y + r.h / 2;
-
-function union(a: Rect, b: Rect): Rect {
-  const x = Math.min(a.x, b.x);
-  const y = Math.min(a.y, b.y);
-  return { x, y, w: Math.max(maxX(a), maxX(b)) - x, h: Math.max(maxY(a), maxY(b)) - y };
-}
-
-function inset(r: Rect, d: number): Rect {
-  return { x: r.x + d, y: r.y + d, w: r.w - 2 * d, h: r.h - 2 * d };
-}
-
-function contains(r: Rect, p: Point): boolean {
-  return p.x >= r.x && p.x <= maxX(r) && p.y >= r.y && p.y <= maxY(r);
-}
 
 /** A point given as fractions of a rect. */
 function at(r: Rect, fx: number, fy: number): Point {
@@ -431,235 +492,12 @@ export function standard(r: Rect): Rect {
   return { x: Math.min(r.x, r.x + r.w), y: Math.min(r.y, r.y + r.h), w: Math.abs(r.w), h: Math.abs(r.h) };
 }
 
-export type Measure = {
-  // The height of words at wordsSize wrapped to a width.
-  words: (text: string, width: number) => number;
-  // A handwritten note's size at noteSize, wrapped to noteWidth.
-  note: (text: string) => { w: number; h: number };
-};
+// ------------------------------------------------------------ the wheel
 
-export type NotePlace = { mark: number; rect: Rect; target: Point; left: boolean };
-export type ShotLayout = { option: number; shot: number; picture: Rect; caption: Rect; notes: NotePlace[] };
-type OptionLayout = { index: number; frame: Rect; words?: Rect; shots: ShotLayout[]; halo: Rect; title: Rect; letter: Rect };
-export type BoardLayout = { lead?: Rect; options: OptionLayout[]; bounds: Rect };
-
-function shotExtent(s: ShotLayout): Rect {
-  return s.notes.reduce((r, n) => union(r, n.rect), union(s.picture, s.caption));
-}
-
-function optionExtent(o: OptionLayout): Rect {
-  return o.shots.reduce((r, s) => union(r, shotExtent(s)), union(o.halo, o.letter));
-}
-
-/** A note goes left of its picture when its mark is on the picture's left part. */
-function noteGoesLeft(m: AgentMark): boolean {
-  return (m.box[0]! + m.box[2]!) / 2 < 0.42;
-}
-
-/** Where a mark's pointer lands, on the side its note is. */
-function markTarget(picture: Rect, m: AgentMark): Point {
-  const p = part(picture, m.box);
-  const left = noteGoesLeft(m);
-  const edge = left ? p.x : p.x + p.w;
-  const out = left ? -1 : 1;
-  switch (m.kind) {
-    case 'circle':
-      return { x: edge + out * (p.w * 0.21 + 8), y: p.y + p.h * 0.45 };
-    case 'underline':
-      return { x: edge + out * 10, y: p.y + p.h };
-    case 'highlight':
-      return { x: edge + out * 8, y: p.y + p.h / 2 };
-    default:
-      return { x: p.x + p.w / 2, y: p.y + p.h / 2 };
-  }
-}
-
-// Notes in a column each side of their picture, level with their mark,
-// nudged up so the curl arrives from below, pushed down so none overlap.
-function placeNotes(picture: Rect, marks: AgentMark[], measure: Measure): NotePlace[] {
-  const order = marks
-    .map((_, i) => i)
-    .filter((i) => !!marks[i]!.note)
-    .sort((a, b) => markTarget(picture, marks[a]!).y - markTarget(picture, marks[b]!).y);
-  let floorLeft = -Infinity;
-  let floorRight = -Infinity;
-  const placed: NotePlace[] = [];
-  for (const i of order) {
-    const m = marks[i]!;
-    const size = measure.note(m.note ?? '');
-    const t = markTarget(picture, m);
-    const left = noteGoesLeft(m);
-    const y = Math.max(t.y - size.h / 2 - 10, left ? floorLeft : floorRight);
-    const x = left ? picture.x - M.noteGap - size.w : maxX(picture) + M.noteGap;
-    const rect = { x, y, w: size.w, h: size.h };
-    if (left) floorLeft = maxY(rect) + M.noteSpacing;
-    else floorRight = maxY(rect) + M.noteSpacing;
-    placed.push({ mark: i, rect, target: t, left });
-  }
-  return placed.sort((a, b) => a.mark - b.mark);
-}
-
-function needsLeftRoom(o: ReviewOption): boolean {
-  return o.shots.some((s) => (s.marks ?? []).some((m) => !!m.note && noteGoesLeft(m)));
-}
-
-function layOption(index: number, option: ReviewOption, x: number, top: number, aspect: (s: ReviewShot) => number, measure: Measure): OptionLayout {
-  const w = M.pictureWidth;
-  const title = { x, y: top, w, h: M.titleRow };
-  let y = maxY(title) + M.titleGap;
-  const shots: ShotLayout[] = [];
-  option.shots.forEach((shot, i) => {
-    // Later pages always have a name over them ("2 of 3" if not their own);
-    // the first only when it has its own.
-    const captionH = i > 0 || shot.title ? M.captionHeight : 0;
-    const caption = { x, y, w, h: captionH };
-    const h = w / Math.max(0.05, aspect(shot));
-    const picture = { x, y: maxY(caption) + (shot.kind === 'page' ? M.shotGap : 0), w, h };
-    y = maxY(picture) + M.shotGap;
-    shots.push({ option: index, shot: i, picture, caption, notes: placeNotes(picture, shot.marks ?? [], measure) });
-  });
-  y += M.gap - M.shotGap;
-  let words: Rect | undefined;
-  if (option.note?.trim()) {
-    words = { x, y, w, h: measure.words(option.note, w) };
-    y = maxY(words);
-  }
-  const frame = { x, y: top, w, h: y - top };
-  const halo = inset(frame, -M.haloPad);
-  const first = shots[0]?.picture ?? frame;
-  const size = M.letterSize;
-  const letter = { x: maxX(first) - size * M.letterLeft, y: first.y - size * M.letterAbove, w: size * 0.8, h: size };
-  return { index, frame, ...(words ? { words } : {}), shots, halo, title, letter };
-}
-
-/** Lays the review out: the lead at the top left, then a column for each
- * option left to right, its name over its pictures and its words under them,
- * the agent's notes beside each picture. `aspect` is a shot's width over height. */
-export function layout(review: DesignReview, aspect: (s: ReviewShot) => number, measure: Measure): BoardLayout {
-  const lead = review.note?.trim() ? { x: 0, y: 0, w: M.leadWidth, h: measure.words(review.note, M.leadWidth - 48) + 48 } : undefined;
-  let x = lead ? maxX(lead) + 140 : 0;
-  const options: OptionLayout[] = [];
-  review.options.forEach((option, index) => {
-    const top = M.stagger[index % M.stagger.length]!;
-    if (needsLeftRoom(option)) x += M.noteGap + M.noteWidth + 40;
-    const laid = layOption(index, option, x, top, aspect, measure);
-    x = maxX(laid.frame) + M.gutter;
-    options.push(laid);
-  });
-  const rects = [...options.map(optionExtent), ...(lead ? [lead] : [])];
-  const bounds = rects.slice(1).reduce(union, rects[0] ?? { x: 0, y: 0, w: 0, h: 0 });
-  return { ...(lead ? { lead } : {}), options, bounds };
-}
-
-export function shotAt(board: BoardLayout, p: Point): ShotLayout | undefined {
-  for (const o of board.options) for (const s of o.shots) if (contains(s.picture, p)) return s;
-  return undefined;
-}
-
-// ------------------------------------------------------------ the tour
-
-// What a stop lights; the rest of the board dims while touring. `lead`: the
-// agent's lead alone (on a portrait screen the Mac's opening is too small
-// to read); `start`: where it opens, all of the first option, nothing dimmed.
-export type Lit = { kind: 'lead' } | { kind: 'start' } | { kind: 'opening'; option: number } | { kind: 'shot'; option: number; shot: number } | { kind: 'all' };
-export type Stop = { rect: Rect; lit: Lit };
-
-export function litOption(l: Lit): number | undefined {
-  return l.kind === 'opening' || l.kind === 'shot' ? l.option : undefined;
-}
-
-/** Whether this stop lights a shot. */
-export function litShows(l: Lit, option: number, shot: number): boolean {
-  switch (l.kind) {
-    case 'all':
-    case 'start':
-      return true;
-    case 'lead':
-      return false;
-    case 'opening':
-      return l.option === option && shot === 0;
-    case 'shot':
-      return l.option === option && l.shot === shot;
-  }
-}
-
-export function litShowsWords(l: Lit, option: number): boolean {
-  if (l.kind === 'all' || l.kind === 'start') return true;
-  if (l.kind === 'lead') return false;
-  return litOption(l) === option;
-}
-
-export const litDims = (l: Lit) => l.kind !== 'all' && l.kind !== 'start';
-
-/** The agent's order, as the Mac steps it: the lead, the first option whole,
- * each option's pictures in turn (with its name on the first and its words
- * on the last), then everything. */
-export function stops(board: BoardLayout): Stop[] {
-  const out: Stop[] = [];
-  if (board.lead) out.push({ rect: board.lead, lit: { kind: 'lead' } });
-  const first = board.options[0];
-  if (first) out.push({ rect: optionExtent(first), lit: { kind: 'start' } });
-  for (const o of board.options) {
-    const last = o.shots.length - 1;
-    for (const s of o.shots) {
-      let rect = shotExtent(s);
-      if (s.shot === last && o.words) rect = union(rect, o.words);
-      if (s.shot === 0) out.push({ rect: union(rect, o.title), lit: { kind: 'opening', option: o.index } });
-      else out.push({ rect, lit: { kind: 'shot', option: o.index, shot: s.shot } });
-    }
-  }
-  out.push({ rect: board.bounds, lit: { kind: 'all' } });
-  return out;
-}
-
-export function stopIndex(list: Stop[], option: number, shot: number): number {
-  return list.findIndex((s) => (shot === 0 ? s.lit.kind === 'opening' && s.lit.option === option : s.lit.kind === 'shot' && s.lit.option === option && s.lit.shot === shot));
-}
-
-// ------------------------------------------------------------ the camera
-
-export type Camera = { s: number; tx: number; ty: number };
-
-export const clampZoom = (s: number) => Math.min(M.maxZoom, Math.max(M.minZoom, s));
-
-/** Fits `rect` in `area` (screen) with `pad` round it, no closer than `top`. */
-export function fit(rect: Rect, area: Rect, pad: number, top: number): Camera {
-  const s = Math.min((area.w - pad * 2) / Math.max(1, rect.w), (area.h - pad * 2) / Math.max(1, rect.h));
-  const c = Math.min(top, Math.max(M.minZoom, s));
-  return { s: c, tx: midX(area) - midX(rect) * c, ty: midY(area) - midY(rect) * c };
-}
-
-export const toScreen = (c: Camera, p: Point): Point => ({ x: p.x * c.s + c.tx, y: p.y * c.s + c.ty });
-export const toWorld = (c: Camera, p: Point): Point => ({ x: (p.x - c.tx) / c.s, y: (p.y - c.ty) / c.s });
-export const screenRect = (c: Camera, r: Rect): Rect => ({ x: r.x * c.s + c.tx, y: r.y * c.s + c.ty, w: r.w * c.s, h: r.h * c.s });
-
-/** Zooms by `factor` round a screen point, which stays where it is. */
-export function zoomAt(c: Camera, p: Point, factor: number): Camera {
-  const s = clampZoom(c.s * (Number.isFinite(factor) && factor > 0 ? factor : 1));
-  const w = toWorld(c, p);
-  return { s, tx: p.x - w.x * s, ty: p.y - w.y * s };
-}
-
-/** Partway to `to` (k already eased): zooming in even steps and moving the
- * view's centre in a straight line, so a flight neither lurches nor swings wide. */
-export function toward(from: Camera, to: Camera, k: number, view: { w: number; h: number }): Camera {
-  const centre = (c: Camera) => ({ x: (view.w / 2 - c.tx) / c.s, y: (view.h / 2 - c.ty) / c.s });
-  const a = centre(from);
-  const b = centre(to);
-  const s = Math.exp(Math.log(from.s) + (Math.log(to.s) - Math.log(from.s)) * k);
-  const c = { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
-  return { s, tx: view.w / 2 - c.x * s, ty: view.h / 2 - c.y * s };
-}
-
-export function ease(k: number): number {
-  const t = Math.min(1, Math.max(0, k));
-  return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
-}
-
-// What a wheel event does, as the Mac's canvas: a mouse's wheel zooms round
-// the pointer (Mike asked, 22 Nov), whether it counts lines or pixels; a
-// trackpad's two fingers move, and zoom with ⌘ or Control held, or by
-// pinching (which browsers send as a wheel with ctrlKey). Browsers don't say
+// What a wheel event does over a picture that fills the screen
+// (picture-viewer.tsx): a mouse's wheel zooms round the pointer (Mike asked,
+// 22 Nov), whether it counts lines or pixels; a trackpad's two fingers move
+// it, and zoom with ⌘ or Control held, or by pinching (which browsers send as a wheel with ctrlKey). Browsers don't say
 // which device sent it, so a trackpad is told by its fine, two-axis deltas:
 // Chrome and Safari give a trackpad's as wheelDeltaY = -3 × deltaY, a
 // mouse notch as a multiple of 120.
@@ -780,21 +618,6 @@ export function swipeStroke(p: Rect): Stroke {
   ]);
 }
 
-/** The curled pointer from a note to its mark. */
-function curl(from: Point, to: Point): Stroke {
-  const { x: sx, y: sy } = from;
-  const { x: ex, y: ey } = to;
-  const d = ex < sx ? 1 : -1;
-  return {
-    start: from,
-    curves: [
-      [{ x: sx - d * 28, y: sy - 12 }, { x: sx - d * 46, y: sy + 4 }, { x: sx - d * 36, y: sy + 22 }],
-      [{ x: sx - d * 24, y: sy + 40 }, { x: sx - d * 10, y: sy + 17 }, { x: sx - d * 32, y: sy + 15 }],
-      [{ x: sx - d * 46, y: sy + 13 }, { x: ex + d * 40, y: ey + 10 }, to],
-    ],
-  };
-}
-
 /** An open arrowhead at a stroke's end. */
 function arrowhead(s: Stroke, size: number): Stroke {
   const last = s.curves.at(-1);
@@ -811,7 +634,16 @@ function arrowhead(s: Stroke, size: number): Stroke {
   return { start: one, curves: [[one, end, end], [end, two, two]] };
 }
 
-/** One of the agent's marks, before its pointer. An arrow is only its pointer. */
+/** A short bowed arrow landing on `to`, from the side with more room. */
+function arrowStrokes(picture: Rect, to: Point): Stroke[] {
+  const dx = to.x > midX(picture) ? -1 : 1;
+  const dy = to.y > midY(picture) ? -1 : 1;
+  const from = { x: to.x + dx * Math.min(54, picture.w * 0.2), y: to.y + dy * Math.min(40, picture.h * 0.2) };
+  const shaft: Stroke = { start: from, curves: [[{ x: from.x, y: from.y + (to.y - from.y) * 0.55 }, { x: to.x + (from.x - to.x) * 0.45, y: to.y }, to]] };
+  return [shaft, arrowhead(shaft, 12)];
+}
+
+/** One of the agent's marks. An arrow points at its box's centre. */
 export function markStrokes(picture: Rect, m: AgentMark, seed: number): Stroke[] {
   const p = part(picture, m.box);
   switch (m.kind) {
@@ -821,30 +653,24 @@ export function markStrokes(picture: Rect, m: AgentMark, seed: number): Stroke[]
       return underlineStrokes(p, seed);
     case 'highlight':
       return [swipeStroke(p)];
+    case 'arrow':
+      return arrowStrokes(picture, { x: midX(p), y: midY(p) });
     default:
       return [];
   }
 }
 
-/** The pointer from a note to its mark, with its head. */
-export function pointerStrokes(n: NotePlace): Stroke[] {
-  const mid = midY(n.rect);
-  const from = n.left ? { x: maxX(n.rect) + 12, y: mid } : { x: n.rect.x - 12, y: mid };
-  const shaft = curl(from, n.target);
-  return [shaft, arrowhead(shaft, 16)];
-}
-
 // ------------------------------------------------------------ marking
 
-export type Tool = 'move' | 'circle' | 'highlight' | 'pin';
+export type Tool = 'circle' | 'highlight' | 'pin';
 
-/** Where a drawing ends up: the picture under its middle, its box and stroke
- * as fractions of that picture. Nothing off a picture or on a reference, nor
- * a circle or highlight too small to mean anything. `grow` is half the
- * marker's width in world units, for a highlight. */
-export function finishDrawing(board: BoardLayout, review: DesignReview, tool: Exclude<Tool, 'move'>, points: Point[], grow: number): Omit<UserMark, 'n'> | undefined {
+/** What a stroke drawn on a picture makes: its box and path as fractions of
+ * the picture, from points on it `size` across. Nothing when most of it is
+ * off the picture, nor for a circle or highlight too small to mean anything.
+ * `grow` is half the marker's width, for a highlight. */
+export function finishDrawing(tool: Tool, points: Point[], size: { w: number; h: number }, grow: number): Pick<UserMark, 'kind' | 'box' | 'path'> | undefined {
   const first = points[0];
-  if (!first || (tool !== 'pin' && points.length < 3)) return undefined;
+  if (!first || size.w <= 0 || size.h <= 0 || (tool !== 'pin' && points.length < 3)) return undefined;
   const xs = points.map((p) => p.x);
   const ys = points.map((p) => p.y);
   const x0 = Math.min(...xs);
@@ -852,16 +678,15 @@ export function finishDrawing(board: BoardLayout, review: DesignReview, tool: Ex
   const y0 = Math.min(...ys);
   const y1 = Math.max(...ys);
   const middle = tool === 'pin' ? first : { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
-  const laid = shotAt(board, middle);
-  const option = laid ? review.options[laid.option] : undefined;
-  if (!laid || !option || option.reference) return undefined;
-  const p = laid.picture;
-  const frac = (q: Point) => [Math.min(1, Math.max(0, (q.x - p.x) / p.w)), Math.min(1, Math.max(0, (q.y - p.y) / p.h))];
+  if (middle.x < 0 || middle.x > size.w || middle.y < 0 || middle.y > size.h) return undefined;
+  const frac = (q: Point) => [Math.min(1, Math.max(0, q.x / size.w)), Math.min(1, Math.max(0, q.y / size.h))];
   const g = tool === 'highlight' ? grow : 0;
   const a = frac({ x: x0 - g, y: y0 - g });
   const b = frac({ x: x1 + g, y: y1 + g });
   const box = tool === 'pin' ? [...frac(first), ...frac(first)] : [a[0]!, a[1]!, b[0]!, b[1]!];
-  return { kind: tool, optionId: option.id, shot: laid.shot, box, path: points.slice(0, 200).map(frac) };
+  // A long stroke keeps every so many points, so it's still drawn whole.
+  const every = Math.ceil(points.length / 200);
+  return { kind: tool, box, path: points.filter((_, i) => i % every === 0).map(frac) };
 }
 
 /** A mark's cut-out: the marked part of a still padded by 0.04 of it each

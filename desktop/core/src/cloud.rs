@@ -1,8 +1,9 @@
 // The owner's personal cloud runner as the app shows it (docs/cloud-runner.md,
 // docs/protocol/cloud-start.md): one entry in Runs on, there before it's been
-// set up, a card on the composer of each thread waiting for it, and a section
-// in Settings > Runners. What each says, and which buttons it has, is decided
-// here from the thread's `cloudStart` and the last `cloudRunner.state`.
+// set up, a window that sets it up, a card on the composer of each thread
+// waiting for it, and a section in Settings > Runners. What each says, and
+// which buttons it has, is decided here from the thread's `cloudStart` and the
+// last `cloudRunner.state`.
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -16,7 +17,7 @@ pub const CLOUD: &str = "cloudRunner";
 pub const NAME: &str = "Cloud";
 
 /// What it costs, wherever it's offered.
-pub const COST: &str = "About 2¢ an hour while it works and US$1.50 a month for its disk. It sleeps when nothing is running.";
+pub const COST: &str = "About 2¢ an hour while it works and US$1.50 a month for its disk.";
 
 /// `ThreadSummary.cloudStart`: the thread waits to start on Cloud, its message
 /// in its queue.
@@ -177,6 +178,10 @@ impl CloudState {
         self.runner.as_ref().is_some_and(CloudRunner::is_ready)
     }
 
+    pub fn being_made(&self) -> bool {
+        self.runner.as_ref().is_some_and(CloudRunner::being_made)
+    }
+
     /// What Runs on says after its name, until it can be used as it is.
     pub fn menu_note(&self) -> Option<&'static str> {
         match self.runner.as_ref().map(|r| r.state.as_str()) {
@@ -190,12 +195,25 @@ impl CloudState {
 
 /// The line under the new-thread box with Cloud picked.
 pub fn hint(folder: &str, state: Option<&CloudState>) -> String {
-    // How the setup goes is the card's to say (new_card).
+    if state.is_some_and(CloudState::being_made) {
+        return "Creating Cloud. Your message goes when it's ready.".to_owned();
+    }
     let after = match state.and_then(CloudState::menu_note) {
         None => "",
         Some(_) => " once it's set up",
     };
     format!("Starts in {folder} on Cloud{after}.")
+}
+
+/// The link after that line, to the setup window, until Cloud's ready.
+pub fn hint_link(state: Option<&CloudState>) -> Option<&'static str> {
+    let state = state?;
+    state.menu_note()?;
+    Some(if state.being_made() {
+        "Show setup"
+    } else {
+        "Set up…"
+    })
 }
 
 /// What the app knows of `cloudRunner.state`.
@@ -233,6 +251,12 @@ pub struct Picks {
 /// except as its line says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Press {
+    /// Opens the setup window. No call.
+    Show,
+    /// Closes it. No call.
+    Close,
+    /// Closes it with Cloud picked for the new thread. No call.
+    Start,
     /// `cloudRunner.connect`, then its page in the browser.
     Connect,
     /// The Fly page again.
@@ -290,7 +314,8 @@ pub struct OrgRow {
     pub picked: bool,
 }
 
-/// The card on a waiting thread's composer.
+/// The card on a waiting thread's composer, and what a step of the setup
+/// window says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub mark: Mark,
@@ -362,17 +387,132 @@ fn listed(names: &[String]) -> String {
     }
 }
 
-/// The card on the new-thread box with Cloud picked, until it's set up: the
-/// one a waiting thread has, there before anything is sent.
-pub fn new_card(answer: &Answer, picks: &Picks) -> Option<Card> {
-    answer.state()?.menu_note()?;
-    Some(setup_card(answer, picks, false))
+/// The setup window's steps, down its left side.
+pub const STEPS: [&str; 4] = ["Connect Fly", "Who pays", "Claude logins", "Create"];
+const CONNECT: usize = 0;
+const PAYS: usize = 1;
+const LOGINS: usize = 2;
+const CREATE: usize = 3;
+
+/// A line of a step's body.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Fact(&'static str, String),
+    Done(String),
+    Now(String),
+    Next(String),
+}
+
+/// What the setup window shows (cloud_setup.rs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    /// The step it's at, in `STEPS`. Past the last, Cloud is ready.
+    pub at: usize,
+    pub card: Card,
+    pub rows: Vec<Row>,
+}
+
+/// `for_thread`: it was opened from a thread that's waiting, not from the
+/// new-thread box.
+pub fn setup(answer: &Answer, picks: &Picks, for_thread: bool) -> Setup {
+    let step = |at, card| Setup {
+        at,
+        card,
+        rows: Vec::new(),
+    };
+    let state = match answer {
+        Answer::Asking => return step(CONNECT, card(Mark::Spinner, "Checking on Cloud", "")),
+        Answer::Off(message) => {
+            return step(
+                CONNECT,
+                card(
+                    Mark::Trouble,
+                    "Cloud can't be set up right now",
+                    why(Some(message)),
+                ),
+            );
+        }
+        Answer::Known(state) => state,
+    };
+    if let Some(runner) = &state.runner {
+        match runner.state.as_str() {
+            "ready" => return ready_step(state, runner, for_thread),
+            "creating" | "booting" => return making_step(runner, picks),
+            // Once they've asked for another sign-in, it's about that.
+            _ if state.fly == Fly::Idle => {
+                let failed = runner.error.is_some() || runner.state == "failed";
+                return step(if failed { CREATE } else { CONNECT }, trouble_card(runner));
+            }
+            _ => {}
+        }
+    }
+    match &state.fly {
+        Fly::Idle => Setup {
+            at: CONNECT,
+            card: card(
+                Mark::Cloud,
+                "Run threads while your Mac is off",
+                "Cloud is a machine of your own, in your own Fly account.",
+            )
+            .with([lead(
+                "Connect Fly",
+                "Sign in to Fly, or make an account, in your browser",
+                Press::Connect,
+            )]),
+            rows: vec![
+                Row::Fact("Cost", COST.to_owned()),
+                Row::Fact(
+                    "Sleeps",
+                    "When nothing is running. Your next message wakes it.".to_owned(),
+                ),
+                Row::Fact(
+                    "Your Mac",
+                    "Can be off while threads run on Cloud.".to_owned(),
+                ),
+            ],
+        },
+        Fly::SignIn { url } => step(
+            CONNECT,
+            card(
+                Mark::Spinner,
+                "Approve Threadbear in your browser",
+                "Fly's page is open there. This carries on by itself once you've approved it.",
+            )
+            .with([
+                button("Back", "Stop waiting for fly.io", Press::Cancel),
+                button(
+                    "Open the page again",
+                    "Open fly.io's sign-in page again",
+                    Press::OpenPage(url.clone()),
+                ),
+            ]),
+        ),
+        Fly::Failed { message } => step(
+            CONNECT,
+            card(Mark::Trouble, "Fly isn't connected", why(Some(message))).with([lead(
+                "Try again",
+                "Sign in to Fly again in your browser",
+                Press::Connect,
+            )]),
+        ),
+        Fly::Choose { email, orgs } => {
+            let picked = orgs
+                .iter()
+                .filter(|o| o.can_pay)
+                .find(|o| picks.org.as_deref() == Some(&o.id))
+                .or_else(|| orgs.iter().find(|o| o.can_pay));
+            match picked {
+                Some(org) if picks.org_settled => step(LOGINS, logins_card(org, &state.logins)),
+                _ => step(PAYS, payer_card(email, orgs, picked)),
+            }
+        }
+    }
 }
 
 /// The card for a thread waiting on Cloud.
-pub fn start_card(start: &CloudStart, answer: &Answer, picks: &Picks) -> Card {
+pub fn start_card(start: &CloudStart, answer: &Answer) -> Card {
     match start.step.as_str() {
-        "setup" => setup_card(answer, picks, true),
+        "setup" => held_card(answer),
         "starting" => starting(),
         "github" => github_card(start, answer.state().and_then(|s| s.github.as_ref())),
         "failed" => card(
@@ -439,12 +579,11 @@ fn github_card(start: &CloudStart, code: Option<&GitHubCode>) -> Card {
     }
 }
 
-/// `sent`: a thread's waiting on it, or it's still the new-thread box.
-fn setup_card(answer: &Answer, picks: &Picks, sent: bool) -> Card {
+/// A thread waiting for Cloud to be set up: one line, with the way to the
+/// window that does it.
+fn held_card(answer: &Answer) -> Card {
     let state = match answer {
-        Answer::Asking => {
-            return card(Mark::Spinner, "Checking on Cloud", "").with([here()]);
-        }
+        Answer::Asking => return card(Mark::Spinner, "Checking on Cloud", "").with([here()]),
         Answer::Off(message) => {
             return card(
                 Mark::Trouble,
@@ -455,70 +594,35 @@ fn setup_card(answer: &Answer, picks: &Picks, sent: bool) -> Card {
         }
         Answer::Known(state) => state,
     };
-    if let Some(runner) = &state.runner {
-        match runner.state.as_str() {
-            "ready" => return starting(),
-            "creating" | "booting" => return making_card(runner, picks, sent),
-            // Once they've asked for another sign-in, the card is about that.
-            _ if state.fly == Fly::Idle => return trouble_card(runner),
-            _ => {}
-        }
+    if state.is_ready() {
+        return starting();
     }
-    match &state.fly {
-        Fly::Idle => card(
-            Mark::Cloud,
-            if sent {
-                "Cloud runs in your own Fly account"
-            } else {
-                "Set up Cloud in your own Fly account"
-            },
-            if sent {
-                format!("{COST} Your message goes once it's ready.")
-            } else {
-                format!("{COST} You can send your message before it's ready.")
-            },
-        )
-        .with([
-            lead(
-                "Connect Fly",
-                "Sign in to Fly, or make an account, in your browser",
-                Press::Connect,
-            ),
-            here(),
-        ]),
-        Fly::SignIn { url } => card(
+    if state.being_made() {
+        return card(
             Mark::Spinner,
-            "Waiting for fly.io",
-            "Approve Threadbear on the page in your browser, and this carries on.",
+            "Creating Cloud",
+            "Your message goes when it's ready.",
         )
         .with([
-            button(
-                "Open the page again",
-                "Open fly.io's sign-in page again",
-                Press::OpenPage(url.clone()),
-            ),
-            button("Cancel", "Stop waiting for fly.io", Press::Cancel),
-        ]),
-        Fly::Failed { message } => card(Mark::Trouble, "Fly isn't connected", why(Some(message)))
-            .with([
-                lead(
-                    "Try again",
-                    "Sign in to Fly again in your browser",
-                    Press::Connect,
-                ),
-                here(),
-            ]),
-        Fly::Choose { email, orgs } => {
-            let picked = orgs
-                .iter()
-                .filter(|o| o.can_pay)
-                .find(|o| picks.org.as_deref() == Some(&o.id))
-                .or_else(|| orgs.iter().find(|o| o.can_pay));
-            match picked {
-                Some(org) if picks.org_settled => logins_card(org, &state.logins),
-                _ => payer_card(email, orgs, picked),
-            }
+            button("Show setup", "See how making Cloud is going", Press::Show),
+            here(),
+        ]);
+    }
+    let finish = lead(
+        "Finish setup",
+        "Set Cloud up, and this thread starts there by itself",
+        Press::Show,
+    );
+    match &state.runner {
+        Some(runner) if state.fly == Fly::Idle => {
+            card(Mark::Trouble, trouble_card(runner).title, "").with([finish, here()])
         }
+        _ => card(
+            Mark::Cloud,
+            "Cloud isn't set up yet",
+            "Your message goes when it's ready.",
+        )
+        .with([finish, here()]),
     }
 }
 
@@ -528,15 +632,15 @@ fn payer_card(email: &str, orgs: &[Org], picked: Option<&Org>) -> Card {
     } else {
         format!("Signed in to Fly as {email}")
     };
-    let cancel = button("Cancel", "Sign out of Fly again", Press::Cancel);
+    let back = button("Back", "Sign out of Fly again", Press::Cancel);
     let mut card = match picked {
         Some(org) => card(Mark::Cloud, "Who pays for Cloud?", who).with([
+            back,
             lead(
                 format!("Use {}", org.name),
                 format!("{} pays Fly for Cloud", org.label()),
                 Press::UseOrg(org.id.clone()),
             ),
-            cancel,
         ]),
         // Nothing to pick: the way on is a card, on Fly's own page.
         None => {
@@ -547,18 +651,17 @@ fn payer_card(email: &str, orgs: &[Org], picked: Option<&Org>) -> Card {
                 format!("{who}. Add a card on fly.io, then check again."),
             )
             .with([
-                lead(
-                    "Add a card on fly.io",
-                    "Open Fly's billing page in your browser",
-                    Press::Page(format!("https://fly.io/dashboard/{slug}/billing")),
-                ),
+                back,
                 button(
                     "Check again",
                     "Sign in to Fly again to see the card",
                     Press::Connect,
                 ),
-                cancel,
-                here(),
+                lead(
+                    "Add a card on fly.io",
+                    "Open Fly's billing page in your browser",
+                    Press::Page(format!("https://fly.io/dashboard/{slug}/billing")),
+                ),
             ])
         }
     };
@@ -592,6 +695,7 @@ fn logins_card(org: &Org, logins: &[String]) -> Card {
             "It has no Claude login yet. Add one for it in Settings > Runners once it's ready.",
         )
         .with([
+            back,
             lead(
                 "Create Cloud",
                 format!(
@@ -600,7 +704,6 @@ fn logins_card(org: &Org, logins: &[String]) -> Card {
                 ),
                 create(false),
             ),
-            back,
         ]);
     }
     card(
@@ -612,40 +715,77 @@ fn logins_card(org: &Org, logins: &[String]) -> Card {
         ),
     )
     .with([
-        lead(
-            "Allow and create Cloud",
-            format!("Make Cloud on Fly, paid for by {}, with these logins", org.label()),
-            create(true),
-        ),
+        back,
         button(
             "Create without them",
             format!("Make Cloud on Fly, paid for by {}, with no Claude login yet", org.label()),
             create(false),
         ),
-        back,
+        lead(
+            "Allow and create Cloud",
+            format!("Make Cloud on Fly, paid for by {}, with these logins", org.label()),
+            create(true),
+        ),
     ])
 }
 
-fn making_card(runner: &CloudRunner, picks: &Picks, sent: bool) -> Card {
-    let now = if runner.state == "creating" {
-        "Making its machine and disk on Fly."
-    } else {
-        "Installing Claude Code."
-    };
-    let mut text = if sent {
-        format!("{now} You can leave this thread, and your message goes when it's ready.")
-    } else {
-        format!("{now} You can send your message now, and it goes when Cloud's ready.")
-    };
+fn making_step(runner: &CloudRunner, picks: &Picks) -> Setup {
+    let machine = "Making its machine and disk on Fly".to_owned();
+    let tools = "Installing Claude Code, Codex and GitHub's tools".to_owned();
+    let mut text = "This takes about 2 minutes. You can close this and carry on, and a message you send goes when it's ready.".to_owned();
     if picks.fly_signed_in {
         text += " ";
         text += STILL_SIGNED_IN;
     }
-    card(Mark::Spinner, "Creating Cloud", text).with([button(
-        "Cancel and delete it",
-        "Stop, and delete what's been made on Fly. It asks first",
-        Press::Remove(runner.runner_id.clone()),
-    )])
+    Setup {
+        at: CREATE,
+        card: card(Mark::Spinner, "Creating Cloud", text).with([button(
+            "Cancel and delete it",
+            "Stop, and delete what's been made on Fly. It asks first",
+            Press::Remove(runner.runner_id.clone()),
+        )]),
+        rows: if runner.state == "creating" {
+            vec![Row::Now(machine), Row::Next(tools)]
+        } else {
+            vec![Row::Done(machine), Row::Now(tools)]
+        },
+    }
+}
+
+fn ready_step(state: &CloudState, runner: &CloudRunner, for_thread: bool) -> Setup {
+    let mut rows = Vec::new();
+    if !runner.org.is_empty() {
+        rows.push(Row::Done(format!("{} pays Fly for it", runner.org)));
+    }
+    rows.push(if state.sharing {
+        Row::Done("It has this Mac's Claude logins".to_owned())
+    } else {
+        Row::Next("It has no Claude login yet. Add one in Settings > Runners".to_owned())
+    });
+    let (text, on) = if for_thread {
+        (
+            "Your thread is starting there now.",
+            lead(
+                "Done",
+                "Close this, and go back to your thread",
+                Press::Close,
+            ),
+        )
+    } else {
+        (
+            "It sleeps when nothing is running, and your next message wakes it.",
+            lead(
+                "Start a thread on Cloud",
+                "Close this with Cloud picked for your new thread",
+                Press::Start,
+            ),
+        )
+    };
+    Setup {
+        at: STEPS.len(),
+        card: card(Mark::Cloud, "Cloud is ready", text).with([on]),
+        rows,
+    }
 }
 
 /// After `flySignedOut: false`.
@@ -661,17 +801,16 @@ fn trouble_card(runner: &CloudRunner) -> Card {
             refused_words(runner),
         )
         .with([
-            lead(
-                "Open fly.io",
-                "Open its app on fly.io, to delete it there",
-                Press::Page(runner.app_url()),
-            ),
             button(
                 "I've deleted it",
                 "Forget the old Cloud, so you can set up another",
                 Press::Gone(runner.runner_id.clone()),
             ),
-            here(),
+            lead(
+                "Open fly.io",
+                "Open its app on fly.io, to delete it there",
+                Press::Page(runner.app_url()),
+            ),
         ]);
     }
     let again = lead(
@@ -693,7 +832,7 @@ fn trouble_card(runner: &CloudRunner) -> Card {
         ),
         (_, e) => format!("{} Nothing is left on Fly.", why(e.as_deref())),
     };
-    card(Mark::Trouble, title, text).with([again, here()])
+    card(Mark::Trouble, title, text).with([again])
 }
 
 /// What to do once Fly has turned its key down.
@@ -813,45 +952,40 @@ mod tests {
         card.buttons.iter().map(|b| b.label.as_str()).collect()
     }
 
-    fn setup(answer: &Answer, picks: &Picks) -> Card {
-        start_card(&start("setup"), answer, picks)
+    fn window(answer: &Answer, picks: &Picks) -> Setup {
+        setup(answer, picks, false)
+    }
+
+    fn idle() -> Answer {
+        known(json!({ "fly": { "step": "idle" } }))
     }
 
     #[test]
-    fn the_first_card_says_the_cost_and_offers_this_mac() {
-        let c = setup(
-            &known(json!({ "fly": { "step": "idle" } })),
-            &Picks::default(),
-        );
-        assert_eq!(c.title, "Cloud runs in your own Fly account");
-        assert_eq!(c.text, format!("{COST} Your message goes once it's ready."));
-        assert_eq!(labels(&c), ["Connect Fly", "Run on this Mac"]);
-        assert!(c.buttons[0].primary && !c.buttons[1].primary);
+    fn the_first_step_says_what_it_is_and_costs() {
+        let s = window(&idle(), &Picks::default());
+        assert_eq!((s.at, labels(&s.card)), (CONNECT, vec!["Connect Fly"]));
+        assert!(s.card.buttons[0].primary);
+        assert!(matches!(&s.rows[0], Row::Fact("Cost", c) if c.contains("US$1.50")));
     }
 
     #[test]
     fn a_sign_in_waits_with_its_page() {
         let a = known(json!({ "fly": { "step": "signIn", "url": "https://fly.io/x" } }));
-        let c = setup(&a, &Picks::default());
+        let s = window(&a, &Picks::default());
+        assert_eq!((s.at, s.card.mark), (CONNECT, Mark::Spinner));
+        assert_eq!(labels(&s.card), ["Back", "Open the page again"]);
         assert_eq!(
-            (c.mark, c.title.as_str()),
-            (Mark::Spinner, "Waiting for fly.io")
-        );
-        assert_eq!(labels(&c), ["Open the page again", "Cancel"]);
-        assert_eq!(
-            c.buttons[0].press,
+            s.card.buttons[1].press,
             Press::OpenPage("https://fly.io/x".into())
         );
     }
 
     #[test]
     fn the_first_org_that_can_pay_is_picked() {
-        let c = setup(&choose(json!([])), &Picks::default());
-        assert_eq!(c.title, "Who pays for Cloud?");
-        assert_eq!(c.text, "Signed in to Fly as sam@example.com");
-        let rows: Vec<_> = c
-            .orgs
-            .iter()
+        let s = window(&choose(json!([])), &Picks::default());
+        assert_eq!((s.at, s.card.title.as_str()), (PAYS, "Who pays for Cloud?"));
+        assert_eq!(s.card.text, "Signed in to Fly as sam@example.com");
+        let rows: Vec<_> = (s.card.orgs.iter())
             .map(|o| (o.label.as_str(), o.note, o.picked))
             .collect();
         assert_eq!(
@@ -862,16 +996,19 @@ mod tests {
                 ("Personal (sam-old)", "Card on file", false),
             ]
         );
-        assert_eq!(labels(&c), ["Use Personal", "Cancel"]);
+        assert_eq!(labels(&s.card), ["Back", "Use Personal"]);
         // Another picked, and one that can't pay never is.
-        let pick = |id: &str| Picks {
-            org: Some(id.into()),
-            ..Picks::default()
+        let use_of = |id: &str| {
+            let picks = Picks {
+                org: Some(id.into()),
+                ..Picks::default()
+            };
+            window(&choose(json!([])), &picks).card.buttons[1]
+                .press
+                .clone()
         };
-        let c = setup(&choose(json!([])), &pick("o2"));
-        assert_eq!(c.buttons[0].press, Press::UseOrg("o2".into()));
-        let c = setup(&choose(json!([])), &pick("o0"));
-        assert_eq!(c.buttons[0].press, Press::UseOrg("o1".into()));
+        assert_eq!(use_of("o2"), Press::UseOrg("o2".into()));
+        assert_eq!(use_of("o0"), Press::UseOrg("o1".into()));
     }
 
     #[test]
@@ -886,18 +1023,14 @@ mod tests {
             org_settled: true,
             ..Picks::default()
         };
-        let c = setup(&a, &picks);
+        let s = window(&a, &picks);
+        assert_eq!(s.at, PAYS);
         assert_eq!(
-            labels(&c),
-            [
-                "Add a card on fly.io",
-                "Check again",
-                "Cancel",
-                "Run on this Mac"
-            ]
+            labels(&s.card),
+            ["Back", "Check again", "Add a card on fly.io"]
         );
         assert_eq!(
-            c.buttons[0].press,
+            s.card.buttons[2].press,
             Press::Page("https://fly.io/dashboard/acme/billing".into())
         );
     }
@@ -908,81 +1041,93 @@ mod tests {
             org_settled: true,
             ..Picks::default()
         };
-        let c = setup(&choose(json!(["a@x.com", "b@x.com", "c@x.com"])), &picks);
-        assert_eq!(c.title, "Let Cloud use this Mac's Claude logins?");
+        let s = window(&choose(json!(["a@x.com", "b@x.com", "c@x.com"])), &picks);
+        assert_eq!(s.at, LOGINS);
         assert!(
-            c.text.starts_with("a@x.com, b@x.com and c@x.com."),
+            s.card.text.starts_with("a@x.com, b@x.com and c@x.com."),
             "{}",
-            c.text
+            s.card.text
         );
         assert_eq!(
-            labels(&c),
-            ["Allow and create Cloud", "Create without them", "Back"]
+            labels(&s.card),
+            ["Back", "Create without them", "Allow and create Cloud"]
         );
         let create = |share| Press::Create {
             org: "o1".into(),
             share,
         };
-        assert_eq!(c.buttons[0].press, create(true));
-        assert_eq!(c.buttons[1].press, create(false));
-        let c = setup(&choose(json!([])), &picks);
-        assert_eq!(labels(&c), ["Create Cloud", "Back"]);
+        assert_eq!(s.card.buttons[1].press, create(false));
+        assert_eq!(s.card.buttons[2].press, create(true));
+        let c = window(&choose(json!([])), &picks).card;
+        assert_eq!(labels(&c), ["Back", "Create Cloud"]);
         assert!(c.text.contains("no Claude login yet") && c.text.contains("Settings > Runners"));
-        assert_eq!(c.buttons[0].press, create(false));
+        assert_eq!(c.buttons[1].press, create(false));
     }
 
     #[test]
-    fn being_made_offers_only_to_cancel() {
-        for (state, says) in [
-            ("creating", "machine"),
-            ("booting", "Installing Claude Code"),
-        ] {
-            let c = setup(&runner(json!({ "state": state })), &Picks::default());
-            assert_eq!(
-                (c.mark, c.title.as_str()),
-                (Mark::Spinner, "Creating Cloud")
-            );
-            assert!(c.text.contains(says), "{}", c.text);
-            assert_eq!(labels(&c), ["Cancel and delete it"]);
-        }
+    fn being_made_says_how_far_it_is() {
+        let making = |state: &str, picks: &Picks| window(&runner(json!({ "state": state })), picks);
+        let s = making("creating", &Picks::default());
+        assert_eq!((s.at, s.card.title.as_str()), (CREATE, "Creating Cloud"));
+        assert_eq!(labels(&s.card), ["Cancel and delete it"]);
+        assert!(matches!(&s.rows[..], [Row::Now(m), Row::Next(_)] if m.contains("machine")));
+        let s = making("booting", &Picks::default());
+        assert!(matches!(&s.rows[..], [Row::Done(_), Row::Now(t)] if t.contains("Claude Code")));
         let left = Picks {
             fly_signed_in: true,
             ..Picks::default()
         };
-        let c = setup(&runner(json!({ "state": "creating" })), &left);
-        assert!(c.text.ends_with(STILL_SIGNED_IN));
+        assert!(making("creating", &left)
+            .card
+            .text
+            .ends_with(STILL_SIGNED_IN));
+    }
+
+    #[test]
+    fn once_ready_it_goes_on_to_a_thread() {
+        let ready = runner(json!({ "state": "ready" }));
+        let s = setup(&ready, &Picks::default(), false);
+        assert_eq!(
+            (s.at, s.card.title.as_str()),
+            (STEPS.len(), "Cloud is ready")
+        );
+        assert_eq!(s.card.buttons[0].press, Press::Start);
+        // Not said to have logins it wasn't given.
+        assert!(
+            matches!(&s.rows[..], [Row::Done(_), Row::Next(t)] if t.contains("no Claude login"))
+        );
+        let s = setup(&ready, &Picks::default(), true);
+        assert_eq!(s.card.buttons[0].press, Press::Close);
     }
 
     #[test]
     fn what_went_wrong_can_be_tried_again() {
-        let c = setup(
-            &runner(json!({ "state": "failed", "error": "No room." })),
-            &Picks::default(),
-        );
-        assert_eq!(c.text, "No room. Nothing is left on Fly.");
-        assert_eq!(labels(&c), ["Try again", "Run on this Mac"]);
-        assert_eq!(c.buttons[0].press, Press::Connect);
-        let c = setup(
-            &runner(json!({ "state": "removing", "error": "Late." })),
-            &Picks::default(),
-        );
-        assert!(c.text.starts_with("Late. What was made is being deleted"));
-        let c = setup(&runner(json!({ "state": "removing" })), &Picks::default());
-        assert_eq!(c.title, "Cloud is being deleted");
-        let c = setup(
-            &runner(json!({ "state": "removing", "refused": true })),
-            &Picks::default(),
-        );
-        assert!(c.text.contains("threadbear-abc"));
+        let of = |v: Value| window(&runner(v), &Picks::default());
+        let s = of(json!({ "state": "failed", "error": "No room." }));
         assert_eq!(
-            labels(&c),
-            ["Open fly.io", "I've deleted it", "Run on this Mac"]
+            (s.at, s.card.text.as_str()),
+            (CREATE, "No room. Nothing is left on Fly.")
         );
+        assert_eq!(labels(&s.card), ["Try again"]);
+        assert_eq!(s.card.buttons[0].press, Press::Connect);
+        let s = of(json!({ "state": "removing", "error": "Late." }));
+        assert!(s
+            .card
+            .text
+            .starts_with("Late. What was made is being deleted"));
+        let s = of(json!({ "state": "removing" }));
+        assert_eq!(
+            (s.at, s.card.title.as_str()),
+            (CONNECT, "Cloud is being deleted")
+        );
+        let s = of(json!({ "state": "removing", "refused": true }));
+        assert!(s.card.text.contains("threadbear-abc"));
+        assert_eq!(labels(&s.card), ["I've deleted it", "Open fly.io"]);
         let a = known(json!({ "fly": { "step": "failed", "message": "Ran out of time." } }));
-        let c = setup(&a, &Picks::default());
+        let c = window(&a, &Picks::default()).card;
         assert_eq!(
             (c.text.as_str(), labels(&c)),
-            ("Ran out of time.", vec!["Try again", "Run on this Mac"])
+            ("Ran out of time.", vec!["Try again"])
         );
     }
 
@@ -994,17 +1139,38 @@ mod tests {
         s.fly = Fly::SignIn {
             url: "https://fly.io/x".into(),
         };
+        let a = Answer::Known(s);
+        assert_eq!(window(&a, &Picks::default()).at, CONNECT);
         assert_eq!(
-            setup(&Answer::Known(s), &Picks::default()).title,
-            "Waiting for fly.io"
+            start_card(&start("setup"), &a).title,
+            "Cloud isn't set up yet"
         );
     }
 
     #[test]
-    fn once_ready_it_starts() {
-        let ready = runner(json!({ "state": "ready" }));
-        assert_eq!(setup(&ready, &Picks::default()).title, "Starting on Cloud");
-        let c = start_card(&start("starting"), &Answer::Asking, &Picks::default());
+    fn a_waiting_thread_has_one_line_and_the_way_to_the_window() {
+        let held = |a: &Answer| start_card(&start("setup"), a);
+        let c = held(&idle());
+        assert_eq!(labels(&c), ["Finish setup", "Run on this Mac"]);
+        assert_eq!(c.buttons[0].press, Press::Show);
+        for state in ["creating", "booting"] {
+            let c = held(&runner(json!({ "state": state })));
+            assert_eq!(
+                (c.mark, c.title.as_str()),
+                (Mark::Spinner, "Creating Cloud")
+            );
+            assert_eq!(labels(&c), ["Show setup", "Run on this Mac"]);
+        }
+        let c = held(&runner(json!({ "state": "failed", "error": "No room." })));
+        assert_eq!(
+            (c.title.as_str(), c.buttons[0].press.clone()),
+            ("Cloud couldn't be set up", Press::Show)
+        );
+        assert_eq!(
+            held(&runner(json!({ "state": "ready" }))).title,
+            "Starting on Cloud"
+        );
+        let c = start_card(&start("starting"), &Answer::Asking);
         assert_eq!((c.mark, c.buttons.len()), (Mark::Spinner, 0));
     }
 
@@ -1012,14 +1178,14 @@ mod tests {
     fn github_asks_then_shows_its_code() {
         let mut s = start("github");
         s.repo = Some("acme/website".into());
-        let c = start_card(&s, &Answer::Asking, &Picks::default());
+        let c = start_card(&s, &Answer::Asking);
         assert_eq!(c.title, "Cloud needs GitHub to fetch acme/website");
         assert_eq!(labels(&c), ["Connect GitHub", "Run on this Mac"]);
         s.message = Some("That code ran out.".into());
-        let c = start_card(&s, &Answer::Asking, &Picks::default());
+        let c = start_card(&s, &Answer::Asking);
         assert_eq!(c.text, "That code ran out.");
         let code = json!({ "fly": { "step": "idle" }, "github": { "code": "ABCD-1234", "url": "https://github.com/login/device" } });
-        let c = start_card(&s, &known(code), &Picks::default());
+        let c = start_card(&s, &known(code));
         assert_eq!(c.code.as_deref(), Some("ABCD-1234"));
         assert_eq!(labels(&c), ["Copy code and open GitHub", "Run on this Mac"]);
     }
@@ -1028,7 +1194,7 @@ mod tests {
     fn a_failed_or_unknown_step_has_a_way_out() {
         let mut s = start("failed");
         s.message = Some("Cloud has no login for sam@example.com.".into());
-        let c = start_card(&s, &Answer::Asking, &Picks::default());
+        let c = start_card(&s, &Answer::Asking);
         assert_eq!(c.text, "Cloud has no login for sam@example.com.");
         assert_eq!(c.buttons[0].press, Press::Retry);
         for (step, answer) in [
@@ -1036,7 +1202,7 @@ mod tests {
             ("setup", Answer::Asking),
             ("setup", Answer::Off("Off.".into())),
         ] {
-            let c = start_card(&start(step), &answer, &Picks::default());
+            let c = start_card(&start(step), &answer);
             assert_eq!(labels(&c), ["Run on this Mac"]);
         }
     }
@@ -1044,10 +1210,7 @@ mod tests {
     #[test]
     fn the_menu_says_when_it_isnt_ready() {
         let note = |a: Answer| a.state().and_then(CloudState::menu_note);
-        assert_eq!(
-            note(known(json!({ "fly": { "step": "idle" } }))),
-            Some("Set up…")
-        );
+        assert_eq!(note(idle()), Some("Set up…"));
         assert_eq!(
             note(runner(json!({ "state": "booting" }))),
             Some("Setting up…")
@@ -1057,47 +1220,25 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_says_when_it_starts() {
-        let of = |a: &Answer| hint("website", a.state());
+    fn the_hint_says_when_it_starts_and_leads_to_the_window() {
+        let of = |a: &Answer| (hint("website", a.state()), hint_link(a.state()));
+        let not_yet = "Starts in website on Cloud once it's set up.".to_owned();
+        assert_eq!(of(&idle()), (not_yet.clone(), Some("Set up…")));
         assert_eq!(
-            of(&known(json!({ "fly": { "step": "idle" } }))),
-            "Starts in website on Cloud once it's set up."
-        );
-        assert_eq!(
-            of(&runner(json!({ "state": "ready" }))),
-            "Starts in website on Cloud."
+            of(&runner(json!({ "state": "failed" }))),
+            (not_yet, Some("Set up…"))
         );
         assert_eq!(
             of(&runner(json!({ "state": "booting" }))),
-            "Starts in website on Cloud once it's set up."
+            (
+                "Creating Cloud. Your message goes when it's ready.".to_owned(),
+                Some("Show setup")
+            )
         );
-    }
-
-    #[test]
-    fn the_new_thread_box_has_the_setup_until_cloud_is_ready() {
-        let new = |a: &Answer| new_card(a, &Picks::default());
-        let idle = known(json!({ "fly": { "step": "idle" } }));
-        let c = new(&idle).expect("a card");
-        assert_eq!(c.title, "Set up Cloud in your own Fly account");
-        assert_eq!(labels(&c), ["Connect Fly", "Run on this Mac"]);
-        assert!(c
-            .text
-            .ends_with("You can send your message before it's ready."));
-        for state in ["creating", "booting"] {
-            let c = new(&runner(json!({ "state": state }))).expect("a card");
-            assert_eq!(c.title, "Creating Cloud");
-            assert!(
-                c.text.contains("You can send your message now"),
-                "{}",
-                c.text
-            );
-        }
-        for state in ["removing", "failed"] {
-            assert!(new(&runner(json!({ "state": state }))).is_some());
-        }
-        assert_eq!(new(&runner(json!({ "state": "ready" }))), None);
-        assert_eq!(new(&Answer::Asking), None);
-        assert_eq!(new(&Answer::Off("Off.".to_owned())), None);
+        assert_eq!(
+            of(&runner(json!({ "state": "ready" }))),
+            ("Starts in website on Cloud.".to_owned(), None)
+        );
     }
 
     #[test]
