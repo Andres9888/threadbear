@@ -1,0 +1,80 @@
+{
+  "release": "2026-12-27",
+  "highlights": [
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "A quilt that grows as you use Threadbear",
+      "text": "Earn felt squares in the desktop app for things like your 1,000th thread, a thread every day for a month or one started at 3 am. Quilt shows in the left bar when there’s a new square to sew on. It’s also in ⌘K, and you can share it as a video.",
+      "media": {
+        "type": "clip",
+        "src": "quilt.mp4",
+        "alt": "A 5,000 threads square drops onto a felt quilt and is sewn on with a needle and confetti. Then a tag on another square shows it’s halfway to 10,000 threads.",
+        "poster": "quilt.webp",
+        "width": 1240,
+        "height": 820
+      }
+    },
+    {
+      "kind": "added",
+      "audience": "public",
+      "title": "Live pages on your phone",
+      "text": "Tap Live pages at the bottom of the iPhone Inbox, or the window button at the top on Android, to open the pages your agents made. They run right there on the phone.",
+      "media": {
+        "type": "clip",
+        "src": "live-pages.mp4",
+        "alt": "On the iPhone, a tap on Live pages lists the pages an agent made. Opening Raised bed planner runs it on the phone, and tapped squares fill with vegetables.",
+        "poster": "live-pages.webp",
+        "width": 880,
+        "height": 1840
+      }
+    },
+    {
+      "kind": "changed",
+      "audience": "public",
+      "title": "Choose between mockups on your phone",
+      "text": "When an agent asks you to choose, the phone apps and the website now show one option at a time. Tap the small pictures along the bottom to move between them and pick one, or say none of them work.",
+      "media": {
+        "type": "clip",
+        "src": "reviews.mp4",
+        "alt": "On the iPhone, tapping the small pictures along the bottom moves between three layouts of a plant list, then the first one is picked.",
+        "poster": "reviews.webp",
+        "width": 880,
+        "height": 1774
+      }
+    },
+    {
+      "kind": "fixed",
+      "audience": "public",
+      "title": "Answer in your own words on your phone",
+      "text": "Type your answer on a Needs you card and send it. Before, a card with one question only sent when you tapped one of its answers.",
+      "media": {
+        "type": "clip",
+        "src": "own-words.mp4",
+        "alt": "On the iPhone, a typed answer goes into a card with two suggested answers and is sent to the agent without tapping either of them.",
+        "poster": "own-words.webp",
+        "width": 880,
+        "height": 1480
+      }
+    }
+  ],
+  "added": [],
+  "changed": [],
+  "fixed": [
+    "Settings and Tasks no longer sometimes freeze on a black screen when you open them in the iPhone app.",
+    {
+      "text": "Pictures of an agent’s mockups no longer come out blank when a script draws the page. This one needs a Mac.",
+      "credit": "Crispaul Obana"
+    },
+    {
+      "text": "Copy a whole paragraph of a reply and its pull request links come with it.",
+      "credit": "Gerson Goulart"
+    },
+    "Arrows an agent draws on a mockup show up again.",
+    "A yes or no question from an agent now always comes with answers to tap.",
+    {
+      "text": "On Linux, an agent changing your own copy of Threadbear can land its work from its thread.",
+      "credit": "Crispaul Obana"
+    }
+  ]
+}
