@@ -213,7 +213,7 @@ struct PendingCard: View {
         let answers = Answers.build(questions, chosen: chosen, typed: typed)
         let summary = Answers.summary(questions, answers: answers)
         model.answerCard(approvalId, choice: "send", send: { backend in
-            try await backend.answer(threadId: threadId, approvalId: approvalId, answers: answers, summary: summary)
+            try await backend.answer(threadId: threadId, approvalId: approvalId, answers: Answers.forWire(questions, answers: answers), summary: summary)
         }, sent: onSent)
     }
 }

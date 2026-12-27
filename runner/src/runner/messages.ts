@@ -427,12 +427,31 @@ export function oneLine(text: string, max: number): string {
   return cutSafely(s, max, '…');
 }
 
+// A question card's answers as a Convex command carries them. Convex refuses
+// some texts as a field name (a line break, anything past plain ASCII such as a
+// curly quote), so those questions go by their number. One whose number is
+// another question's text is left out rather than given to it. The phones and
+// the website do the same (Answers.forWire, web/src/question-answers.ts).
+const FIELD_NAME = /^(?!\$)[ -~]{1,1024}$/;
+
+export function wireAnswers(questions: Pick<Question, 'question'>[], answers: Record<string, string>): Record<string, string> {
+  const out = { ...answers };
+  questions.forEach(({ question }, i) => {
+    if (FIELD_NAME.test(question) || answers[question] === undefined) return;
+    delete out[question];
+    if (!questions.some((q) => q.question === String(i))) out[String(i)] = answers[question];
+  });
+  return out;
+}
+
 // Maps answers keyed by question text, header or index to question text,
-// which is what the CLI's AskUserQuestion expects.
+// which is what the CLI's AskUserQuestion expects. A header or index that's
+// another question's text is that question's.
 export function matchAnswers(questions: Question[], answers: Record<string, string>): Record<string, string> | null {
   const out: Record<string, string> = {};
   questions.forEach((q, i) => {
-    const v = answers[q.question] ?? (q.header ? answers[q.header] : undefined) ?? answers[String(i)];
+    const own = [q.question, q.header, String(i)].filter((k) => k && (k === q.question || !questions.some((other) => other.question === k)));
+    const v = own.map((k) => answers[k!]).find((a) => a !== undefined);
     if (typeof v === 'string') out[q.question] = v;
   });
   if (questions.length && Object.keys(out).length === 0) return null;

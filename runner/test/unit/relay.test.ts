@@ -217,6 +217,19 @@ test('a subscribe watches a tail and the row, and new rows reach clients only', 
   assert.equal(last[1]!.decision, 'deny');
 });
 
+test("another machine's question Convex refuses as a field name is answered by its number", async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const questions = ['Which?', 'Write x\nBlocked.', '7'].map((question) => ({ question, multiSelect: false, options: [{ label: 'A' }] }));
+  h.subs.get('relay:remoteThread')![0]!.onUpdate({ runnerId: 'mac-mini', status: 'waiting', pendingApproval: { approvalId: 'q1', kind: 'question', seq: 22, questions } });
+  const respond = h.relay.call(T, 'approvals.respond', { threadId: T, approvalId: 'q1', decision: 'answered', answers: { 'Which?': 'A', 'Write x\nBlocked.': 'B', 7: 'C' } });
+  await new Promise((r) => setImmediate(r));
+  const cmd = h.calls.find((c) => c.fn === 'relay:queueCommand')!;
+  assert.deepEqual((cmd.args.args as { answers: unknown }).answers, { 'Which?': 'A', 1: 'B', 7: 'C' });
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await respond;
+});
+
 test('a subscriber receives only its missing late events, independent of another reader', async () => {
   const h = harness();
   await h.relay.call(T, 'threads.events', { threadId: T });

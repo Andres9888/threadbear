@@ -453,6 +453,16 @@ import UniformTypeIdentifiers
         let one = [Question(question: "Which?", options: [.init(label: "A")])]
         #expect(Answers.build(one, chosen: [0: ["A"]], typed: "something else") == ["Which?": "something else"])
     }
+
+    @Test func aQuestionConvexRefusesAsAFieldNameGoesByItsNumber() {
+        let texts = ["Which?", "Write x\nThe safety check stopped it.", "Café?", "$set", "_id", "", String(repeating: "x", count: 1025)]
+        let questions = texts.map { Question(question: $0, options: [.init(label: "A")]) }
+        let answers = Dictionary(uniqueKeysWithValues: texts.map { ($0, "A") })
+        #expect(Answers.forWire(questions, answers: answers) == ["Which?": "A", "1": "A", "2": "A", "3": "A", "_id": "A", "5": "A", "6": "A"])
+        #expect(Answers.forWire(questions, answers: ["Café?": "A"]) == ["2": "A"])
+        let digits = ["One\nTwo?", "0"].map { Question(question: $0, options: []) }
+        #expect(Answers.forWire(digits, answers: ["One\nTwo?": "Yes", "0": "No"]) == ["0": "No"])
+    }
 }
 
 @Suite struct PairingTests {

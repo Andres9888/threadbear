@@ -7135,11 +7135,13 @@ export class ConvexSync {
     const pending = [this.pending.get(threadId), ...(this.cardsBehind.get(threadId) ?? [])].find((c) => c?.approvalId === approvalId);
     if (pending?.kind !== 'question') return answers;
     const out = { ...answers };
-    for (const q of pending.questions) {
-      const seen = this.scrubber.safeText(q.question);
-      if (seen !== q.question && out[seen] !== undefined && out[q.question] === undefined) {
-        out[q.question] = out[seen]!;
-        delete out[seen];
+    for (const [i, q] of pending.questions.entries()) {
+      // By its number when its text can't be a field name (wireAnswers).
+      const number = pending.questions.some((other) => other.question === String(i)) ? [] : [String(i)];
+      const key = [this.scrubber.safeText(q.question), ...number].find((k) => out[k] !== undefined);
+      if (key !== undefined && key !== q.question && out[q.question] === undefined) {
+        out[q.question] = out[key]!;
+        delete out[key];
       }
       // Several picks arrive joined with ", ", and a label can hold a comma.
       const picked = out[q.question];

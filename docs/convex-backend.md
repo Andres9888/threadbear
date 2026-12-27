@@ -425,8 +425,10 @@ phone names must be one that has heartbeated (or `"any"`), else
 - `phone:respond({ token, threadId, approvalId, decision: "allow" |
   "allowAlways" | "deny", message? })`
 - `phone:answer({ token, threadId, approvalId, answers: Record<string,
-  string>, message? })`: one answer per question keyed by its text, as
-  the runner's `approvals.respond` with decision `answered` takes it;
+  string>, message? })`: one answer per question keyed by its text, or by
+  its number from 0 when Convex can't take the text as a field name (a line
+  break, a curly quote), as the runner's `approvals.respond` with decision
+  `answered` takes it;
   `message` is the answers in one line for the transcript (default: joined
   with "; ").
 - `phone:secret({ token, threadId, approvalId, sealed?: { epk, nonce,

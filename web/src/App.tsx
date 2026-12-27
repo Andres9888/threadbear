@@ -34,6 +34,7 @@ import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
 import { withFailed, withoutSent } from './composer-draft';
 import { isPaged, nextUnanswered } from './ask-pager';
+import { answersForWire, answersLine } from './question-answers';
 import { previewOf, ShareControl, SharePage } from './share';
 import { busy, Lists, ResizeHandle, type Row, useSidebarWidth } from './sidebar';
 import { Pop } from './menu';
@@ -1125,9 +1126,7 @@ function ApprovalCard({ token, threadId, approval }: { token: string; threadId: 
           className="btn primary"
           disabled={!ready || reply.busy}
           onClick={() => {
-            // Multi-select choices go in one comma-joined string, as the Mac app sends them.
-            const flat = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v.join(', ')]));
-            void reply.run(() => answer({ token, threadId, approvalId: approval.approvalId, answers: flat }), 'answer');
+            void reply.run(() => answer({ token, threadId, approvalId: approval.approvalId, answers: answersForWire(approval.questions, answers), message: answersLine(approval.questions, answers) }), 'answer');
           }}
         >
           {pressed('answer') ? <span className="spinner" /> : null}

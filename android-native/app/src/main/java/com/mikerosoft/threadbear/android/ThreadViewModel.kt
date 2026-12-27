@@ -300,7 +300,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
     fun answer(approvalId: String, questions: List<Question>, chosen: Map<Int, Set<String>>, typed: String) {
         val answers = Answers.build(questions, chosen, typed)
         if (answers.isEmpty()) return
-        answerCard(approvalId, "answer") { it.answer(threadId, approvalId, answers, Answers.summary(questions, answers)) }
+        answerCard(approvalId, "answer") { it.answer(threadId, approvalId, Answers.forWire(questions, answers), Answers.summary(questions, answers)) }
     }
 
     /** Sealed here to the paired Mac's key; refused if the card's key isn't that one. */

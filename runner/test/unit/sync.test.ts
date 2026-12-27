@@ -1,5 +1,6 @@
 // The Convex mirror (src/sync.ts) against a fake deployment: what it
 // writes, when it coalesces, and how it carries on when Convex is away.
+import { matchAnswers, wireAnswers } from '../../src/runner/messages.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -3948,10 +3949,26 @@ test('a phone answer in scrubbed words reaches the CLI in the real ones', async 
   const comma = `Key ${FAKE_KEY}, prod`;
   internals.pending.set('c', { approvalId: 'b', kind: 'question', questions: [{ question: 'Which?', multiSelect: true, options: [{ label: comma }, { label: 'No' }] }] });
   assert.deepEqual(internals.realAnswers('c', 'b', { 'Which?': 'Key [REDACTED], prod, No' }), { 'Which?': `${comma}, No` });
+  // By number: a phone sends one Convex can't take as a field name that way.
+  internals.pending.set('n', { approvalId: 'd', kind: 'question', questions: [{ question: 'Plain?', multiSelect: false, options: [{ label: 'Yes' }] }, { question: `Line one\nLine two?`, multiSelect: false, options: [{ label }, { label: 'No' }] }] });
+  assert.deepEqual(internals.realAnswers('n', 'd', { 'Plain?': 'Yes', 1: 'The key [REDACTED]' }), { 'Plain?': 'Yes', 'Line one\nLine two?': label });
+  internals.pending.set('d', { approvalId: 'e', kind: 'question', questions: [{ question: '1', multiSelect: false, options: [] }, { question: 'One\nTwo?', multiSelect: false, options: [] }] });
+  assert.deepEqual(internals.realAnswers('d', 'e', { 1: 'first' }), { 1: 'first' }, "a question's own text comes before another's number");
+  internals.pending.set('two', { approvalId: 'f', kind: 'question', questions: ['1', '0', '02'].map((question) => ({ question, multiSelect: false, options: [] })) });
+  for (const sent of [{ 0: 'zero', 1: 'one' }, { '02': 'Skip' }] as Record<string, string>[]) assert.deepEqual(internals.realAnswers('two', 'f', sent), sent);
   // Asked while another card came and took the row (Codex review).
   internals.cardsBehind.set('t', [internals.pending.get('t')]);
   internals.pending.set('t', { approvalId: 'newer', kind: 'approval', title: 'x', options: [] });
   assert.deepEqual(internals.realAnswers('t', 'a', { 'Use [REDACTED] here?': 'The key [REDACTED]', 'Plain?': 'Yes' }), { [q]: label, 'Plain?': 'Yes' });
+});
+
+test("an answer sent for one question is never given to another by its number or header", () => {
+  const ask = (...qs: [string, string?][]) => qs.map(([question, header]) => ({ question, ...(header ? { header } : {}), multiSelect: false, options: [] }));
+  const through = (qs: ReturnType<typeof ask>, picks: Record<string, string>) => matchAnswers(qs, wireAnswers(qs, picks));
+  assert.deepEqual(through(ask(['One\nTwo?'], ['Café?']), { 'One\nTwo?': 'A', 'Café?': 'B' }), { 'One\nTwo?': 'A', 'Café?': 'B' });
+  assert.deepEqual(through(ask(['One\nTwo?'], ['0']), { 'One\nTwo?': 'Yes', 0: 'No' }), { 0: 'No' });
+  assert.deepEqual(matchAnswers(ask(['Café?'], ['Deploy?', 'Café?']), { 'Café?': 'Yes' }), { 'Café?': 'Yes' });
+  assert.deepEqual(matchAnswers(ask(['Deploy?', 'Ship']), { Ship: 'Yes' }), { 'Deploy?': 'Yes' });
 });
 
 test("an archived thread's folder is looked at for its history", async () => {

@@ -53,6 +53,7 @@ import { mayHaveArrived } from './network-cause.ts';
 import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, REMOTE_ACCESS_MODES, RpcError, isEffortLevel, isPermissionMode, isRemoteAccessMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type MailReply, type ReviewDraft, type ReviewShot } from './protocol.ts';
 import type { FromMac } from './runner/new-threads.ts';
 import { WAITING_FOR } from './wait-state.ts';
+import { wireAnswers } from './runner/messages.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
 import { pageSizeFor } from './review-media.ts';
@@ -2349,7 +2350,14 @@ export class Relay {
         const approvalId = String(p.approvalId ?? '');
         const decision = String(p.decision ?? '');
         const message = typeof p.message === 'string' ? p.message : undefined;
-        await this.command(w.runnerId, threadId, 'respond', { approvalId, decision, ...(message ? { message } : {}), ...(p.answers && typeof p.answers === 'object' ? { answers: p.answers } : {}) }, { done: true });
+        const given = p.answers && typeof p.answers === 'object' ? (p.answers as Record<string, string>) : undefined;
+        if (given && !w.loaded) {
+          await this.load(w);
+          this.assertActive(w);
+        }
+        const asked = w.cards.get(approvalId)?.pending ?? (w.row?.pendingApproval?.approvalId === approvalId ? w.row.pendingApproval : undefined);
+        const answers = given && asked?.kind === 'question' ? wireAnswers(asked.questions as { question: string }[], given) : given;
+        await this.command(w.runnerId, threadId, 'respond', { approvalId, decision, ...(message ? { message } : {}), ...(answers ? { answers } : {}) }, { done: true });
         if (this.active(w)) {
           w.decided.set(approvalId, { decision, ...(message ? { message } : {}) });
           const card = w.cards.get(approvalId);

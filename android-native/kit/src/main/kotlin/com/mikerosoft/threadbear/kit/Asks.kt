@@ -123,4 +123,23 @@ object Answers {
     fun summary(questions: List<Question>, answers: Map<String, String>): String =
         questions.mapNotNull { q -> answers[q.question]?.let { if (questions.size == 1) it else "${q.header ?: q.question} $it" } }
             .joinToString(" · ")
+
+    /**
+     * As phone:answer takes them. Convex refuses some texts as a field name (a
+     * line break, anything past plain ASCII such as a curly quote), so those
+     * questions go by their number, which the runner takes too (matchAnswers). One
+     * whose number is another question's text is left out rather than given to it.
+     */
+    fun forWire(questions: List<Question>, answers: Map<String, String>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((index, q) in questions.withIndex()) {
+            val answer = answers[q.question] ?: continue
+            val key = if (isFieldName(q.question)) q.question else index.toString()
+            if (key == q.question || questions.none { it.question == key }) out[key] = answer
+        }
+        return out
+    }
+
+    private fun isFieldName(text: String): Boolean =
+        text.length in 1..1024 && text[0] != '$' && text.all { it in ' '..'~' }
 }

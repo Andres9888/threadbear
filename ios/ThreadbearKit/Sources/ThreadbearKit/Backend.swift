@@ -890,6 +890,24 @@ public enum Answers {
         questions.compactMap { q in answers[q.question].map { questions.count == 1 ? $0 : "\(q.header ?? q.question) \($0)" } }
             .joined(separator: " · ")
     }
+
+    /// As phone:answer takes them. Convex refuses some texts as a field name (a
+    /// line break, anything past plain ASCII such as a curly quote), so those
+    /// questions go by their number, which the runner takes too (matchAnswers). One
+    /// whose number is another question's text is left out rather than given to it.
+    public static func forWire(_ questions: [Question], answers: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (index, question) in questions.enumerated() {
+            guard let answer = answers[question.question] else { continue }
+            let key = isFieldName(question.question) ? question.question : String(index)
+            if key == question.question || !questions.contains(where: { $0.question == key }) { out[key] = answer }
+        }
+        return out
+    }
+
+    private static func isFieldName(_ text: String) -> Bool {
+        (1...1024).contains(text.utf8.count) && !text.hasPrefix("$") && text.utf8.allSatisfy { (0x20...0x7E).contains($0) }
+    }
 }
 
 /// phone:threadsAt: a list, and when it was read.
