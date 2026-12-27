@@ -446,3 +446,15 @@ Feature: Web pages in a thread's panels
     Then Convex's sign-in page opened in the browser
     And the Convex panel waits for the sign-in with the code "MOCK-1234"
     And the panel shows the page "Credentials for happy-otter-123 with a key"
+
+  @panel.web @web-runtime
+  Scenario: A web link in Highlights draws a live page until I go back
+    Given the web runtime is installed
+    When I open the thread "Morning brief"
+    And the agent pins the page server as "Local preview"
+    And I choose "Open in Panel" from the menu of the highlight "Local preview"
+    Then the linked page is showing "Panel home"
+    And nothing was opened in the browser
+    When I press Back in the pane
+    Then the pane shows Highlights
+    And the linked page "Panel home" is closed

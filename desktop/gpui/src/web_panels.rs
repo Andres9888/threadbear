@@ -588,6 +588,14 @@ impl WebPanels {
                 }
                 crate::open_gate::open_web(&url, cx);
             }
+            PanelEvent::LinkRedirected => {
+                self.forget(key);
+                self.failed.insert(
+                    key.to_owned(),
+                    "This link redirects to a different site. Open it in your browser to continue."
+                        .to_owned(),
+                );
+            }
             PanelEvent::Changed => {
                 // A move to another story changes the box's chip (story_chip.rs).
                 if let Some(page) = self.page(key) {
@@ -1055,6 +1063,91 @@ fn page_view(
     let Some(url) = panel.url.clone().filter(|u| !u.trim().is_empty()) else {
         return note("This panel has no page to show.", cx);
     };
+    render_page(
+        panels,
+        &format!("web-panel-{}", panel.id),
+        (page_key(url.clone(), pinned), PanelKind::Patch),
+        url,
+        main,
+        window,
+        cx,
+    )
+}
+
+fn web_link_key(opened: u64) -> String {
+    format!("link:{opened}")
+}
+
+/// A redirect can land on a different site. Show Chromium's current origin,
+/// without the query string or any credentials from the link.
+pub(crate) fn web_link_origin(url: &str, opened: u64, cx: &App) -> String {
+    let address = panels(cx)
+        .and_then(|pool| {
+            pool.read(cx)
+                .page(&web_link_key(opened))
+                .map(|page| page.address())
+        })
+        .filter(|address| !address.is_empty());
+    threadbear_web::site(address.as_deref().unwrap_or(url)).unwrap_or_else(|| "Web page".to_owned())
+}
+
+/// A link has no tab to come back to once its preview is dismissed. Don't
+/// let a closed page keep running or evict another panel from the pool.
+pub(crate) fn close_web_link(opened: u64, cx: &mut App) {
+    if let Some(pool) = panels(cx) {
+        let key = web_link_key(opened);
+        pool.update(cx, |pool, _| {
+            pool.making.remove(&key);
+            pool.forget(&key);
+        });
+    }
+}
+
+/// A link opened over a pane section gets a separate view from a patch
+/// at the same URL. The two can be on screen side by side.
+pub(crate) fn render_web_link(
+    url: &str,
+    opened: u64,
+    main: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(panels) = panels(cx) else {
+        return note("There's no web runtime here.", cx);
+    };
+    // A newly installed runtime enters the sandbox at the next app update.
+    if !web_runtime::pages_may_run()
+        && web_runtime::runtime(cx).is_some_and(|r| r.read(cx).state == State::Ready)
+    {
+        return away(
+            web_runtime::not_sealed_words(),
+            Some(Opener {
+                url: url.to_owned(),
+                tip: "Open in browser".into(),
+            }),
+            cx,
+        );
+    }
+    render_page(
+        &panels,
+        "web-link",
+        (web_link_key(opened), PanelKind::Link),
+        url.to_owned(),
+        main,
+        window,
+        cx,
+    )
+}
+
+fn render_page(
+    panels: &Entity<WebPanels>,
+    id: &str,
+    (key, kind): (String, PanelKind),
+    url: String,
+    main: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let open = Some(Opener {
         url: url.clone(),
         tip: "Open in browser".into(),
@@ -1066,23 +1159,13 @@ fn page_view(
             cx,
         );
     }
-    match running(
-        &format!("web-panel-{}", panel.id),
-        "this panel's page",
-        main,
-        open.clone(),
-        window,
-        cx,
-    ) {
-        Ok(parent) => slot(
-            panels,
-            &page_key(url.clone(), pinned),
-            &url,
-            || PanelKind::Patch,
-            parent,
-            open,
-            cx,
-        ),
+    let wants = if matches!(kind, PanelKind::Link) && !web_runtime::pages_may_run() {
+        "web links here after Threadbear's next update"
+    } else {
+        "this panel's page"
+    };
+    match running(id, wants, main, open.clone(), window, cx) {
+        Ok(parent) => slot(panels, &key, &url, || kind, parent, open, cx),
         Err(instead) => instead,
     }
 }
@@ -1295,10 +1378,34 @@ pub(crate) fn bar_buttons(app: &Threadbear, panel_id: &str, cx: &mut App) -> Opt
         return Some(row.into_any_element());
     }
     let url = panel.url.filter(|u| !u.trim().is_empty())?;
-    let page = panels
-        .read(cx)
-        .page(&page_key(url.clone(), pinned))
-        .cloned();
+    Some(
+        render_page_buttons(
+            url.clone(),
+            page_key(url, pinned),
+            app.composers.get(&thread.id),
+            cx,
+        )
+        .into_any_element(),
+    )
+}
+
+pub(crate) fn link_buttons(url: &str, opened: u64, cx: &App) -> Div {
+    let key = web_link_key(opened);
+    let current = panels(cx)
+        .and_then(|pool| pool.read(cx).page(&key).map(|page| page.address()))
+        .filter(|address| threadbear_web::site(address).is_some());
+    render_page_buttons(current.unwrap_or_else(|| url.to_owned()), key, None, cx)
+}
+
+fn render_page_buttons(
+    url: String,
+    key: String,
+    composer: Option<&Entity<crate::composer::Composer>>,
+    cx: &App,
+) -> Div {
+    let page = panels(cx).and_then(|panels| panels.read(cx).page(&key).cloned());
+    let p = palette(cx);
+    let mut row = h_flex().flex_none().items_center().pr(px(4.));
     // Its own page moved on to another (a same-site link, a script's
     // window.open): back a page at a time.
     if let Some(page) = page.clone().filter(|pg| pg.can_go_back()) {
@@ -1312,8 +1419,7 @@ pub(crate) fn bar_buttons(app: &Threadbear, panel_id: &str, cx: &mut App) -> Opt
         ));
     }
     // Pin notes on the page for the thread's box (panel_pins.rs).
-    if let (Some(page), Some(composer)) = (page.clone(), app.composers.get(&thread.id)) {
-        let key = page_key(url.clone(), pinned);
+    if let (Some(page), Some(composer)) = (page.clone(), composer) {
         let on = crate::panel_pins::active(&key);
         let composer = composer.downgrade();
         row = row.child(bar_button(
@@ -1356,7 +1462,7 @@ pub(crate) fn bar_buttons(app: &Threadbear, panel_id: &str, cx: &mut App) -> Opt
             }
         },
     ));
-    Some(row.into_any_element())
+    row
 }
 
 /// `PaneHeaderButton`: a 26-point square with its symbol, grey until the

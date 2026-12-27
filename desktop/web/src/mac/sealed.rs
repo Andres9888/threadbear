@@ -131,6 +131,11 @@ fn apply_rules(context: &mut RequestContext) {
         "webrtc.ip_handling_policy",
         value_string("disable_non_proxied_udp"),
     );
+    disable_printing(context);
+    ALL_RULES.with(|r| r.set(all));
+}
+
+pub(super) fn disable_printing(context: &mut RequestContext) {
     // No print dialog over the app from a page's window.print() (Codex and
     // Gemini's second review of live pages, 19 Nov).
     // Tried on its own: the page guard locks window.print as well
@@ -140,7 +145,6 @@ fn apply_rules(context: &mut RequestContext) {
         value.set_bool(0);
         set_pref(context, "printing.enabled", Some(value));
     }
-    ALL_RULES.with(|r| r.set(all));
 }
 
 wrap_request_context_handler! {

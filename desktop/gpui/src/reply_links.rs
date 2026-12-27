@@ -18,7 +18,6 @@
 // right-click's menu asks with the right button down, whose release nothing
 // in a reply acts on.
 use crate::a11y::A11yRole as _;
-use crate::highlights::{PanePreview, Target};
 use crate::open_gate::{self, Origin};
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
@@ -655,29 +654,15 @@ impl ThreadPane {
     /// opens in that panel.
     fn open_web_link(&mut self, url: &str, action: WebLinkAction, cx: &mut Context<Self>) {
         if action == WebLinkAction::Panel && self.owns_pane(cx) {
-            if crate::pr_view::pr_url(url).is_some() {
+            if prs_in_pane() && crate::pr_view::pr_url(url).is_some() {
                 return self.open_pr_link(url, cx);
             }
             if self.open_in_its_panel(url, cx) {
                 return;
             }
-            let thread = self.summary.clone();
             if let Some(app) = self.composer.read(cx).app.upgrade() {
                 let side = app.read(cx).side.clone();
-                let section = side.update(cx, |side, cx| {
-                    let section = side.section_for(&thread);
-                    side.show_preview(
-                        PanePreview::new(
-                            Target::Page(url.to_owned()),
-                            hl::text::address(url),
-                            section.clone(),
-                        ),
-                        &thread.id,
-                        cx,
-                    );
-                    section
-                });
-                show_pane(&app, &section, cx);
+                side.update(cx, |side, cx| side.preview_web_link(url, &self.summary, cx));
             }
             return;
         }
@@ -702,9 +687,10 @@ impl ThreadPane {
     }
 }
 
-fn show_pane(app: &Entity<crate::app::Threadbear>, section: &str, cx: &mut App) {
+pub(crate) fn show_pane(app: &Entity<crate::app::Threadbear>, section: &str, cx: &mut App) {
     let section = section.to_owned();
     app.update(cx, |t, cx| {
+        t.hidden_panes.retain(|panel| panel != &section);
         if !t.dock.read(cx).is_showing(&section) {
             t.show_pane(&section, cx);
         }

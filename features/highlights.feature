@@ -125,3 +125,19 @@ Feature: Highlights, what a thread has made and shared
     When I open the thread "Rebuild the three landing pages"
     And I choose "Remove" from the menu of the highlight "copy-review.md"
     Then Highlights doesn't list "copy-review.md"
+
+  @highlights.panel
+  Scenario: Open in Panel keeps a web link beside its thread
+    When I open the thread "Rebuild the three landing pages"
+    And I choose "Open in Panel" from the menu of the highlight "localhost:4321"
+    Then the pane previews the web link "http://localhost:4321/"
+    And nothing was opened in the browser
+    When I press Back in the pane
+    Then the pane shows Highlights
+
+  @pane.prs
+  Scenario: Open in Panel on a pinned pull request uses the PR tab
+    When I open the thread "Make uploads resume after a crash"
+    And the agent pins the link "https://github.com/acme/app/pull/72" as "Review this"
+    And I choose "Open in Panel" from the menu of the highlight "Review this"
+    Then the pane shows the PR "Fewer approvals when a fork brings in a release"

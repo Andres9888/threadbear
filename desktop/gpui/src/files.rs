@@ -641,7 +641,7 @@ impl DropdownMenu for ModeLabel {}
 
 impl SidePane {
     /// Starts loading the preview inside a section (`Files` subfolder browsing
-    /// or a web link opening in the browser). File and standalone folder
+    /// or a web link). File and standalone folder
     /// previews load through `begin_file_panel` / `load_folder_panel`.
     pub(crate) fn begin_preview(&mut self, thread: &ThreadSummary, cx: &mut Context<Self>) {
         let Some(preview) = self.previews.get(&thread.id).cloned() else {
@@ -659,11 +659,8 @@ impl SidePane {
                 self.previews.remove(&thread.id);
                 self.preview_path_at(&path, title, lines, &thread, cx);
             }
-            Target::Page(url) => {
-                open_web(url, cx);
-                self.previews.remove(&thread.id);
-                cx.notify();
-            }
+            // The web runtime loads it when the panel is drawn.
+            Target::Page(_) => {}
             Target::Folder(_) => self.load_folder_for_preview(thread, cx),
         }
     }
@@ -2236,6 +2233,9 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut row = h_flex().flex_none().gap(px(0.));
+        if let Target::Page(url) = &preview.target {
+            return crate::web_panels::link_buttons(url, preview.opened, cx);
+        }
         if let Target::Folder(path) = &preview.target {
             row = row.child(self.folder_mode_button(p, cx));
             // Another Mac's folder has no copy here to hand over.
@@ -2559,7 +2559,11 @@ impl SidePane {
         match &preview.target {
             Target::File(_) => pane_note("Opened in its own panel.", p).into_any_element(),
             Target::Page(url) => {
-                pane_note(&format!("{url} opened in your browser."), p).into_any_element()
+                let main = self
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).main_window == window.window_handle());
+                crate::web_panels::render_web_link(url, preview.opened, main, window, cx)
             }
             Target::Folder(path) => self.render_folder(thread, path, preview, window, cx),
         }

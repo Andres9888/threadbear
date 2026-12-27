@@ -1142,6 +1142,26 @@ impl Threadbear {
         // panel's tabs update before saving so dragged-out panels are kept.
         self.thread_panels_layout_changed(&layout, cx);
         self.thread_tabs_layout_changed(&layout, cx);
+        // Closing the host tab also closes a web link shown over it. A thread
+        // switch or temporarily hiding all panels keeps the preview.
+        if !self.thread_panels.switching_context {
+            if let Some(thread) = self.pane_thread() {
+                let side = self.side.clone();
+                if side
+                    .read(cx)
+                    .previews
+                    .get(&thread.id)
+                    .is_some_and(|preview| {
+                        matches!(preview.target, crate::highlights::Target::Page(_))
+                            && !self.hidden_panes.contains(&preview.from)
+                            && !layout.contains(&preview.from)
+                            && !self.dock.read(cx).layout().contains(&preview.from)
+                    })
+                {
+                    side.update(cx, |side, cx| side.close_preview(&thread.id, cx));
+                }
+            }
+        }
         self.review_panels_layout_changed(&layout, cx);
         if !self.thread_panels.switching_context
             && self.tasks.active_drawer.is_some()
@@ -3129,13 +3149,17 @@ impl Threadbear {
         if let Some(thread) = self.pane_thread() {
             // A page panel draws its page itself, every frame, so the page
             // follows its slot (web_panels.rs); a preview over it is the pane's.
-            let previewing = self
+            let preview = self
                 .side
                 .read(cx)
                 .previews
                 .get(&thread.id)
-                .is_some_and(|pv| pv.from == section);
-            if !previewing {
+                .filter(|pv| pv.from == section);
+            // A web link over a section needs a fresh slot every frame too.
+            if preview.is_some_and(|pv| matches!(pv.target, crate::highlights::Target::Page(_))) {
+                return view.into_any_element();
+            }
+            if preview.is_none() {
                 if let Some(page) =
                     crate::web_panels::section(self, &thread, section, false, window, cx)
                 {

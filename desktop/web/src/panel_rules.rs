@@ -8,6 +8,8 @@
 pub enum Event {
     /// A link, form or new window to another site, for the app to open.
     Leave(String),
+    /// A link redirects off site. Offer the browser instead of a blank view.
+    LinkRedirected,
     /// Loading started or stopped, going back became possible or not, or the
     /// title or address changed.
     Changed,
@@ -20,6 +22,8 @@ pub enum Event {
 pub enum Kind {
     /// A patch's url panel: its own site stays, other sites leave.
     Patch,
+    /// A link from a thread. Each preview gets an in-memory context of its own.
+    Link,
     /// The Convex embedded dashboard: only its own site stays, and the page
     /// answers its credentials request (docs/protocol/patches.md, "The Convex panel")
     /// with this script, run in it before its own. `local` when the key is
@@ -43,7 +47,7 @@ pub fn site(url: &str) -> Option<String> {
     if scheme != "http" && scheme != "https" {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     let authority = authority
         .rsplit('@')
         .next()
@@ -60,8 +64,22 @@ pub fn site(url: &str) -> Option<String> {
             None => (authority.clone(), ""),
         }
     };
-    let port = if port.is_empty() { default } else { port };
+    let port = if port.is_empty() { default } else { port }
+        .parse::<u16>()
+        .ok()?;
     (!host.is_empty()).then(|| format!("{scheme}://{host}:{port}"))
+}
+
+/// A web link can upgrade from HTTP to HTTPS on the same host without
+/// opening a different site or changing to an arbitrary port.
+pub fn upgrades_to_https(home: &str, url: &str) -> bool {
+    let Some(host) = home
+        .strip_prefix("http://")
+        .and_then(|s| s.strip_suffix(":80"))
+    else {
+        return false;
+    };
+    site(url).is_some_and(|site| site == format!("https://{host}:443"))
 }
 
 /// Whether a navigation to `url` from a page whose site is `home` leaves the
@@ -97,14 +115,14 @@ pub enum Browse {
 /// - Another site, clicked: the browser, as WebPanelPool.leavesPanel has it.
 /// - Another site, not clicked: in a patch's panel it stays, so a sign-in
 ///   that goes through another site and back still works, as in the Swift
-///   app. In the Convex dashboard it's cancelled: the dashboard's own
+///   app. In a link preview or the Convex dashboard it's cancelled: the dashboard's own
 ///   scripts and redirects never reach the browser, or a compromised script
 ///   could open a browser tab a second (Codex review, 11 Nov).
 pub fn browse(
     url: &str,
     home: &str,
     own: &str,
-    convex: bool,
+    restrict_navigation: bool,
     gesture: bool,
     redirect: bool,
 ) -> Browse {
@@ -118,7 +136,7 @@ pub fn browse(
     if !leaves(url, home) {
         return Browse::Stay;
     }
-    match (gesture && !redirect, convex) {
+    match (gesture && !redirect, restrict_navigation) {
         (true, _) => Browse::Leave,
         (false, true) => Browse::Drop,
         (false, false) => Browse::Stay,
@@ -281,6 +299,26 @@ mod tests {
         assert!(!leaves("about:blank", &home));
         // A data: page has no site of its own, so every web link leaves it.
         assert!(leaves("https://example.com/", ""));
+    }
+
+    #[test]
+    fn a_web_link_can_upgrade_to_https_only_on_its_own_host() {
+        let home = "http://example.org:80";
+        assert_eq!(
+            site(r"https://example.org\@other.test/"),
+            site("https://example.org/")
+        );
+        assert_eq!(
+            site("http://localhost:04321/"),
+            site("http://localhost:4321/")
+        );
+        assert!(upgrades_to_https(home, "https://example.org/news"));
+        assert!(!upgrades_to_https(home, "https://example.org:8443/news"));
+        assert!(!upgrades_to_https(home, "https://example.org.other.test/"));
+        assert!(!upgrades_to_https(
+            "http://example.org:8080",
+            "https://example.org/"
+        ));
     }
 
     #[test]

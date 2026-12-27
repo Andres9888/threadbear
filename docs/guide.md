@@ -1767,7 +1767,11 @@ and it stays folded everywhere. A project's heading folds for that project.
 Click a file and it opens in the panel, with Back to return to the list
 (code and text open there ready to type in). A link opens in your browser,
 unless you change Default in its right-click menu to open pages in the
-panel. A Tandem project opens in Tandem and an app launches, here and in a reply. Right-click any of them for more,
+panel. Choose Open in Panel for a single link. A new web preview has its
+own sign-ins, which go away when you press Back to return to Highlights.
+If you just installed the web runtime, previews work after Threadbear's
+next update. Until then, use Open in browser.
+A Tandem project opens in Tandem and an app launches, here and in a reply. Right-click any of them for more,
 such as Reveal in Finder, or Remove to take it off the list. You can drag
 files out of Highlights into other apps.
 

@@ -57,6 +57,7 @@ pub(crate) struct Shared {
     /// The page's own view (its address), whose clicks and keys AppKit
     /// counts for the gate.
     view: AtomicUsize,
+    link: bool,
     convex: bool,
     /// The Convex dashboard of a local deployment: it may reach this Mac's
     /// own address (panel_rules::grants).
@@ -223,6 +224,7 @@ impl PanelPage {
             own: Mutex::new(url.to_owned()),
             gate: Mutex::new(LeaveGate::default()),
             view: AtomicUsize::new(0),
+            link: matches!(kind, Kind::Link),
             convex: matches!(kind, Kind::Convex { .. }),
             local_convex: matches!(kind, Kind::Convex { local: true, .. }),
             can_go_back: AtomicBool::new(false),
@@ -285,6 +287,28 @@ impl PanelPage {
                 );
                 (settings, client)
             }
+            Kind::Link => {
+                // A link can fetch its page, but has no file picker, downloads,
+                // dialogs, or access to the sign-ins kept for patch panels.
+                let settings = BrowserSettings {
+                    javascript_access_clipboard: State::DISABLED,
+                    javascript_dom_paste: State::DISABLED,
+                    javascript_close_windows: State::DISABLED,
+                    ..Default::default()
+                };
+                let client = PreviewClient::new(
+                    PanelRequests::new(shared.clone()),
+                    PanelLife::new(shared.clone()),
+                    PanelLoads::new(shared.clone()),
+                    PanelDisplay::new(shared.clone()),
+                    super::sealed::NoMenu::new(),
+                    super::sealed::NoDownloads::new(),
+                    super::preview::NoDrops::new(),
+                    super::sealed::NoDialogs::new(),
+                    super::sealed::NoFilePicker::new(),
+                );
+                (settings, client)
+            }
             _ => {
                 // A page reads the clipboard only when Mike pastes, as in a browser.
                 let settings = BrowserSettings {
@@ -307,12 +331,22 @@ impl PanelPage {
         // place before its page's first script runs; so does a local page
         // whose scripts run, so its guards are in before them.
         let first = match &kind {
-            Kind::Patch => url.to_owned(),
+            Kind::Patch | Kind::Link => url.to_owned(),
             Kind::Preview(preview) if !preview.scripts => preview.page_url(),
             Kind::Convex { .. } | Kind::Preview(_) => "about:blank".to_owned(),
         };
         let mut context = match &kind {
             Kind::Patch => request_context_get_global_context(),
+            Kind::Link => {
+                let mut handler = LinkContextHandler::new();
+                Some(
+                    request_context_create_context(
+                        Some(&RequestContextSettings::default()),
+                        Some(&mut handler),
+                    )
+                    .ok_or("Chromium couldn't isolate the link preview")?,
+                )
+            }
             Kind::Convex { local: true, .. } => local_convex_context(),
             Kind::Convex { .. } => convex_context(),
             Kind::Preview(_) => super::sealed::context(),
@@ -730,6 +764,18 @@ impl Drop for PanelPage {
     }
 }
 
+wrap_request_context_handler! {
+    struct LinkContextHandler;
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, context: Option<&mut RequestContext>) {
+            if let Some(context) = context {
+                super::sealed::disable_printing(context);
+            }
+        }
+    }
+}
+
 wrap_client! {
     struct PanelClient {
         requests: RequestHandler,
@@ -823,13 +869,27 @@ wrap_request_handler! {
                 return 0;
             }
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            match browse(&url, &self.shared.home(), &self.shared.own(), self.shared.convex, user_gesture == 1, is_redirect == 1) {
+            let mut home = self.shared.home();
+            if self.shared.link && crate::panel_rules::upgrades_to_https(&home, &url) {
+                home = site(&url).unwrap_or_default();
+                if let Ok(mut current) = self.shared.home.lock() {
+                    *current = home.clone();
+                }
+            }
+            match browse(&url, &home, &self.shared.own(), self.shared.convex || self.shared.link, user_gesture == 1, is_redirect == 1) {
                 Browse::Stay => 0,
                 Browse::Leave => {
                     self.shared.leave(url);
                     1
                 }
-                Browse::Drop => 1,
+                Browse::Drop => {
+                    // Only replace the empty first load. A later redirect
+                    // must leave the page and its in-memory session intact.
+                    if self.shared.link && is_redirect == 1 && self.shared.loads.load(Ordering::Acquire) == 0 {
+                        self.shared.send(Event::LinkRedirected);
+                    }
+                    1
+                }
             }
         }
     }

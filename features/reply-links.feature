@@ -145,3 +145,15 @@ Feature: Links in a reply
     And a reply linking "↑" to "work:a%20step%20nobody%20took" streams in
     And I click the link "↑"
     Then the app beeps
+
+  @rich.webmenu
+  Scenario: A web link opens beside the thread when I set Open in Panel as the default
+    When I open the thread "Morning brief"
+    And a reply linking "the release notes" to "https://example.com/notes" streams in
+    And I pick "Open in Panel" under Default in the menu of the link "the release notes"
+    And I click the link "the release notes"
+    Then the pane previews the web link "https://example.com/notes"
+    And nothing was opened in the browser
+    When I press Back in the pane
+    And I ⌘-click the link "the release notes"
+    Then "https://example.com/notes" opened in the browser

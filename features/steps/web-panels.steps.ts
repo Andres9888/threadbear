@@ -430,3 +430,19 @@ Then('the runner was asked for a new deploy key for {string}', async function (t
     await new Promise((done) => setTimeout(done, 200));
   }
 });
+
+When('the agent pins the page server as {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'mock', method: 'pin', params: { threadId: await threadId(this), url: sites().home, title } });
+});
+
+Then('the pane previews the web link {string}', async function (this: ThreadbearWorld, url: string) {
+  await this.until(`a web preview of ${url}`, (d) => pane(d)?.previewKind === 'page' && pane(d)?.previewText === url);
+});
+
+Then('the linked page is showing {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`a visible page titled "${title}"`, (d) => pages(d).some((p) => p.title === title && !p.loading && !p.hidden), LOADED_MS);
+});
+
+Then('the linked page {string} is closed', async function (this: ThreadbearWorld, title: string) {
+  await this.until('the linked page released', (d) => !pages(d).some((p) => p.title === title));
+});
