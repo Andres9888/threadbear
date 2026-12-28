@@ -1301,6 +1301,32 @@ test("tb runner's check: can't tell is refused, a thread needs its own runner to
     tries = 0;
     const isLimited = { call: async () => ({ threadId: limited.id, limited: true, mode: 'auto' }), close: () => {} } as unknown as RunnerClient;
     assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => (++tries < 2 ? closing(4503) : isLimited) })) ?? '', /on auto/);
+    // Nothing listening is a stopped runner only if nothing was there before:
+    // between a runner's old process and its new one, the new one is asked.
+    const refusedPort = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    for (const first of [async () => closing(1001), async () => { throw busy; }]) {
+      for (const [last, said] of [[isLimited, /on auto/], [undefined, /didn't answer/]] as const) {
+        tries = 0;
+        const connect = async () => {
+          if (++tries === 1) return first();
+          if (tries < 4 || !last) throw refusedPort;
+          return last;
+        };
+        assert.match((await ownerOnly(cfg, {}, { ...quick, connect })) ?? '', said);
+        assert.ok(tries >= 4, `${tries}`);
+      }
+    }
+    tries = 0;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, restarting: () => true, connect: async () => { if (++tries < 3) throw refusedPort; return isLimited; } })) ?? '', /on auto/);
+    tries = 0;
+    assert.equal(await ownerOnly(cfg, {}, { ...quick, restarting: () => false, connect: async () => { tries++; throw refusedPort; } }), undefined);
+    assert.equal(tries, 1);
+    // Connected, and then it says nothing: asked again, then given up on, each connection closed.
+    tries = 0;
+    let closed = 0;
+    const silent = { call: () => new Promise(() => {}), close: () => void closed++ } as unknown as RunnerClient;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, askMs: 5, connect: async () => (tries++, silent) })) ?? '', /didn't answer/);
+    assert.deepEqual([tries, closed], [3, 3]);
     // An older runner with no auth.whoami: fine from a terminal only.
     const old = { call: async () => { throw Object.assign(new Error('Method not found'), { code: -32601 }); }, close: () => {} } as unknown as RunnerClient;
     assert.equal(await ownerOnly(cfg, {}, { ...terminal, connect: async () => old }), undefined);
