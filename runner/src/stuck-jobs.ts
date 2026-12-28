@@ -22,7 +22,8 @@ import { IS_WINDOWS } from './platform.ts';
 // `browserbear handoff <tab> --wait` sits silent with no CPU until he
 // presses Done (5 Nov: two nudges in a row for one). The shell's command
 // lines show it, so it's told apart from a loop that can never end.
-// So is a `tb land`, which waits its turn in the landing line (isLanding),
+// So is a `tb land`, which waits its turn in the landing line (isLanding), a
+// test run or build waiting its turn on a check host (isHostRun),
 // and anything else of the same thread's while one is going: a loop polling
 // the landing's log can't be tied to it from ps, but is only waiting for it.
 // On 19 Nov a sub-agent's four copies of `until grep … land2.log; do sleep
@@ -157,7 +158,18 @@ export function isLanding(commandLine: string, isFile: (path: string) => boolean
   return words.slice(script + 1).find((w) => !w.startsWith('-')) === 'land';
 }
 
-// When the landing running under a shell now started, the earliest if
+// Whether a process is a run on a check host: `bash …/scripts/check-remote.sh`,
+// which ./check.sh starts, or `bash …/desktop/scripts/remote.sh` (GPUI specs
+// and builds). A host takes one at a time, so it can wait there as long as a
+// landing, as silent: its "Waiting for another check" goes in the log or the
+// pipe the agent gave it. On 28 Dec one thread was told twice in two hours
+// that such a run looked stuck. Never a shell whose text only names one.
+export function isHostRun(commandLine: string): boolean {
+  const [shell = '', script = ''] = commandLine.trim().split(/\s+/);
+  return /(^|\/)(ba)?sh$/.test(shell) && /(^|\/)(scripts\/check-remote|desktop\/scripts\/remote)\.sh$/.test(script);
+}
+
+// When the landing or check host run running under a shell now started, the earliest if
 // there are several, or undefined with none. Asked at every look rather
 // than kept like a handoff's deadline: a landing that has ended leaves
 // whatever is still there (a wait loop, say) to be judged as usual, and a
@@ -165,7 +177,7 @@ export function isLanding(commandLine: string, isFile: (path: string) => boolean
 // (Codex's review, 13 Nov).
 export function landingStarted(processes: ShellProcess[]): number | undefined {
   let out: number | undefined;
-  for (const p of processes) if (isLanding(p.command)) out = Math.min(out ?? Infinity, p.startedAt);
+  for (const p of processes) if (isLanding(p.command) || isHostRun(p.command)) out = Math.min(out ?? Infinity, p.startedAt);
   return out;
 }
 

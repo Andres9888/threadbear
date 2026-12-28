@@ -794,7 +794,10 @@ check it was running (13 Nov: a dozen threads were told theirs looked
 stuck, and nothing landed for 35 minutes). That's asked at every look
 rather than kept: once the landing has gone, what's left is judged as
 usual, and the three hours count from the first landing seen under the
-job. Any other quiet job of the thread's (a loop polling the landing's
+job. A run on a check host (`bash …/scripts/check-remote.sh`, which
+`./check.sh` starts, or `bash …/desktop/scripts/remote.sh`) counts as a
+landing in all of this: it waits its turn there just as silently. Any
+other quiet job of the thread's (a loop polling the landing's
 log, a sub-agent waiting on its own `tb land`) is left alone while that
 landing is within its three hours too: nothing ties the two together, and
 the agent was told once per copy of a sub-agent's repeated wait loop, so
