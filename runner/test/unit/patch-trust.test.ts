@@ -1345,6 +1345,33 @@ test('runner: Trust pressed on a second patch while the first one is still loadi
   assert.deepEqual(after.panels?.filter((p) => p.title === 'A' || p.title === 'B').map((p) => p.title).sort(), ['A', 'B']);
 });
 
+// Trusting one patch trusts its repo, so the row beside it can still show
+// Trust for a moment with nothing left to do.
+test('runner: Trust pressed on a patch that already loads is done, not refused', async () => {
+  const root = tmpDir();
+  const project = path.join(root, 'app');
+  const dir = path.join(project, '.threadbear', 'patches');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const id of ['a', 'b']) fs.writeFileSync(path.join(dir, `${id}.ts`), `export default { panels: [{ title: "${id}", url: "https://example.com/${id}" }] };\n`);
+  fs.writeFileSync(path.join(dir, 'broken.ts'), 'export default {');
+  const home = tmpDir();
+  const h = makeHarness(home, {}, { panelsRoot: root, patchTrust: new PatchTrust({ file: path.join(home, 'patch-trust.json') }) });
+  const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd: project });
+  await tick();
+  await h.runner.patchesIdle();
+  const [a, b] = ['a', 'b'].map((id) => h.runner.get(thread.id).patches!.find((p) => p.id === id)!);
+  assert.equal(b.untrusted, 'new');
+  await h.runner.trustPatches(thread.id, [{ file: a.file!, hash: a.hash! }]);
+  assert.equal(h.runner.get(thread.id).patches!.find((p) => p.id === 'b')!.untrusted, undefined);
+
+  assert.deepEqual(await h.runner.trustPatches(thread.id, [{ file: b.file!, hash: b.hash! }]), { trusted: [] });
+  // One that couldn't load isn't done, so it still says so.
+  const broken = h.runner.get(thread.id).patches!.find((p) => p.id === 'broken')!;
+  assert.ok(broken.error);
+  await assert.rejects(h.runner.trustPatches(thread.id, [{ file: broken.file!, hash: b.hash! }]), /isn't one of this thread's patches/);
+  await assert.rejects(h.runner.trustPatches(thread.id, [{ file: path.join(root, 'other.ts'), hash: b.hash! }]), /isn't one of this thread's patches/);
+});
+
 // ---- Daybreak 220: a trusted patch shares node:fs with the trust code
 
 // node:fs's own functions and the environment, put back after a test whose
