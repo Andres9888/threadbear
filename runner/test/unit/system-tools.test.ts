@@ -49,6 +49,7 @@ const KNOWN: Record<string, { everywhere: true } | { linux: string; files: strin
   '/usr/bin/xcrun': { linux: 'behind a darwin check: the secret check is Mac only', files: ['secret-check.ts'] },
   '/usr/bin/pmset': { linux: 'behind darwin checks: the secret check and keeping awake are Mac only', files: ['secret-check.ts', 'keep-awake.ts'] },
   '/usr/bin/codesign': { linux: 'behind a darwin check: only a Mac checks who signed a binary', files: ['agents.ts'] },
+  '/usr/bin/top': { linux: 'behind a darwin check: the runaway memory check only starts on a Mac', files: ['runaway-memory.ts'] },
   '/usr/bin/caffeinate': { linux: 'behind a darwin check: keeping awake is Mac only', files: ['keep-awake.ts'] },
   '/usr/bin/lockf': { linux: 'behind a darwin check; flock on Linux', files: ['worktrees.ts', 'build-cache-cleanup.ts', 'main-installs.ts'] },
   '/usr/bin/tar': { linux: 'used only if it exists; /bin/tar otherwise', files: ['codex-artifacts.ts'] },

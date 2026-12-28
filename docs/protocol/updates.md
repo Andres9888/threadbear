@@ -1002,6 +1002,31 @@ program, `Threadbear Runner.app`, for everything under it, CLI included, so
 answering once holds across CLI updates. Full Disk Access for that app stops
 the folder prompts altogether, which a Mac nobody sits at needs.
 
+### Runaway memory
+
+An experiment (`runawayMemory`), off by default.
+
+A program a thread starts can ask for more memory than the Mac has. macOS
+squeezes it, so nothing looks wrong until the squeezed memory reaches its own
+limit (about 409 GB on a 48 GB Mac), when macOS says the system has run out of
+application memory and starts ending other programs. On 24 and 25 December 2026
+that happened seven times on one Mac, each time from a single `node` holding 376
+to 396 GB. The one caught in the act was a failed `assert.equal` on a page
+element: Node's description of the difference takes memory by the square of its
+length, outside the heap limit that would have stopped it.
+
+So on a Mac with the experiment on, every 15 seconds the runner
+(runaway-memory.ts) lists what runs under its threads' CLIs. A program with 1 GB
+or more in RAM is measured with macOS's `top`, which counts squeezed and swapped
+memory too. One using more than the Mac's whole memory is ended (SIGKILL), only
+that process, and its thread gets a message with its name (not its arguments,
+which can hold a secret), how much it used and the usual cause. Measuring takes
+seconds, so it's ended only if the experiment is still on and it's still the same
+program (by start time) under the CLI of a thread that isn't archived. The CLI
+itself is never ended. Not found: a program whose own parent has exited, and one
+macOS has squeezed below 1 GB in RAM. The switch is read at each look, so it
+needs no restart.
+
 ### A dialog on a Mac's screen
 
 Frozen CLIs only sees a CLI stuck in its own turn. A prompt isn't always that.

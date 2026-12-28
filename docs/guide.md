@@ -4074,6 +4074,11 @@ The runner also keeps a fingerprint of the scripts and the decisions, and takes 
   your account can. If a thread does get stuck like this, it
   says so after a minute or two and goes in Needs you. Five minutes later
   Threadbear stops the turn, and your next message carries on from there.
+- **"Your system has run out of application memory".** A program an agent
+  started, usually a test, can grow without end. The experiment "Stop programs
+  that use up a Mac's memory" (Settings > Advanced > Experiments, off by default)
+  force quits one that uses more memory than your Mac has, leaves everything else
+  running, and tells the thread what it stopped.
 - **A thread called "... needs someone at its screen".** Threadbear starts one
   when a macOS dialog has been waiting on a Mac for 5 minutes, or when a Mac
   without the Threadbear app doesn't have Full Disk Access yet. Open Screen

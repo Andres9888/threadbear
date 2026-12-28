@@ -439,7 +439,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   ask for permission the first time that's somewhere like Documents. The runner also runs `vm_stat` and `sw_vers` on a Mac, or reads `/proc/meminfo` and `/etc/os-release` on Linux, for the memory and system figures in the website's Runners view and the Mac app's runner details (`runner/src/runner-stats.ts`), every 5 minutes, and every 10 seconds while either is open. It also runs `ps`, and `sample` (in a
   sandbox, through `sandbox-exec`) on a thread's own CLI, when a turn has been quiet for a minute,
   to tell a CLI frozen on a macOS prompt from a long job. The sample is a
-  temp file, deleted straight after. 
+  temp file, deleted straight after. On a Mac with the `runawayMemory` experiment on
+  (off by default), it runs `ps` every 15 seconds while a thread's CLI is open, and `top`
+  on what that CLI started with 1 GB or more in RAM. It ends a program there that uses
+  more memory than the Mac has (`runner/src/runaway-memory.ts`).
   `mac-screen.json` in the data folder
   remembers what it's said about dialogs on the screen (below), and
   `app-seen.json` when a Threadbear app last connected to this runner, so
