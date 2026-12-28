@@ -49,6 +49,11 @@ export const Inbox = () => (
     <path d="M1.8 9 3.6 3h8.8l1.8 6v4H1.8zM1.8 9h3.7l.8 1.6h3.4l.8-1.6h3.7" />
   </svg>
 );
+export const Said = () => (
+  <svg {...base}>
+    <path d="M2 3.8A1.3 1.3 0 0 1 3.3 2.5h9.4A1.3 1.3 0 0 1 14 3.8v6.4a1.3 1.3 0 0 1-1.3 1.3H5L2 14zM5 5.7h6M5 8.4h3.8" />
+  </svg>
+);
 export const Bolt = () => (
   <svg {...base}>
     <path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z" />

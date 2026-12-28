@@ -4,16 +4,18 @@
 // rows. Which rows go where is sections.ts. On top of the Mac's: a filter
 // beside the search, and every heading shows its number, folded or not (Mike
 // asked for numbers on them, 5 Nov; the Mac only shows it folded).
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useConvex, useQuery } from 'convex/react';
 import { useLiveQuery } from './live';
 import { useInbox } from './inbox';
-import { SearchOnce, TROUBLE, unlisted, type Found } from './search-once';
+import { SearchOnce, searchArgs, TROUBLE, unlisted, type Found, type Hit } from './search-once';
 import { api } from '../../convex/_generated/api';
 import { go, threadPath } from './route';
+import { messagePath } from './route-path';
+import { lineNear, wordSpans } from './open-at';
 import { ago } from './format';
 import { MenuChoice, Pop } from './menu';
-import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, isFiltering, neighbour, NO_FILTER, placeChoices, placeFound, placesOf, readFolded, readOrder, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
+import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, insideThreads, isFiltering, neighbour, NO_FILTER, placeChoices, placeFound, placesOf, readFolded, readOrder, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, titleSpans, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
 import { InboxTaskRows, ThreadTaskTag, useInboxTaskCount } from './inbox-tasks-view';
 import * as Icon from './icons';
 
@@ -57,8 +59,8 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   const narrowing = !!q || isFiltering(filter);
   const snoozed = useLiveQuery(api.phone.threads, narrowing || !folded.has('hibernating') ? { token, view: 'hibernating' } : 'skip');
   const den = useLiveQuery(api.phone.threads, narrowing || !folded.has('archived') ? { token, view: 'den' } : 'skip');
-  // Threads by a word said in a message, and archived ones past the newest
-  // 100, which is all the den list has.
+  // Threads by a word said in a message, which go last under Inside threads,
+  // and by name archived ones past the newest 100, which is all the den list has.
   const listed = useMemo(() => new Set([...(inbox ?? []), ...(snoozed ?? []), ...(den ?? [])].map((r) => r.threadId)), [inbox, snoozed, den]);
   const { found, fresher } = useFound(token, q, listed);
 
@@ -88,12 +90,13 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   useEffect(() => {
     if (open) fresher(open);
   }, [open, found, fresher]);
-  const more = placeFound(unlisted(found, listed).map((r) => (r.threadId === open?.threadId ? open : r)), now);
+  const fromAnswer = unlisted(found, listed).map((r) => (r.threadId === open?.threadId ? open : r));
+  const more = placeFound(fromAnswer, now);
   const split = build([...(inbox ?? []), ...more.live], now, wakes, order);
   // A thread can sit in two lists for a moment while the runner moves it, so
   // the first one drawn has it.
   const seen = new Set<string>();
-  const keep = (rows: Row[]) => rows.filter((r) => shows(r, q, filter, selected, foundIds) && !seen.has(r.threadId) && seen.add(r.threadId));
+  const keep = (rows: Row[]) => rows.filter((r) => shows(r, q, filter, selected) && !seen.has(r.threadId) && seen.add(r.threadId));
   const starred = keep(split.starred);
   const inInbox = keep(split.inbox);
   const running = keep(split.running);
@@ -101,6 +104,8 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   // The search's after the newest, best match first, as it gave them.
   const allArchived = keep([...archived(den ?? []), ...more.archived]);
   const archive = archiveShown(allArchived, archiveLimit, narrowing, selected);
+  const hits = found?.hits ?? NO_HITS;
+  const inside = insideThreads([...foundIds], [...(inbox ?? []), ...(snoozed ?? []), ...(den ?? []), ...fromAnswer], hits, q, filter, selected).filter((r) => !seen.has(r.threadId));
 
   const count: Record<SectionKey, number> = {
     starred: starred.length,
@@ -114,8 +119,11 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   };
   const rows: Record<SectionKey, Row[]> = { starred, inbox: inInbox, running, hibernating: asleep, archived: archive.rows };
   const isOpen = (s: SectionKey) => narrowing || !folded.has(s);
-  const drawn = (['starred', 'inbox', 'running', 'hibernating', 'archived'] as SectionKey[]).filter(isOpen).flatMap((s) => rows[s].map((r) => r.threadId));
+  const headed = (['starred', 'inbox', 'running', 'hibernating', 'archived'] as SectionKey[]).filter(isOpen).flatMap((s) => rows[s].map((r) => r.threadId));
+  const drawn = [...headed, ...inside.map((r) => r.threadId)];
   const trouble = q ? found?.trouble : undefined;
+  // These words have had no answer yet.
+  const asking = !!q && !trouble && !found?.rows;
   const settling = narrowing && !trouble && (!snoozed || !den || (!!q && (!found || found.asking)));
   const nothing = narrowing && !settling && !trouble && drawn.length === 0;
 
@@ -125,8 +133,9 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
     if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || (e.target as HTMLElement).closest('.pop')) return;
     e.preventDefault();
     const next = neighbour(drawn, selected, e.key === 'ArrowDown' ? 1 : -1);
-    if (next) go(threadPath(next));
+    if (next) go(inside.some((r) => r.threadId === next) ? insidePath(next, hits.get(next), q) : threadPath(next));
   };
+  const focusList = () => nav.current?.focus({ preventScroll: true });
 
   const section = (key: SectionKey, title: string, icon: ReactNode, accessory?: ReactNode, after?: ReactNode, before?: ReactNode) => (
     <>
@@ -134,7 +143,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
       {isOpen(key) ? (
         <>
           {before}
-          {rows[key].length ? <Rows rows={rows[key]} selected={selected} inInbox={key === 'inbox'} focusList={() => nav.current?.focus({ preventScroll: true })} /> : null}
+          {rows[key].length ? <Rows rows={rows[key]} query={q} selected={selected} inInbox={key === 'inbox'} focusList={focusList} /> : null}
           {after}
         </>
       ) : null}
@@ -163,7 +172,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
         <div className="lists muted pad">Loading…</div>
       ) : (
         <nav className="lists" ref={nav} tabIndex={-1}>
-          {nothing ? <div className="list note">No threads match.</div> : null}
+          {nothing ? <div className="list note">No threads found</div> : null}
           {count.starred > 0 ? section('starred', 'Starred', <Icon.Star />) : null}
           {count.inbox > 0 || !narrowing ? section('inbox', 'Inbox', <Icon.Inbox />, <OrderMenu order={order} pick={pickOrder} />, count.inbox === 0 ? <div className="list note">Nothing waiting.</div> : null, narrowing ? null : <InboxTaskRows />) : null}
           {count.running > 0 ? section('running', 'Running', <Icon.Bolt />) : null}
@@ -186,8 +195,25 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
                 ) : null,
               )
             : null}
-          {settling && drawn.length === 0 ? <div className="list note">Searching…</div> : null}
-          {trouble ? <div className="list note">{TROUBLE[trouble]}</div> : null}
+          {asking || trouble || inside.length ? (
+            <>
+              <Heading icon={<Icon.Said />} title="Inside threads" count={inside.length} collapsed={false} />
+              {inside.length ? <InsideRows rows={inside} hits={hits} query={q} selected={selected} focusList={focusList} /> : null}
+              {asking ? (
+                <div className="list note waiting" role="status">
+                  <span className="spinner" />
+                  Searching messages
+                </div>
+              ) : null}
+              {trouble ? (
+                <div className="list note" role="status">
+                  {TROUBLE[trouble]}
+                </div>
+              ) : null}
+            </>
+          ) : settling && drawn.length === 0 ? (
+            <div className="list note">Searching…</div>
+          ) : null}
         </nav>
       )}
     </div>
@@ -315,42 +341,111 @@ function OrderMenu({ order, pick }: { order: InboxOrder; pick: (o: InboxOrder) =
   );
 }
 
-function Rows({ rows, selected, inInbox, focusList }: { rows: Row[]; selected?: string; inInbox: boolean; focusList: () => void }) {
+function Rows({ rows, query, selected, inInbox, focusList }: { rows: Row[]; query: string; selected?: string; inInbox: boolean; focusList: () => void }) {
   return (
     <ul className="list">
       {rows.map((r) => (
-        <li key={r.threadId}>
-          <a
-            href={threadPath(r.threadId)}
-            className={`row ${r.threadId === selected ? 'on' : ''} ${r.unread ? 'unread' : ''} ${r.needsYou ? 'needs' : ''}`}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey) return;
-              e.preventDefault();
-              // So the arrow keys carry on from here, as on the Mac.
-              focusList();
-              go(threadPath(r.threadId));
-            }}
-          >
-            <span className="row-top">
-              {r.needsYou ? <span className="mark needs" title="Needs you" /> : r.unread ? <span className="mark unread" title="Unread" /> : null}
-              <span className="title">{r.title || 'Untitled'}</span>
-              {r.share?.access === 'link' ? (
-                <span className="shared" title="Shared by link">
-                  <Icon.Link />
-                </span>
-              ) : null}
-              <When row={r} />
-            </span>
-            {/* Its place, as on the Mac and the phone, with the last thing
-                Mike said to it on hover. While it works, what it's doing. */}
-            <span className="sub" title={r.asked ? `You: ${r.asked}` : undefined}>
-              {inInbox ? <ThreadTaskTag threadId={r.threadId} /> : null}
-              {r.working && showsWorking(r) ? r.working : (wakeLine(r, placesOf(r), Date.now()) ?? placesOf(r).join(', '))}
-            </span>
-          </a>
-        </li>
+        <RowLink key={r.threadId} row={r} path={threadPath(r.threadId)} query={query} selected={selected} focusList={focusList} when={<When row={r} />}>
+          {/* Its place, as on the Mac and the phone, with the last thing
+              Mike said to it on hover. While it works, what it's doing. */}
+          <span className="sub" title={r.asked ? `You: ${r.asked}` : undefined}>
+            {inInbox ? <ThreadTaskTag threadId={r.threadId} /> : null}
+            {r.working && showsWorking(r) ? r.working : (wakeLine(r, placesOf(r), Date.now()) ?? placesOf(r).join(', '))}
+          </span>
+        </RowLink>
       ))}
     </ul>
+  );
+}
+
+const NO_HITS: ReadonlyMap<string, Hit> = new Map();
+const WHO = { you: 'You: ', agent: 'Agent: ', tool: 'Tool: ' };
+
+// Opens at the message, in a new tab too. Without one to go to, as usual.
+const insidePath = (threadId: string, hit: Hit | undefined, query: string) => (hit ? messagePath(threadId, hit.seq, query) : threadPath(threadId));
+
+// Threads found by what was said in them: the line, and when it was said.
+function InsideRows({ rows, hits, query, selected, focusList }: { rows: Row[]; hits: ReadonlyMap<string, Hit>; query: string; selected?: string; focusList: () => void }) {
+  return (
+    <ul className="list">
+      {rows.map((r) => {
+        const hit = hits.get(r.threadId);
+        const said = hit && Date.parse(hit.at);
+        const line = hit && lineNear(hit.line, query);
+        return (
+          <RowLink
+            key={r.threadId}
+            row={r}
+            path={insidePath(r.threadId, hit, query)}
+            query={query}
+            selected={selected}
+            focusList={focusList}
+            when={
+              said ? (
+                <span className="when" title={`Said ${new Date(said).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`}>
+                  {ago(said)}
+                </span>
+              ) : (
+                <When row={r} />
+              )
+            }
+          >
+            <span className="sub">{placesOf(r).join(', ')}</span>
+            {line ? (
+              <span className="sub line">
+                {hit.who ? <b>{WHO[hit.who]}</b> : null}
+                <Marked text={line} spans={wordSpans(line, query)} />
+              </span>
+            ) : null}
+          </RowLink>
+        );
+      })}
+    </ul>
+  );
+}
+
+function RowLink({ row: r, path, query, selected, focusList, when, children }: { row: Row; path: string; query: string; selected?: string; focusList: () => void; when: ReactNode; children: ReactNode }) {
+  return (
+    <li>
+      <a
+        href={path}
+        className={`row ${r.threadId === selected ? 'on' : ''} ${r.unread ? 'unread' : ''} ${r.needsYou ? 'needs' : ''}`}
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey) return;
+          e.preventDefault();
+          // So the arrow keys carry on from here, as on the Mac.
+          focusList();
+          go(path);
+        }}
+      >
+        <span className="row-top">
+          {r.needsYou ? <span className="mark needs" title="Needs you" /> : r.unread ? <span className="mark unread" title="Unread" /> : null}
+          <span className="title">{r.title ? <Marked text={r.title} spans={titleSpans(r.title, query)} /> : 'Untitled'}</span>
+          {r.share?.access === 'link' ? (
+            <span className="shared" title="Shared by link">
+              <Icon.Link />
+            </span>
+          ) : null}
+          {when}
+        </span>
+        {children}
+      </a>
+    </li>
+  );
+}
+
+// Text with stretches of it marked, first to last.
+function Marked({ text, spans }: { text: string; spans: [number, number][] }) {
+  return (
+    <>
+      {spans.map(([from, to], i) => (
+        <Fragment key={from}>
+          {text.slice(i ? spans[i - 1]![1] : 0, from)}
+          <mark>{text.slice(from, to)}</mark>
+        </Fragment>
+      ))}
+      {text.slice(spans.at(-1)?.[1] ?? 0)}
+    </>
   );
 }
 
@@ -441,7 +536,11 @@ function useFound(token: string, text: string, listed: ReadonlySet<string>) {
   const [found, setFound] = useState<Found<Row> & { convex: typeof convex; token: string }>();
   const search = useRef<SearchOnce<Row>>(undefined);
   useEffect(() => {
-    const once = new SearchOnce<Row>((words) => convex.query(api.phone.search, { token, text: words, everywhere: true }), (f) => setFound({ ...f, convex, token }));
+    const once = new SearchOnce<Row>(
+      // The page has the version already, so this asks nothing more.
+      async (words) => convex.query(api.phone.search, searchArgs(token, words, (await convex.query(api.phone.me, { token })).apiVersion)),
+      (f) => setFound({ ...f, convex, token }),
+    );
     search.current = once;
     once.connected(convex.connectionState().isWebSocketConnected);
     const deaf = convex.subscribeToConnectionState((c) => once.connected(c.isWebSocketConnected));

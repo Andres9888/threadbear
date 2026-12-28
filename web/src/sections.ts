@@ -3,6 +3,7 @@
 // "Wait state"); this draws it, with the same map as every app, kept to it by
 // shared/cases/wait-states.json. No React here, so the tests can run it bare.
 import { folderName } from './format.ts';
+import { hasWords, wordSpans } from './open-at.ts';
 
 export type SectionKey = 'starred' | 'inbox' | 'running' | 'hibernating' | 'archived';
 export const SECTIONS: SectionKey[] = ['starred', 'inbox', 'running', 'hibernating', 'archived'];
@@ -266,11 +267,35 @@ function placeKeysOf(r: ThreadRow): { key: string; label: string }[] {
 }
 
 // Part of the title or last reply, as on the Mac, the librarian's search words
-// ("dentist" for a wisdom tooth appointment), or the place, as on the phone.
+// ("dentist" for a wisdom tooth appointment), or the place, as on the phone. Or
+// all its words apart, as phone:search finds one by name (namedFor in
+// convex/phone.ts), so its answer never adds a row among these.
 // Case and accent insensitive.
 export function matches(r: ThreadRow, query: string): boolean {
   const q = folded(query.trim());
-  return !q || [r.title, r.preview, r.keywords ?? '', ...placesOf(r)].some((s) => folded(s).includes(q));
+  if (!q || [r.title, r.preview, r.keywords ?? '', ...placesOf(r)].some((s) => folded(s).includes(q))) return true;
+  return hasWords(folded(`${r.title} ${r.keywords ?? ''} ${r.preview}`), q);
+}
+
+// Where a title has what was searched for, to mark: as `matches` finds it.
+export function titleSpans(title: string, query: string): [number, number][] {
+  const q = folded(query.trim());
+  if (!q) return [];
+  // The folded title, and where in the title each of its characters is.
+  let text = '';
+  const spots: [number, number][] = [];
+  let at = 0;
+  for (const c of title) {
+    const f = folded(c);
+    text += f;
+    for (let i = 0; i < f.length; i++) spots.push([at, at + c.length]);
+    at += c.length;
+    // An accent of its own goes with the letter before it.
+    if (!f && spots.length) spots[spots.length - 1]![1] = at;
+  }
+  const spans: [number, number][] = [];
+  for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) spans.push([spots[i]![0], spots[i + q.length - 1]![1]]);
+  return spans.length ? spans : wordSpans(title, query);
 }
 
 // `place` is a placeKeysOf key, `placeLabel` its words for the menu.
@@ -290,13 +315,27 @@ export function passes(r: ThreadRow, f: Filter, now = Date.now()): boolean {
   return true;
 }
 
-// Whether a row is drawn. The open thread stays while it's a status filter
-// that it no longer passes: opening a thread reads it, and it shouldn't drop
-// out from under Mike the moment he does. `found`: the threads phone:search
-// found, some by a word in a message, which the row doesn't have to match.
-export function shows(r: ThreadRow, query: string, f: Filter, selected?: string, found?: ReadonlySet<string>): boolean {
-  if (!matches(r, query) && !found?.has(r.threadId)) return false;
-  return passes(r, f) || (r.threadId === selected && passes(r, { show: 'all', place: f.place }));
+// The open thread stays while it's a status filter that it no longer passes:
+// opening a thread reads it, and it shouldn't drop out from under Mike the
+// moment he does.
+const letsIn = (r: ThreadRow, f: Filter, selected?: string) => passes(r, f) || (r.threadId === selected && passes(r, { show: 'all', place: f.place }));
+
+// Whether a row is drawn under its own heading.
+export function shows(r: ThreadRow, query: string, f: Filter, selected?: string): boolean {
+  return matches(r, query) && letsIn(r, f, selected);
+}
+
+// The rows of "Inside threads", the last section: what phone:search found that
+// doesn't match by name, so the answer coming in moves nothing above it.
+// `found`: the answer's threads in its order, best match first, which is kept
+// whatever happens in them. `rows`: the lists' own rows, then the answer's for
+// those no list has. Ones with no `hits` go last: the search doesn't say why
+// it found them (an older backend, or a name with only some of the words).
+export function insideThreads<T extends ThreadRow>(found: string[], rows: T[], hits: ReadonlyMap<string, unknown>, query: string, f: Filter, selected?: string): T[] {
+  const byId = new Map<string, T>();
+  for (const r of rows) if (!byId.has(r.threadId)) byId.set(r.threadId, r);
+  const inside = found.flatMap((id) => byId.get(id) ?? []).filter((r) => !matches(r, query) && letsIn(r, f, selected));
+  return [...inside.filter((r) => hits.has(r.threadId)), ...inside.filter((r) => !hits.has(r.threadId))];
 }
 
 // What phone:search found that no list here has (unlisted in search-once.ts),

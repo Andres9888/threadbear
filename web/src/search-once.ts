@@ -17,11 +17,23 @@ export const TROUBLE = {
   failed: "Couldn't search older messages",
 };
 
-type Listed = { threadId: string };
+/** Where the words are in a thread, when it's a message that has them: its number, a line of it, who said it and when. */
+export type Hit = { seq: number; line: string; who?: 'you' | 'agent' | 'tool'; at: string };
+
+const WHY_API = 185;
+
+/** What phone:search is asked. A backend from before `why` refuses the whole question over it, so it's left out there. */
+export function searchArgs(token: string, text: string, apiVersion: number | undefined) {
+  return { token, text, everywhere: true, ...(apiVersion !== undefined && apiVersion >= WHY_API ? { why: true } : {}) };
+}
+
+type Listed = { threadId: string; hit?: Hit };
 export type Found<T> = {
   text: string;
   // Undefined until these words have had an answer. An older one to the same words stays while they're asked again.
   rows?: T[];
+  // The answer's, by thread: a row that takes the place of one in `rows` has none.
+  hits: ReadonlyMap<string, Hit>;
   // A question is wanted or out. With `trouble`, why there's nothing to wait for.
   asking: boolean;
   trouble?: keyof typeof TROUBLE;
@@ -44,9 +56,10 @@ export function unlisted<T extends Listed>(found: Found<T> | undefined, listed: 
 }
 
 const NONE: ReadonlySet<string> = new Set();
+const NO_HITS: ReadonlyMap<string, Hit> = new Map();
 
 export class SearchOnce<T extends Listed> {
-  private now: Found<T> = { text: '', asking: false, listed: NONE, left: NONE };
+  private now: Found<T> = { text: '', hits: NO_HITS, asking: false, listed: NONE, left: NONE };
   private online = true;
   // Without a connection for OFFLINE_MS.
   private offline = false;
@@ -73,7 +86,7 @@ export class SearchOnce<T extends Listed> {
   want(text: string): void {
     if (text === this.now.text) return;
     this.drop();
-    this.now = { ...this.now, text, rows: undefined, asking: false, trouble: undefined, left: NONE };
+    this.now = { ...this.now, text, rows: undefined, hits: NO_HITS, asking: false, trouble: undefined, left: NONE };
     if (text) this.again(0);
     else this.say();
   }
@@ -179,7 +192,8 @@ export class SearchOnce<T extends Listed> {
     if (this.asked !== number) return;
     // It may have been late, with another about to go.
     this.drop();
-    this.now = { ...this.now, rows, asking: false, left: NONE };
+    const hits = new Map(rows.flatMap((r) => (r.hit ? [[r.threadId, r.hit] as const] : [])));
+    this.now = { ...this.now, rows, hits, asking: false, left: NONE };
     this.waitFor(this.leftSince);
     this.say();
   }

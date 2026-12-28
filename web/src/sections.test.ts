@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { archived, archiveShown, build, clampWidth, hibernating, isFiltering, isSnoozed, matches, neighbour, NO_FILTER, passes, placeChoices, placeFound, readFolded, readOrder, readWidth, SECTIONS, shows, showsWorking, SIDEBAR_DEFAULT, SIDEBAR_MIN, urgency, wakeLine, wakesOf, type ThreadRow } from './sections.ts';
+import { archived, archiveShown, build, clampWidth, hibernating, insideThreads, isFiltering, isSnoozed, matches, neighbour, NO_FILTER, passes, placeChoices, placeFound, readFolded, readOrder, readWidth, SECTIONS, shows, showsWorking, SIDEBAR_DEFAULT, SIDEBAR_MIN, titleSpans, urgency, wakeLine, wakesOf, type ThreadRow } from './sections.ts';
 
 const NOW = Date.parse('2026-11-05T10:00:00Z');
 let n = 0;
@@ -181,14 +181,35 @@ test('search looks in the title, last reply and place, ignoring case and accents
   assert.ok(matches(row({ cwd: '/Users/me/dev/acme/' }), 'acme'));
   assert.ok(!matches(r, 'nothing like it'));
   assert.ok(matches(row({ title: 'Wisdom tooth', keywords: 'dentist appointment' }), 'dentist'), "the librarian's words");
+  assert.ok(matches(r, 'menu the caf'), 'its words in any order, the last as a beginning, as the backend finds one by name');
+  assert.ok(!matches(r, 'men the cafe'), 'only the last');
 });
 
-test('one the search found by a word in a message is drawn, if the filter lets it', () => {
-  const said = row({ title: 'Friday' });
-  const found = new Set([said.threadId]);
-  assert.ok(!shows(said, 'dentist', NO_FILTER));
-  assert.ok(shows(said, 'dentist', NO_FILTER, undefined, found));
-  assert.ok(!shows(said, 'dentist', { show: 'unread' }, undefined, found));
+test('found by what was said: under Inside threads, never a second time or in place of a name', () => {
+  const named = row({ title: 'Call the dentist' });
+  const friday = row({ title: 'Friday' });
+  const tooth = row({ title: 'Tooth', unread: true });
+  const oldGone = row({ title: 'Week off', archivedAt: '2026-01-01T00:00:00Z' });
+  const some = row({ title: 'Some of it' });
+  const hits = new Map([oldGone, named, friday, tooth].map((r) => [r.threadId, {}]));
+  // The answer's own copy of a listed thread is from when it was asked.
+  const rows = [named, friday, { ...tooth, title: 'Tooth, renamed' }, some, { ...tooth }, oldGone];
+  const inside = (f: Parameters<typeof shows>[2], selected?: string) => insideThreads(ids([some, oldGone, named, tooth, row(), friday]), rows, hits, 'dentist', f, selected);
+  assert.deepEqual(inside(NO_FILTER).map((r) => r.title), ['Week off', 'Tooth, renamed', 'Friday', 'Some of it'], 'best match first, those without a line last, one no longer here not at all');
+  assert.deepEqual(ids(inside({ show: 'unread' })), [tooth.threadId]);
+  assert.deepEqual(ids(inside({ show: 'unread' }, friday.threadId)), ids([tooth, friday]), 'the open one stays, as in the other sections');
+  // Nothing found adds a row to the sections above.
+  assert.deepEqual(ids(rows.filter((r) => shows(r, 'dentist', NO_FILTER))), [named.threadId]);
+});
+
+test('a title is marked where the search found it', () => {
+  const marked = (title: string, q: string) => titleSpans(title, q).map(([a, b]) => title.slice(a, b));
+  assert.deepEqual(marked('Draw the Lighthouse icon', 'light'), ['Light']);
+  assert.deepEqual(marked('Draw the lighthouse icon', 'house ic'), ['house ic'], 'any part of it, as the row is found');
+  assert.deepEqual(marked('🌊 Le Café, le cafe\u0301', 'cafe'), ['Café', 'cafe\u0301']);
+  assert.deepEqual(marked('Icon for the lighthouse', 'lighthouse icon'), ['Icon', 'lighthouse'], 'or its words apart');
+  assert.deepEqual(marked('Friday', 'dentist'), []);
+  assert.deepEqual(marked('Friday', ''), []);
 });
 
 test('what the search found goes where its own state puts it, and a loaded thread only once', () => {

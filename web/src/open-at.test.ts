@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FIND_PAGES, findNext, wordSpans } from './open-at.ts';
+import { FIND_PAGES, findNext, lineNear, wordSpans } from './open-at.ts';
 import { mergeOlder, mergeTail, type Held } from './transcript-merge.ts';
 
 type Row = { seq: number };
@@ -52,4 +52,12 @@ test('the words marked are the ones the search matches', () => {
   assert.deepEqual(words('Café cafe', 'cafe'), ['cafe']);
   assert.deepEqual(words('anything', ' ,. '), []);
   assert.deepEqual(words('and walnuts, zebra', `${'and '.repeat(15)}wal zebra`), ['and', 'walnuts'], 'sixteen, the sixteenth the prefix');
+});
+
+test("a search's line starts near its first marked word, so a narrow sidebar shows it", () => {
+  assert.equal(lineNear('…to the timber yard and back before noon, with the walnuts', 'walnut'), '…before noon, with the walnuts');
+  assert.equal(lineNear('Will the walnut offcuts do?', 'walnut'), 'Will the walnut offcuts do?');
+  const path = 'orders/2026/timber-yard-and-everything-else/walnut.md';
+  assert.equal(lineNear(path, 'walnut'), path, 'never inside a word');
+  assert.equal(lineNear('No such word in it, though it is a long line', 'walnut'), 'No such word in it, though it is a long line');
 });
