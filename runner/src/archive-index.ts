@@ -1946,7 +1946,9 @@ export class ArchiveIndex {
         const { start } = value;
         const matched: Matched = { whole: value.words.filter((w) => w !== start), ...(start === undefined ? {} : { start }), word: WORD, fold };
         for (const t of value.found) if (threads.size < o.limit && !threads.has(t.threadId)) threads.set(t.threadId, this.saidIn(t.threadId, t.rows[0]!, matched));
-        common = value.leftOut ?? [];
+        // But not the last word, if it was only common as the start of others.
+        const { start: begun } = typedMatch(o.query) ?? {};
+        common = (value.leftOut ?? []).filter((w) => w !== begun || this.docsWith(w) > COMMON * this.total());
         const short = late || value.cut === true;
         // A first pass that ran out of time stays said, however the second went.
         cut ||= short;
