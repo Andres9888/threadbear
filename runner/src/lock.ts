@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ownStartTime, pidExists, processInfo, sameStart, sameStartTime, startOf, type Started } from './proc.ts';
 import { IS_WINDOWS } from './platform.ts';
+import { withSpareRoom } from './spare-room.ts';
 
 // One runner per data dir. A second one (`npm start` while the LaunchAgent
 // runs, say) would sweep the first one's CLIs as orphans and append to the
@@ -24,12 +25,14 @@ export function acquireLock(runDir: string, name = 'runner.pid'): Lock | { heldB
       // empty file mid-write would look unowned to another taker, who would
       // delete it and take the lock too.
       const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(me) + '\n', { mode: 0o644 });
-      try {
-        fs.linkSync(tmp, file);
-      } finally {
-        fs.rmSync(tmp, { force: true });
-      }
+      withSpareRoom(runDir, 4096, () => {
+        try {
+          fs.writeFileSync(tmp, JSON.stringify(me) + '\n', { mode: 0o644 });
+          fs.linkSync(tmp, file);
+        } finally {
+          fs.rmSync(tmp, { force: true });
+        }
+      });
       return {
         release() {
           try {

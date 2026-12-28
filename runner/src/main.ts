@@ -46,6 +46,7 @@ import { AppRestarts, type AppBuild } from './app-restarts.ts';
 import { askAboutLateCards, findTour, type LateCards, type ReleaseTour } from './whats-new-tour.ts';
 import { Scheduler, scheduleMethods } from './schedules.ts';
 import { StuckJobs } from './stuck-jobs.ts';
+import { SpareRoom, useSpareRoom } from './spare-room.ts';
 import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
@@ -260,6 +261,21 @@ async function main(): Promise<void> {
     if ((w as { code?: string }).code !== 'CLAUDE_SDK_CAN_USE_TOOL_SHADOWED') log.warn('node warning', { message: w.message });
   });
 
+  // Room to save in when the disk is full, from the lock's file on: one that
+  // filled while the runner was down would stop it starting. Not for a dev
+  // runner, which would write it into every temp home.
+  const spareRoom: SpareRoom | undefined = cfg.home === defaultHome() && !boxBoot
+    ? new SpareRoom({
+        dir: paths.spareRoom(cfg.home),
+        keeps: () => !draining,
+        onUsed: () => {
+          log.warn('disk full: saving in the spare room');
+          const warning = spareRoom?.warning;
+          if (warning) runner.notice('warning', warning);
+        },
+      })
+    : undefined;
+  useSpareRoom(spareRoom);
   // Before anything else touches the data dir: only one runner may own it.
   const lock = acquireLock(paths.run(cfg.home));
   if ('heldBy' in lock) {
@@ -3279,7 +3295,7 @@ async function main(): Promise<void> {
     cloudStarts.look();
     refreshNames();
     moves.start();
-    void removeTempFilesAsync(paths.threads(cfg.home)).catch(() => {});
+    void removeTempFilesAsync(paths.threads(cfg.home), paths.spareRoom(cfg.home)).catch(() => {});
   });
   // Checks start a minute after this; installs never while a restart waits.
   updates.start();
@@ -3296,6 +3312,8 @@ async function main(): Promise<void> {
     ],
     log,
   });
+  runner.diskFull = () => spareRoom?.warning;
+  spareRoom?.start();
   // Borrowed worktrees nobody gave back (borrows.ts), on this Mac's real
   // data dir only: a dev runner's threads aren't the ones that borrowed.
   // And the daily cleanup of archived threads' worktrees, stopped with it.
@@ -3382,6 +3400,7 @@ async function main(): Promise<void> {
     upstream.stop();
     swiftChanges.stop();
     stopHousekeeping();
+    spareRoom?.stop();
     stopBorrowSweep();
     log.info('runner stopping', { signal, ...(save ? {} : { save: false }) });
     // Whatever stopped it, a pending restart has now happened. A draining
@@ -3490,6 +3509,7 @@ async function main(): Promise<void> {
       upstream.stop();
       swiftChanges.stop();
       stopHousekeeping();
+      spareRoom?.stop();
       stopBorrowSweep();
       scheduler.stop();
       // The new release looks at spare weeks from here on (THREADBEAR-2H).

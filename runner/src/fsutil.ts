@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WINDOWS } from './platform.ts';
+import { withSpareRoom } from './spare-room.ts';
 
 // Windows won't rename over a file another program has open without allowing
 // that (antivirus, the indexer, a backup, a viewer): the rename fails with
@@ -31,8 +32,14 @@ export function renameWithRetry(from: string, to: string, retryMs: number[] = RE
 
 // Write to a temp file in the same folder, fsync, then rename, so a crash
 // never leaves a half-written thread.json behind. On Windows the rename is
-// tried again if another program has the file open.
+// tried again if another program has the file open, and on a full disk it
+// uses the spare room.
 export function atomicWriteFileSync(file: string, data: string | Buffer, mode?: number): void {
+  const bytes = typeof data === 'string' ? Buffer.from(data) : data;
+  withSpareRoom(path.dirname(file), bytes.length, () => atomicWriteOnce(file, bytes, mode));
+}
+
+function atomicWriteOnce(file: string, bytes: Buffer, mode?: number): void {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
@@ -42,7 +49,6 @@ export function atomicWriteFileSync(file: string, data: string | Buffer, mode?: 
       // A write can take only part of it and say so in the count, as a nearly
       // full disk does (THREADBEAR-1R). Keep going, so the next one gets the
       // ENOSPC, or the rename below would put a cut-off file over a good one.
-      const bytes = typeof data === 'string' ? Buffer.from(data) : data;
       for (let done = 0; done < bytes.length; ) {
         const wrote = fs.writeSync(fd, bytes, done, bytes.length - done);
         if (wrote <= 0) throw new Error(`could not write ${file}: no progress at byte ${done}`);

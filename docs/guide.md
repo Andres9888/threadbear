@@ -4614,6 +4614,14 @@ two hours) until 20 GiB is free. Anything with an active build lock, a live
 process inside it or a write in the last 30 minutes is skipped, and main
 checkouts, borrowed worktrees and your own files are never touched.
 
+If the disk fills up anyway, Threadbear saves in 64 MB it keeps aside for
+that (the `spare-room` folder in its data folder), so what your agents say
+and do is still kept, and warns you that the disk is full. When that
+runs out too, what an agent says next can't be saved and you get an error
+saying so. The room is set aside again, within minutes, once more than 1 GB is free.
+Pictures and single saves over 4 MB aren't covered, nor are cloud boxes or a
+data folder you've moved.
+
 ### Mike's updates
 
 Your copy is a fork of Mike's, and it doesn't change unless you say so.

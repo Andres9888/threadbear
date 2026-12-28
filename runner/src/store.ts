@@ -6,6 +6,7 @@ import type { CloudStartStep, WaitingForRoom, MailReply, Ask, AskAnswer, NeedsWh
 import { isPermissionMode } from './protocol.ts';
 import { atomicWriteFileSync, sleepSync } from './fsutil.ts';
 import { paths } from './config.ts';
+import { withSpareRoom } from './spare-room.ts';
 import type { WorktreeRecord } from './worktrees.ts';
 import { personOf, type LateChecks, type WakeWhen } from './wake-when.ts';
 import { emailsOf, type Email } from './mail-watch.ts';
@@ -757,6 +758,8 @@ export class EventLog {
   private base = 0;
   private count = 0;
   private size = 0;
+  // Half a line may be at the end, from an append that failed.
+  private torn = false;
 
   constructor(file: string) {
     this.file = file;
@@ -798,9 +801,9 @@ export class EventLog {
       if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 1) return false;
       const whole = at + lastNl + 1;
       // A crash mid-append left half a line. Drop it so seq stays gapless.
-      if (whole < total) fs.truncateSync(this.file, whole);
       this.count = seq;
       this.size = whole;
+      if (whole < total) this.dropHalfLine();
       return true;
     } catch {
       return false;
@@ -827,10 +830,6 @@ export class EventLog {
         start = i + 1;
       }
     }
-    if (start < buf.length) {
-      // A crash mid-append left half a line. Drop it so seq stays gapless.
-      fs.truncateSync(this.file, start);
-    }
     this.offsets = offsets;
     if (offsets.length > 0) {
       const firstEnd = offsets.length > 1 ? offsets[1]! : start;
@@ -846,6 +845,8 @@ export class EventLog {
       this.count = this.base;
     }
     this.size = start;
+    // A crash mid-append left half a line. Drop it so seq stays gapless.
+    if (start < buf.length) this.dropHalfLine();
   }
 
   private index(): number[] {
@@ -876,22 +877,39 @@ export class EventLog {
       throw new Error(`event seq ${event.seq} out of order (last ${this.count})`);
     }
     const line = Buffer.from(JSON.stringify(event) + '\n', 'utf8');
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    try {
-      fs.appendFileSync(this.file, line);
-    } catch (e) {
-      // A write that failed part way (disk full) would leave half a line
-      // for the next append to run into; cut it off.
+    const dir = path.dirname(this.file);
+    withSpareRoom(dir, line.length, () => {
+      fs.mkdirSync(dir, { recursive: true });
+      // Never onto half a line: if it can't be cut off, this throws.
+      if (this.torn) this.cutHalfLine();
       try {
-        if (fs.statSync(this.file).size > this.size) fs.truncateSync(this.file, this.size);
-      } catch {
-        // can't fix it now; the next open drops a half line
+        fs.appendFileSync(this.file, line);
+      } catch (e) {
+        // A write that failed part way (disk full) would leave half a line
+        // for the next append to run into; cut it off now, or before that.
+        this.dropHalfLine();
+        throw e;
       }
-      throw e;
-    }
+    });
     this.offsets?.push(this.size);
     this.count++;
     this.size += line.length;
+  }
+
+  // Now, or before the next append: a full APFS disk can refuse this too.
+  // Reads stop at the last whole line meanwhile.
+  private dropHalfLine(): void {
+    this.torn = true;
+    try {
+      this.cutHalfLine();
+    } catch {
+      // still torn
+    }
+  }
+
+  private cutHalfLine(): void {
+    if ((fs.statSync(this.file, { throwIfNoEntry: false })?.size ?? 0) > this.size) fs.truncateSync(this.file, this.size);
+    this.torn = false;
   }
 
   // Events with fromSeq <= seq <= toSeq.
@@ -1066,8 +1084,10 @@ export class ThreadStore {
     if (there) throw new Error("This thread is on this computer already but couldn't be opened, so nothing was written over it. Restarting Threadbear's runner tries again.");
     // One that isn't a record any more is kept for a look later.
     this.setAside(rec.id);
-    fs.mkdirSync(this.mediaDir(rec.id), { recursive: true });
-    fs.mkdirSync(this.blobsDir(rec.id), { recursive: true });
+    withSpareRoom(this.threadDir(rec.id), 0, () => {
+      fs.mkdirSync(this.mediaDir(rec.id), { recursive: true });
+      fs.mkdirSync(this.blobsDir(rec.id), { recursive: true });
+    });
     this.save(rec);
   }
 

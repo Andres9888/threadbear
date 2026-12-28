@@ -1419,6 +1419,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   own copy) and deleted threads after 30 days in the trash. Archived
   threads keep their pictures unless you set `"archivedMediaDays": <days>`
   in `runner.json`.
+- **Spare room** (`runner/src/spare-room.ts`): keeps 64 MB of random bytes in
+  `spare-room/` in the data folder, topped up once a minute while more than
+  1 GB is free. When a save finds the disk full, a file of it is deleted to
+  make room.
 - **Build cache cleanup** (`runner/src/build-cache-cleanup.ts`): sweeps stale
   build output hourly (5
   minutes after start, then every hour) and checks free disk space every 10

@@ -1222,6 +1222,8 @@ export class Runner {
   startingSpareId?: string;
   refusing?: string;
   startedAt = 0;
+  // What to tell a client that connects while the disk is full (main.ts).
+  diskFull?: () => string | undefined;
   startupNotices: { level: 'info' | 'warning' | 'error'; message: string }[] = [];
   // settleUnvouched has run: a handover's adopt can come before start.
   unvouchedSettled = false;
@@ -2575,6 +2577,8 @@ export class Runner {
   // Sent to each client after its hello.
   noticesForNewClient(): { level: 'info' | 'warning' | 'error'; message: string }[] {
     const out = this.clock.now() - this.startedAt < STARTUP_NOTICE_MS ? [...this.startupNotices] : [];
+    const full = this.diskFull?.();
+    if (full) out.push({ level: 'warning', message: full });
     if (!fs.existsSync(this.cfg.claudePath)) {
       out.push({ level: 'error', message: `The claude CLI isn't at ${this.cfg.claudePath}, so no Claude turn can start. Install Claude Code, or set claudePath in runner.json.` });
     }

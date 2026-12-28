@@ -776,6 +776,7 @@ export const paths = {
   panels: (home: string, id: string) => path.join(home, 'threads', id, 'panels'),
   inbox: (home: string) => path.join(home, 'inbox'),
   run: (home: string) => path.join(home, 'run'),
+  spareRoom: (home: string) => path.join(home, 'spare-room'),
 };
 
 // Creates the data dir layout and the bearer token (0600) if missing.
