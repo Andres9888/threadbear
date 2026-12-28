@@ -223,7 +223,9 @@ trusting what it runs, as with any script in the project. A long stretch of blan
 command or a message is refused too, as it could push the rest off the screen. A button's command gets
 no thread key, starts a program and never one of the shell's own commands, and
 finds programs as you do rather than in the project first. A Limited plugin is at
-most 1,000 files and 10 MB, and so is one that's only suggested. A press within
+most 1,000 files and 10 MB, and so is one that's only suggested. One whose folder is
+deleted (its repo took it out, say) shows and runs nothing until it's back, and its page
+says the folder isn't there. A press within
 five seconds of a button becoming something else is refused, as it names only the
 button and may have meant what it was.
 

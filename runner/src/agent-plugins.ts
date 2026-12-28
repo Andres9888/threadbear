@@ -1758,14 +1758,15 @@ export class AgentPluginsStore {
 
   /**
    * Every plugin that may show things now: turned on, at the version you
-   * allowed (never the folder), within what you allowed.
+   * allowed (never the folder), within what you allowed, while its folder is
+   * still there.
    */
   activeUi(): ActivePluginUi[] {
     if (!this.uiOn()) return [];
     this.look();
     const out: ActivePluginUi[] = [];
     for (const entry of this.stored) {
-      if (!entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry)) continue;
+      if (!entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry) || !this.folderThere(entry)) continue;
       const kept = this.uiRun(entry);
       if (!kept?.run.ui || !this.fits(entry.ui, kept.run)) continue;
       out.push({ id: entry.id, name: kept.run.name ?? entry.id, dir: entry.dir, digest: entry.trustedDigest, root: this.snapshotDir(entry.trustedDigest), ...(entry.from ? { shared: true as const, kept: this.kept } : { kept: [this.snapshotDir(entry.trustedDigest)] }), ui: kept.run.ui, scripts: kept.scripts, projects: entry.ui.projects, everywhere: entry.ui.everywhere ?? false });
@@ -1773,10 +1774,17 @@ export class AgentPluginsStore {
     return out;
   }
 
+  // A plugin whose folder was deleted, or whose repo took it out, stops: the
+  // copy kept is what runs, not a reason to run. It's as you left it if the
+  // folder comes back (a branch from before the repo had it).
+  private folderThere(entry: StoredPlugin): boolean {
+    return fs.existsSync(entry.dir);
+  }
+
   /** Whether `id` is still on at `digest`, for the moment before something of it runs. `picked`: in a project you picked, not only by being on everywhere. */
   stillOn(id: string, digest: string, cwd: string, picked = false): boolean {
     const entry = this.stored.find((p) => p.id === id);
-    return Boolean(this.uiOn() && entry?.enabled && entry.ui && entry.trustedDigest === digest && !this.blocked(entry) && ((entry.ui.everywhere && !picked) || projectHas(entry.ui.projects, cwd)));
+    return Boolean(this.uiOn() && entry?.enabled && entry.ui && entry.trustedDigest === digest && !this.blocked(entry) && this.folderThere(entry) && ((entry.ui.everywhere && !picked) || projectHas(entry.ui.projects, cwd)));
   }
 
   // Lets a Limited plugin's newer version in by itself, when it reaches

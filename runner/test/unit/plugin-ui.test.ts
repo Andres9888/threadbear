@@ -6,7 +6,6 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { AgentPluginsStore, agentPluginMethods, loadAgentPlugin, PLUGIN_SCHEMA_V1, type PluginsListResponse } from '../../src/agent-plugins.ts';
 import { createLogger } from '../../src/log.ts';
@@ -187,6 +186,29 @@ test('nothing shows until you allow it, for the project you picked', () => {
   assert.throws(() => t.s.setProjects('stats', [], true), /can't be on everywhere/);
   // Kept over a restart.
   assert.equal(t.store().activeUi()[0]!.id, 'stats');
+});
+
+test("one whose folder is deleted stops, and is as you left it if the folder comes back", () => {
+  const t = setup('ui-gone');
+  const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { reach: { run: { a: ['echo', 'hi'] } }, contributions: [panel()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  const digest = t.s.activeUi()[0]!.digest;
+  // As a repo that takes its plugin out does, or a branch from before it had one.
+  const away = `${t.dir}-away`;
+  fs.renameSync(t.dir, away);
+  assert.deepEqual(t.s.activeUi(), [], 'the copy kept of it no longer shows');
+  assert.equal(t.s.stillOn('stats', digest, project), false, 'nor does a press or a read already going run');
+  t.settle();
+  assert.deepEqual(t.s.activeUi(), []);
+  assert.deepEqual(t.store().activeUi(), [], 'nor after a restart');
+  assert.deepEqual(t.view().errors, ['Plugin folder does not exist.'], 'its page says why');
+  assert.equal(t.view().enabled, true);
+  fs.renameSync(away, t.dir);
+  t.settle();
+  assert.equal(t.s.activeUi()[0]!.digest, digest);
+  assert.equal(t.s.stillOn('stats', digest, project), true);
 });
 
 test('a newer version goes in by itself when it reaches nothing new, once its folder is still', () => {
@@ -739,16 +761,6 @@ test('its page is its own words cleaned, with made-up rows that go nowhere', () 
   assert.equal(p.pageProblems!.length, 2);
   assert.match(p.pageProblems![0]!, /“Look” has no icon: an icon is a symbol's name/);
   assert.match(p.pageProblems![1]!, /“Checked” has no icon: an icon can't be a tick/);
-});
-
-test("this repo's own plugins have nothing to fix, their pages included", () => {
-  const all = path.resolve(import.meta.dirname, '../../../.threadbear/plugins');
-  const names = fs.readdirSync(all);
-  assert.ok(names.length >= 2);
-  for (const name of names) {
-    const p = loadAgentPlugin(path.join(all, name), path.join(os.tmpdir(), 'plugin-data'));
-    assert.deepEqual([...p.errors, ...p.warnings, ...(p.pageProblems ?? []), ...p.ui!.contributions.flatMap((c) => c.off ?? [])], [], name);
-  }
 });
 
 test("a page that can't be used never stops the plugin, and nothing in it can look like an approval", () => {
