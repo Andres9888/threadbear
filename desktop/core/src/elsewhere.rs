@@ -32,6 +32,14 @@ pub fn path_to_ask(written: &str) -> Option<String> {
         .then(|| path.to_owned())
 }
 
+/// Whether `path`, which couldn't be read here, is one this machine doesn't
+/// have. Windows refuses a Mac's `/Volumes/Media` rather than not finding it,
+/// as it names no drive. A share (`//server/x`) stays refused.
+pub fn isnt_here(path: &str, error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+        || (!std::path::Path::new(path).is_absolute() && !path.starts_with("//"))
+}
+
 /// What `files.list` for `asked` came back with: its listing, or its error's
 /// words, which end with the whole path (runner/src/files.ts, listFolderFor).
 pub fn answer(asked: &str, said: Result<&Value, &str>) -> Answer {
@@ -98,6 +106,19 @@ mod tests {
         for here in ["src/a.ts", "a.ts", "/", "~", "~/", r"C:\", ""] {
             assert_eq!(ask(here), None, "{here}");
         }
+    }
+
+    #[test]
+    fn a_path_of_another_system_isnt_here_even_when_refused() {
+        use std::io::{Error, ErrorKind};
+        let missing = Error::from(ErrorKind::NotFound);
+        let refused = Error::from(ErrorKind::PermissionDenied);
+        assert!(isnt_here("/Volumes/Media/a.txt", &missing));
+        // Whole on a Mac or Linux, so refused there is there but unreadable.
+        assert_eq!(isnt_here("/Volumes/Media/a.txt", &refused), cfg!(windows));
+        assert_eq!(isnt_here(r"C:\work\a.txt", &refused), !cfg!(windows));
+        assert!(!isnt_here("//server/share/a.txt", &refused));
+        assert!(!isnt_here("//server", &refused));
     }
 
     #[test]

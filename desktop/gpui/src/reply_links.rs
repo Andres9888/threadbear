@@ -601,7 +601,9 @@ impl ThreadPane {
         let meta = match policy::local_metadata(Path::new(&path)) {
             Ok(meta) => meta,
             Err(error) => {
-                if error.kind() == std::io::ErrorKind::NotFound && self.look_elsewhere(&path, cx) {
+                if threadbear_core::elsewhere::isnt_here(&path, &error)
+                    && self.look_elsewhere(&path, cx)
+                {
                     return;
                 }
                 self.show_error(format!("Couldn't open that file: {error}"), cx);
