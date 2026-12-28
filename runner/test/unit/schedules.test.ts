@@ -1233,7 +1233,10 @@ function fakeBackend(clock: { now(): number }, runners: { id: string; name: stri
   const subs = new Set<(rows: StoredSchedule[]) => void>();
   const calls: string[] = [];
   let down = false;
+  // Rows not told of yet (a subscription behind).
+  let late = false;
   const push = () => {
+    if (late) return;
     const list = [...rows.values()].map(({ claim: _c, ...r }) => structuredClone(r));
     for (const fn of subs) queueMicrotask(() => fn(structuredClone(list)));
   };
@@ -1324,6 +1327,10 @@ function fakeBackend(clock: { now(): number }, runners: { id: string; name: stri
     for: forHolder,
     setDown: (d: boolean) => {
       down = d;
+    },
+    setLate: (l: boolean) => {
+      late = l;
+      push();
     },
   };
 }
@@ -3300,5 +3307,24 @@ test("quiet runs waiting are not a schedule's put in under the same id: its firs
   // It's held for its thread's access, as any such row is, but at its own time.
   assert.ok(q.b.rows.get(q.sc.id)!.lastRun!.at > iso(q.h.clock.now() - 2 * MIN));
   assert.match(q.b.rows.get(q.sc.id)!.lastRun!.note!, /more access/);
+  q.sched.stop();
+});
+
+test('Run now after a rename elsewhere not heard of yet: the quiet slots before it do not run again', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(4);
+  q.b.setLate(true);
+  const row = q.b.rows.get(q.sc.id)!;
+  const slot = row.nextRunAt!;
+  row.title = 'Renamed';
+  row.updatedAt = iso(q.h.clock.now() + 1);
+  q.h.clock.advance(1000);
+  const checks = q.checks();
+  await q.sched.runNow(q.sc.id);
+  q.b.setLate(false);
+  await q.minutes(4);
+  assert.equal(q.sent(), 1);
+  assert.ok(q.checks() - checks <= 4, `${q.checks() - checks}`);
+  assert.ok(Date.parse(q.b.rows.get(q.sc.id)!.nextRunAt!) > Date.parse(slot));
   q.sched.stop();
 });

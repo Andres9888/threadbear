@@ -1784,6 +1784,13 @@ export class Scheduler {
     // next time it has is the slot that ran, so it says nothing of the time.
     const waiting = slot ? undefined : [...this.unrecorded.values()].find((r) => r.scheduleId === rec.id && this.unsettled(r));
     if (waiting) run.expectUpdatedAt = waiting.expectUpdatedAt;
+    else if (!quiet) {
+      // And the slots of quiet ones before it: told right after them, its later
+      // lastRun has them forgotten, and an edit not heard of here yet would
+      // leave their slot due again with nothing to say it ran.
+      const slots = [...this.unrecorded.values()].filter((r) => r.scheduleId === rec.id && r.quiet !== undefined && r.slot).flatMap((r) => r.slots ?? [r.slot!]);
+      if (slots.length) run.slots = [...new Set([...slots, ...(slot ? [slot] : [])])];
+    }
     const before = quiet ? this.keepQuiet(run) : [];
     this.unrecorded.set(runKey(run), run);
     // On disk before it's sent: if this process goes before the backend
@@ -2170,6 +2177,8 @@ export class Scheduler {
         const checkedAs = { command: rec.check, folder: rec.check ? this.checkFolder(rec) : undefined };
         let early: Awaited<ReturnType<Scheduler['checked']>>;
         if (rec.check && now - (this.claimedAt.get(rec.id) ?? -Infinity) <= QUIET_CHECK_MS) {
+          // Handed over while the ones before it waited: the next runner's to check.
+          if (this.stopped) return;
           early = await this.checked(rec);
           if (this.stopped) continue;
           // As it is now (stillClaimed says why), and nothing is held to let go of.

@@ -1226,6 +1226,7 @@ export class ArchiveUploader {
       this.stat.tooManyMarks = undefined;
       this.knows(taken);
     }
+    this.toldMoved.clear();
     this.lastRead = { v: 1, where: last.where, at, wholeAt: last.wholeAt, taken, ...(gone !== undefined ? { gone } : {}) };
     this.said = marks;
     this.marks = new Map(marks);
