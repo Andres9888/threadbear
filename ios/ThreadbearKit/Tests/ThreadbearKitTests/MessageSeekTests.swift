@@ -45,7 +45,11 @@ import Testing
             seek.take(page(Array(1...5000), limit: 200, before: before), before: before)
         }
         #expect(seek.next(in: history) == .further)
+        // Each go's pages go in as it stops, and the next goes on from there.
+        let placed = seek.place(in: &history)
+        #expect(placed && history.firstSeq == 3771)
         seek.goOn()
+        #expect(seek.next(in: history) == .page(before: 3771))
         history.takeLive(page(Array(1...9000), limit: 30))
         #expect(seek.next(in: history) == .page(before: 8971), "or from the newest, when the thread started again there")
     }

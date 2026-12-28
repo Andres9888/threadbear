@@ -26,18 +26,77 @@ import Testing
         #expect(f.follows)
         f.moved(from: place(4980), to: place(4000))
         #expect(!f.follows)
-        f.sent()
+        f.goToEnd()
         #expect(f.follows)
     }
 
-    /// A finished turn folds into a line, and the list is now short enough
-    /// that what shows is its end.
-    @Test func aTurnFoldingDownToTheBottomFollowsAgain() {
+    /// Reading a turn at work as it finishes and folds: the list is now short
+    /// enough to show its end, but he didn't go there. Following it, the next
+    /// page of messages took his place away.
+    @Test func gettingShorterDoesntFollow() {
         var f = NewestFollower()
-        f.moved(from: place(5000), to: place(4800))
-        #expect(!f.follows)
-        f.moved(from: place(4800), to: place(3000, of: 3000))
+        f.moved(from: place(5000), to: place(4000))
+        f.moved(from: place(4000), to: place(3000, of: 3000))
+        #expect(!f.follows && f.isAtEnd)
+        f.moved(from: place(3000, of: 3000), to: place(3000, of: 5000))
+        #expect(!f.follows && !f.isAtEnd)
+        // And at the end by his own scroll, whose last step came with a change of size.
+        f.moved(from: place(3000, of: 5000), to: place(5080, of: 5100))
+        f.cameToRest()
         #expect(f.follows)
+    }
+
+    /// Opening a folded row at the end pushed the end off the screen: Go to
+    /// latest showed, but the next message still pulled him down.
+    @Test func openingSomethingAtTheEndStopsFollowingOnceTheEndIsOff() {
+        var f = NewestFollower()
+        f.tapped()
+        f.moved(from: place(5000), to: place(5000, of: 5030))
+        #expect(f.follows, "still in view")
+        f.moved(from: place(5000, of: 5030), to: place(5000, of: 5400))
+        #expect(!f.follows && !f.isAtEnd)
+        // A message after a tap that opened nothing is followed.
+        f = NewestFollower()
+        f.tapped()
+        f.messagesCame()
+        f.moved(from: place(5000), to: place(5000, of: 5400))
+        #expect(f.follows)
+    }
+
+    /// Anything that isn't the app's own move or a change of size is him: a
+    /// status bar tap and a screen reader's scroll have no finger to go by.
+    @Test func whoseScrollItWas() {
+        var f = NewestFollower()
+        let down = f.moved(from: place(4000), to: place(5000))
+        #expect(down == .app, "following")
+        let up = f.moved(from: place(5000), to: place(4980))
+        #expect(up == .app && f.follows, "settling, with the end still in view")
+        let away = f.moved(from: place(4980), to: place(3000))
+        #expect(away == .him && !f.follows)
+        // Already away from the end, either way.
+        let on = f.moved(from: place(3000), to: place(3200))
+        #expect(on == .him)
+        let app = f.moved(from: place(3200), to: place(1000), byApp: true)
+        #expect(app == .app)
+        let resized = f.moved(from: place(1000), to: place(900, of: 4900))
+        #expect(resized == .app)
+        // Past the end of a thread that got shorter, then back to its end.
+        let clamped = f.moved(from: place(3000, of: 2000), to: place(2000, of: 2000))
+        #expect(clamped == .app && !f.follows)
+    }
+
+    /// A thread whose first page came as its screen slid in: the list went up
+    /// 265 points and back, which ended finding the message.
+    @Test func thrownUpAndBackIsntHim() {
+        var f = NewestFollower()
+        let up = f.moved(from: place(5000), to: place(4735), scrolling: false)
+        #expect(up == .unsure && f.follows && !f.isAtEnd)
+        let back = f.moved(from: place(4735), to: place(5000), scrolling: false)
+        #expect(back == .app && f.follows)
+        // Away from the end already, a jump is his.
+        f.moved(from: place(5000), to: place(3000))
+        let jump = f.moved(from: place(3000), to: place(2000), scrolling: false)
+        #expect(jump == .him)
     }
 
     /// An iPhone's real numbers at the bottom of a long thread, then 100 points up.
@@ -65,54 +124,20 @@ import Testing
         #expect(f.follows)
     }
 
-    /// Opened at a message found in a search, further up than the end: what
-    /// comes in doesn't move it until he scrolls down there himself.
-    @Test func openedAtAMessageFurtherUpItStaysPut() {
+    /// Opened at a message found in a search: it's followed from there only
+    /// with the end on screen.
+    @Test func openedAtAMessageItFollowsOnlyWithTheEndOnScreen() {
         var f = NewestFollower()
-        f.hold()
-        f.moved(from: place(5000), to: place(3000))
-        f.release()
+        f.leaveEnd()
+        f.moved(from: place(5000), to: place(3000), byApp: true)
+        f.cameToRest()
         #expect(!f.follows && !f.isAtEnd)
-        f.moved(from: place(3000), to: place(3000, of: 5300))
-        #expect(!f.follows && !f.isAtEnd)
-        f.moved(from: place(3000, of: 5300), to: place(5280, of: 5300))
+        f.moved(from: place(3000), to: place(4980))
         #expect(f.follows && f.isAtEnd)
-        // The end is further off again, however that came about.
-        f.moved(from: place(5280, of: 5300), to: place(5000, of: 5300))
-        #expect(!f.follows && !f.isAtEnd)
-    }
-
-    /// And near the end, with it on screen, what comes in is followed, as in
-    /// any thread. A tap or typing on the way there lets go just the same.
-    @Test func openedAtAMessageWithTheEndOnScreenItFollows() {
-        var f = NewestFollower()
-        f.hold()
-        #expect(!f.follows)
-        f.moved(from: place(700), to: place(4980))
+        f.leaveEnd()
+        f.moved(from: place(700), to: place(4980), byApp: true)
         #expect(!f.follows, "not before it's there")
-        f.release()
+        f.cameToRest()
         #expect(f.follows)
-        // One he's scrolled away in isn't picked up again by letting go twice.
-        f.moved(from: place(4980), to: place(4000))
-        f.release()
-        #expect(!f.follows)
-    }
-
-    /// Reading a turn as it folds, with more than a page after it still being
-    /// read: what's left is short enough to show its bottom, and following
-    /// that took the newest page and lost his place.
-    @Test func theBottomIsNotTheEndWhileMoreIsComingUnderIt() {
-        var f = NewestFollower()
-        f.moved(from: place(5000), to: place(4000))
-        f.hasMoreBelow = true
-        f.moved(from: place(4000), to: place(3000, of: 3000))
-        #expect(!f.follows && !f.isAtEnd)
-        f.hold()
-        f.moved(from: place(3000, of: 3000), to: place(2980, of: 3000))
-        f.release()
-        #expect(!f.follows && !f.isAtEnd)
-        // Down to the bottom himself.
-        f.moved(from: place(2980, of: 3000), to: place(3000, of: 3000))
-        #expect(f.follows && f.isAtEnd)
     }
 }

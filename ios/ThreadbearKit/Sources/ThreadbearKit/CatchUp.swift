@@ -29,18 +29,16 @@ public struct CatchUp: Sendable, Equatable {
 
     public func next(for shown: MessageHistory) -> Step {
         if shown.meets(newer) { return .meets }
-        guard let before = newer.nextBefore, let last = shown.live?.messages.last?.seq,
-              // Every message has the number after the one before it, so a
-              // gap too long for the pages left isn't worth starting on.
-              before - last - 1 <= (MessageSeek.pagesPerGo - read) * MessageSeek.pageRows,
-              failures <= Self.waits.count else { return .stop }
+        // Only pages count. The numbers have gaps (they're the runner's
+        // events), so a big difference doesn't say how many messages it is.
+        guard let before = newer.nextBefore, read < MessageSeek.pagesPerGo, failures <= Self.waits.count else { return .stop }
         return .page(before: before, wait: failures == 0 ? 0 : Self.waits[failures - 1])
     }
 
     public mutating func take(_ page: MessagePage, before: Int) {
-        read += 1
         failures = 0
-        newer.takeOlder(page, before: before)
+        // One that came too late isn't used, so doesn't count.
+        if newer.takeOlder(page, before: before) { read += 1 }
     }
 
     public mutating func failed() { failures += 1 }

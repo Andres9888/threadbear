@@ -20,7 +20,6 @@ struct FoundMessage: Hashable {
     /// Its row in the transcript, and the lines in it with the words, top down.
     @ObservationIgnored var row: CGRect?
     @ObservationIgnored var lines: [UUID: CGFloat] = [:]
-    @ObservationIgnored var scroll: ScrollGeometry?
 
     init(_ message: FoundMessage) {
         seq = message.seq
@@ -30,7 +29,7 @@ struct FoundMessage: Hashable {
     /// Where to scroll for its first marked line to be a third of the way
     /// down, clear of the bar at the top and the reply box. Nil until its row
     /// has been laid out.
-    var target: CGFloat? {
+    func target(in scroll: ScrollGeometry?) -> CGFloat? {
         guard let row, let scroll else { return nil }
         let line = lines.values.filter { row.minY - 1 <= $0 && $0 <= row.maxY + 1 }.min() ?? row.minY
         let showing = scroll.containerSize.height

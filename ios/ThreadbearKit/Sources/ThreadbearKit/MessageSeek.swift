@@ -1,8 +1,8 @@
 import Foundation
 
 /// Reading back to one message of a thread, opened from a search: which page
-/// to ask for next, until it's there. The pages are kept to one side and go
-/// into the thread together once it's found, so the view moves once.
+/// to ask for next, until it's there. The pages of one go are kept to one side
+/// and go into the thread together, once it's found or the go is over.
 public struct MessageSeek: Sendable, Equatable {
     public enum Next: Sendable, Equatable {
         /// Ask for the messages before this one.
@@ -15,7 +15,7 @@ public struct MessageSeek: Sendable, Equatable {
     }
 
     /// Pages read before it stops and asks.
-    /// They go into the thread in one update, which holds the app still while
+    /// Those of one go are one update of the thread, which holds the app still while
     /// SwiftUI makes the rows: 0.47 s for a page, 5.7 s for ten (a simulator
     /// on an M2, 28 Dec). CatchUp's limit too. Android's is ten.
     static let pagesPerGo = 3
@@ -56,11 +56,12 @@ public struct MessageSeek: Sendable, Equatable {
 
     public mutating func goOn() { read = 0 }
 
-    /// Puts what was read into the thread. False if it doesn't go on from
-    /// what's there.
+    /// Puts what was read into the thread. False if there's nothing, or it
+    /// doesn't go on from what's there.
+    @discardableResult
     public mutating func place(in history: inout MessageHistory) -> Bool {
         defer { older = nil }
-        if let older, let from { history.takeOlder(older, before: from) }
-        return history.messages.contains { $0.seq == seq }
+        guard let older, let from else { return false }
+        return history.takeOlder(older, before: from)
     }
 }

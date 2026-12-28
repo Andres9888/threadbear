@@ -34,53 +34,62 @@ public struct NewestFollower: Equatable, Sendable {
     /// This close to the bottom counts as at it.
     static let nearBottom = 40.0
 
+    /// What comes in is scrolled to. Starts when he scrolls to the end, asks
+    /// for the latest, sends, or opens the thread at a message with the end
+    /// on screen; never because what's above the end got shorter.
     public private(set) var follows = true
-    public private(set) var isHeld = false
-    /// The end of the thread is on screen: what following starts from, and
-    /// what Go to latest shows without.
+    /// The end is on screen: Go to latest shows without it.
     public private(set) var isAtEnd = true
-    /// There's more after the last row that isn't in yet (CatchUp). Then the
-    /// bottom is only the end once he scrolls down to it: a turn folding, or
-    /// the app's own move, can leave the bottom on screen under what he's reading.
-    public var hasMoreBelow = false {
-        didSet { if hasMoreBelow { isAtEnd = false } }
-    }
+    /// The last thing to happen was his tap in the thread, so a change of size
+    /// is something he opened.
+    private var hasTapped = false
 
     public init() {}
 
-    /// The app is moving the list itself, to a message found in a search or to
-    /// keep the place in it: nothing it does on the way there is him scrolling.
-    public mutating func hold() {
-        follows = false
-        isHeld = true
-    }
+    /// Who moved the list.
+    public enum Mover: Sendable { case app, him, unsure }
 
-    /// It's there, or he's done something himself. From here it's as in any
-    /// thread: with the end on screen it follows, and otherwise it stays put.
-    public mutating func release() {
-        guard isHeld else { return }
-        isHeld = false
-        follows = isAtEnd
-    }
-
-    /// The list moved, or what's in it changed size. At the bottom it follows,
-    /// however it got there (a turn folding can leave it there). Otherwise only
-    /// a move up with nothing resized is somebody scrolling away: a message
-    /// coming in or the keyboard opening leaves the bottom further off too.
-    public mutating func moved(from old: Place, to new: Place) {
-        let resized = old.contentHeight != new.contentHeight || old.visibleHeight != new.visibleHeight
-        isAtEnd = new.isAtBottom && !(hasMoreBelow && (resized || isHeld || new.visibleBottom <= old.visibleBottom))
-        guard !isHeld else { return }
-        if isAtEnd {
-            follows = true
-        } else if !resized, new.visibleBottom < old.visibleBottom {
-            follows = false
+    /// The list moved, or what's in it changed size. `byApp`: to where the app
+    /// put it. `scrolling`: under a finger, or gliding. Any other move is his,
+    /// as a status bar tap and a screen reader's scroll have no finger to go by.
+    /// Unsure: off the end with nothing scrolling, while it follows. A page
+    /// that comes as the screen slides in throws the list up and straight
+    /// back, so it's him only if it stays there.
+    @discardableResult
+    public mutating func moved(from old: Place, to new: Place, byApp: Bool = false, scrolling: Bool = true) -> Mover {
+        isAtEnd = new.isAtBottom
+        guard old.contentHeight == new.contentHeight, old.visibleHeight == new.visibleHeight else {
+            // A message coming in or the keyboard leaves the end further off
+            // for a moment, and it's scrolled to. What he opened isn't.
+            if hasTapped, !isAtEnd { follows = false }
+            return .app
         }
+        let by = new.visibleBottom - old.visibleBottom
+        // While it follows, down is it following, and a little up with the end
+        // still on screen is it settling. Up from past the end is what's in it
+        // having got shorter.
+        guard !byApp, abs(by) >= 1, !(follows && (by > 0 || isAtEnd)), !(by < 0 && old.fromBottom <= -1 && isAtEnd) else { return .app }
+        if follows, !scrolling { return .unsure }
+        hasTapped = false
+        follows = isAtEnd
+        return .him
     }
+
+    public mutating func tapped() { hasTapped = true }
+
+    /// New messages are about to go in.
+    public mutating func messagesCame() { hasTapped = false }
+
+    /// It's going to a message found in a search, or it was him: what comes in
+    /// doesn't pull it off.
+    public mutating func leaveEnd() { follows = false }
+
+    /// It's at that message, or his own scroll is over.
+    public mutating func cameToRest() { if isAtEnd { follows = true } }
 
     /// He sent a message or went to the latest, so he wants to see what comes.
-    public mutating func sent() {
+    public mutating func goToEnd() {
         follows = true
-        isHeld = false
+        hasTapped = false
     }
 }

@@ -342,22 +342,26 @@ struct ThreadView: View {
     private func arriving(_ page: some View) -> some View {
         page
         .overlay(alignment: .top) {
-            // Not over the page that says the thread's gone.
-            if let note = arrival?.note, detail != nil || (note == .failed && !loaded) {
-                ArrivalPill(note: note) {
-                    seek?.goOn()
-                    arrival?.again()
-                } close: {
-                    arrival?.close()
-                    newest.release()
+            // Only the pill animates: round the whole page, this animated the
+            // list down past all the messages that came with the new note.
+            ZStack {
+                // Not over the page that says the thread's gone.
+                if let note = arrival?.note, detail != nil || (note == .failed && !loaded) {
+                    ArrivalPill(note: note) {
+                        seek?.goOn()
+                        arrival?.again()
+                    } close: {
+                        arrival?.close()
+                        rows.stop()
+                    }
                 }
             }
+            .animation(.easeOut(duration: 0.2), value: arrival?.note)
         }
-        .animation(.easeOut(duration: 0.2), value: arrival?.note)
         // Only once its own page is up, with its messages: before that there's
         // nothing to scroll, and one that's there looked gone.
         .task(id: "\(arrival?.starts ?? 0):\(arrival?.isFinding ?? false):\(isUp)") { await arrive() }
-        .onChange(of: isUp) { arrival?.reconnected() }
+        .onChange(of: isUp) { if isUp, arrival?.note == .failed { arrival?.reconnected() } }
         .task(id: "\(missed?.starts ?? -1):\(model.connected)") { await catchUp() }
         .onChange(of: model.connected) { if model.connected { reconnected() } }
         .onChange(of: model.connection) { if model.connected { reconnected() } }
@@ -366,12 +370,17 @@ struct ThreadView: View {
         .onChange(of: newest.follows) {
             guard newest.follows, let live = missed?.newer.live else { return }
             missed = nil
-            newest.hasMoreBelow = false
             history.takeLive(live)
         }
         .onChange(of: draft) { acted() }
-        .onChange(of: shareShown || modelPickerShown || designReviewShown != nil || projectShown != nil || workLink != nil || planShown != nil) { acted() }
+        .onChange(of: hasSheet) { acted() }
         .onDisappear { acted() }
+    }
+
+    /// Something he opened is over the thread.
+    private var hasSheet: Bool {
+        let opened: [Any?] = [designReviewShown, projectShown, workLink, planShown, hibernateTarget, renameTarget, followUpToSave]
+        return shareShown || modelPickerShown || opened.contains { $0 != nil }
     }
 
     /// From API 2 the page from phone:messages (tool lines included); until it
@@ -396,6 +405,7 @@ struct ThreadView: View {
         let thread = detail.thread
         let messages = shownMessages(detail)
         let items = items(of: detail)
+        rows.items = items
         let pictures = ThreadPictures(history.images)
         let pins = pictures.pinned(in: items)
         let paged = model.hasMessagePages && history.live != nil
@@ -561,14 +571,15 @@ struct ThreadView: View {
                 .simultaneousGesture(TapGesture().onEnded {
                     prependedUntil = nil
                     acted()
+                    newest.tapped()
                 })
                 // Only when the card changes: the rest of what comes in just appears.
                 .animation(Juice.card, value: cardShowing(thread, messages: messages))
                 .coordinateSpace(.named(Transcript.space))
             }
             .defaultScrollAnchor(.bottom)
-            // While the app's getting to a row itself, what comes in doesn't move it.
-            .defaultScrollAnchor(newest.isHeld ? nil : .bottom, for: .sizeChanges)
+            // While he's reading further up, what comes in doesn't move it.
+            .defaultScrollAnchor(newest.follows ? .bottom : nil, for: .sizeChanges)
             .scrollPosition($scrollPosition)
             #if DEBUG
             // -ThreadbearScrollTop (debug builds): the parity run's second
@@ -584,12 +595,12 @@ struct ThreadView: View {
                 }
             }
             #endif
-            .onScrollPhaseChange { _, phase in
+            .onScrollPhaseChange { old, phase in
                 scrolling = phase.isScrolling
-                // A finger, or a tap on the status bar or a screen reader's
-                // scroll, which are animated. Its own moves aren't.
-                if phase == .tracking || phase == .interacting || (phase == .animating && newest.isHeld) { acted() }
+                // A finger on it. Any other scroll of his shows as a move, below.
+                if phase == .tracking || phase == .interacting { acted() }
                 guard !scrolling else { return }
+                if old == .interacting || old == .decelerating { newest.cameToRest() }
                 if followOnceStill {
                     followOnceStill = false
                     if newest.follows { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -607,18 +618,17 @@ struct ThreadView: View {
             // list comes out shorter, it stays where it is rather than going up.
             .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
                 rows.scroll = new
-                found?.scroll = new
                 var moved = newest
-                moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new))
-                // Scrolled up while it's still looking, by whatever means.
-                if newest.follows, !moved.follows, arrival?.isFinding == true { acted() }
+                let mover = moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new), byApp: rows.isAsked(), scrolling: scrolling)
+                if mover == .him { acted() }
+                if mover == .unsure { Task { await seeIfItStays() } }
                 // This runs for every frame of a scroll: only a change redraws.
                 if moved != newest { newest = moved }
                 let grew = new.contentSize.height - old.contentSize.height
                 guard let until = prependedUntil, grew != 0 else { return }
                 prependedUntil = nil
                 guard grew > 0, Date.now < until else { return }
-                scrollPosition.scrollTo(y: new.contentOffset.y + new.contentInsets.top + grew)
+                scroll(to: rows.from + grew)
             }
             // A backend before API 2: older text messages come in through
             // phone:thread, not as a page.
@@ -628,9 +638,11 @@ struct ThreadView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .overlay(alignment: .bottom) {
-                if offersLatest { LatestButton { goToLatest() } }
+                ZStack {
+                    if offersLatest { LatestButton { goToLatest() } }
+                }
+                .animation(.easeOut(duration: 0.2), value: offersLatest)
             }
-            .animation(.easeOut(duration: 0.2), value: offersLatest)
             // Swipe left for Forward (and right for Back before iOS 26).
             .pageSwipes()
             .environment(\.threadPictures, pictures)
@@ -927,13 +939,13 @@ struct ThreadView: View {
     /// the list is moving, as a chunk does: a scroll made mid-flick to keep
     /// the place is ignored. The rows already shown keep up meanwhile.
     private func receive(_ value: MessagePage) {
+        newest.messagesCame()
         if missed != nil {
             missed?.takeLive(value)
             return
         }
         if !newest.follows, history.misses(value) {
             missed = CatchUp(value)
-            newest.hasMoreBelow = true
             return
         }
         guard let shown = history.firstSeq, let first = value.messages.first?.seq, first < shown else {
@@ -951,9 +963,17 @@ struct ThreadView: View {
 
     private func putIn(_ value: MessagePage) {
         heldPage = nil
-        prependedUntil = .now + 5
-        history.takeLive(value)
+        prepends { history.takeLive(value); return true }
     }
+
+    /// Puts older rows in above, and has the view move down by them (`prependedUntil`),
+    /// or stay at the end if that's where it is. `change` says if any went in.
+    private func prepends(_ change: () -> Bool) {
+        guard change() else { return }
+        if newest.follows { scrollPosition.scrollTo(edge: .bottom) } else { prependedUntil = .now + 5 }
+    }
+
+    private var isPrepending: Bool { prependedUntil.map { Date.now < $0 } ?? false }
 
     /// The thread's own page is on screen, with its messages.
     private var isUp: Bool { detail != nil && history.live != nil }
@@ -980,15 +1000,22 @@ struct ThreadView: View {
                     return
                 }
             case .gone: arrival?.ended(.gone)
-            case .further: arrival?.ended(.further)
+            case .further:
+                // Each go's pages go in as it stops, so the next has only its own to add.
+                prepends { seek.place(in: &history) }
+                self.seek = seek
+                arrival?.ended(.further)
             case .found:
-                let there = seek.place(in: &history)
+                seek.place(in: &history)
                 self.seek = seek
                 prependedUntil = nil
-                newest.hold()
-                let shown = there ? await settle(on: found) : false
-                // Something he did, or a new connection, has it now.
-                guard !Task.isCancelled, arrival?.isFinding == true else { return }
+                rows.stop()
+                newest.leaveEnd()
+                let isThere = history.messages.contains { $0.seq == found.seq }
+                let shown = isThere ? await rows.start { await settle(on: found) }.value : false
+                // Something he did has it now, or a new connection.
+                guard arrival?.isFinding == true else { return newest.cameToRest() }
+                guard !Task.isCancelled else { return }
                 guard shown else {
                     // A message the phone doesn't draw.
                     arrival?.ended(.gone)
@@ -996,7 +1023,7 @@ struct ThreadView: View {
                     return
                 }
                 arrival?.ended(nil)
-                newest.release()
+                newest.cameToRest()
                 found.arrivals += 1
                 Task { await light(found) }
             }
@@ -1018,17 +1045,17 @@ struct ThreadView: View {
         var last: CGFloat?, still = 0
         for _ in 0..<60 {
             try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled, arrival?.isFinding == true else { return false }
-            guard let y = found.target, let scroll = found.scroll else {
+            guard !Task.isCancelled else { return false }
+            guard let y = found.target(in: rows.scroll) else {
                 // Nothing has moved yet to say where the list is.
-                if let row = found.row { scrollPosition.scrollTo(y: max(0, row.minY)) }
+                if let row = found.row { scroll(to: max(0, row.minY)) }
                 continue
             }
-            let there = abs(scroll.contentOffset.y + scroll.contentInsets.top - y) < 1
+            let there = abs(rows.from - y) < 1
             still = there && last == y ? still + 1 : 0
             last = y
             if still == 3 { return true }
-            if !there { scrollPosition.scrollTo(y: y) }
+            if !there { scroll(to: y) }
         }
         return last != nil
     }
@@ -1042,9 +1069,26 @@ struct ThreadView: View {
     }
 
     /// He's done something himself: the app doesn't move the view after that.
+    /// Every frame of a scroll comes here, so only a change is set.
     private func acted() {
-        arrival?.acted()
-        newest.release()
+        rows.stop()
+        guard var now = arrival else { return }
+        now.acted()
+        if now != arrival { arrival = now }
+    }
+
+    /// The list left the end with nothing scrolling it: him, if it doesn't come back.
+    private func seeIfItStays() async {
+        try? await Task.sleep(for: .milliseconds(100))
+        guard newest.follows, !newest.isAtEnd, !scrolling else { return }
+        newest.leaveEnd()
+        acted()
+    }
+
+    /// The app's own scrolling, all but to the end.
+    private func scroll(to y: CGFloat) {
+        rows.asked = y
+        scrollPosition.scrollTo(y: y)
     }
 
     private func reconnected() {
@@ -1055,8 +1099,8 @@ struct ThreadView: View {
     /// The end isn't on screen in a thread opened at a message, or there's
     /// more past it than was read back.
     private var offersLatest: Bool {
-        guard !newest.isAtEnd, arrival?.isFinding != true else { return false }
-        return found != nil || missed?.next(for: history) == .stop
+        guard arrival?.isFinding != true else { return false }
+        return found != nil && !newest.isAtEnd || missed?.next(for: history) == .stop
     }
 
     private func goToLatest() {
@@ -1065,7 +1109,8 @@ struct ThreadView: View {
     }
 
     private func toEnd(animated: Bool) {
-        newest.sent()
+        rows.stop()
+        newest.goToEnd()
         withAnimation(animated && !reduceMotion ? .snappy : nil) { scrollPosition.scrollTo(edge: .bottom) }
     }
 
@@ -1078,15 +1123,12 @@ struct ThreadView: View {
             case .meets:
                 // Not under a finger: a scroll made mid-flick to keep the place
                 // is ignored. Nor on the way to a message.
-                guard !scrolling, !newest.isHeld, let detail, let newer = missed?.newer else {
+                guard !scrolling, !isPrepending, arrival?.isFinding != true, let newer = missed?.newer else {
                     try? await Task.sleep(for: .milliseconds(100))
                     continue
                 }
-                let read = rows.read(items(of: detail).map(\.id))
                 missed = nil
-                newest.hasMoreBelow = false
-                history.take(newer)
-                if let read { keep(read) }
+                keepingPlace { history.take(newer) }
             case let .page(before, wait):
                 do {
                     if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
@@ -1100,31 +1142,26 @@ struct ThreadView: View {
         }
     }
 
-    /// A change that may fold the row he's reading into another, as its turn
-    /// finishes: then to that one, not wherever the page comes to rest.
+    /// A change that may add to, fold or take away rows above the one he's
+    /// reading: that one goes back to where it was on the screen. Not while
+    /// the list's moving, nor on the way to a found message, nor when older
+    /// rows go in, which moves the view by their height.
     private func keepingPlace(_ change: () -> Void) {
-        guard !newest.follows, !newest.isHeld, prependedUntil == nil, let was = detail, let read = rows.read(items(of: was).map(\.id)) else { return change() }
+        let isGoing = arrival?.isFinding == true && rows.move != nil
+        guard !newest.follows, !scrolling, !isGoing, !isPrepending else { return change() }
+        rows.notePlace()
         change()
-        guard let detail, let row = items(of: detail).first(where: { $0.holds(read.seq) }), row.id != read.id, case .worked = row else { return }
-        keep(read)
-    }
-
-    /// Keeps the row he was reading where it was on the screen, or the one it
-    /// has folded into, as rows above it change.
-    private func keep(_ read: RowRead) {
-        newest.hold()
-        Task {
-            var last: CGFloat?
+        guard rows.place.isKnown, !isPrepending else { return }
+        rows.start {
+            var still = 0
             for _ in 0..<20 {
                 try? await Task.sleep(for: .milliseconds(16))
-                // He's scrolled, say, or sent a message.
-                guard newest.isHeld, let detail, let scroll = rows.scroll else { return }
-                guard let row = items(of: detail).first(where: { $0.holds(read.seq) }), let top = rows.tops[row.id] else { continue }
-                let y = min(read.target(row.id, top: top), max(0, scroll.contentSize.height - scroll.containerSize.height))
-                if abs(scroll.contentOffset.y + scroll.contentInsets.top - y) >= 1 { scrollPosition.scrollTo(y: y) } else if last == y { break }
-                last = y
+                guard !Task.isCancelled else { return false }
+                guard let y = rows.target else { continue }
+                if abs(rows.from - y) >= 1 { still = 0; scroll(to: y) } else { still += 1 }
+                if still == 2 { return true }
             }
-            newest.release()
+            return false
         }
     }
 
@@ -1158,7 +1195,7 @@ struct ThreadView: View {
 
     private func putIn(chunk: MessagePage, before seq: Int) {
         heldChunk = nil
-        if history.takeOlder(chunk, before: seq) { prependedUntil = .now + 5 }
+        prepends { history.takeOlder(chunk, before: seq) }
     }
 
     /// Older messages: from API 2 a chunk from Convex (works with the Mac
@@ -1319,6 +1356,8 @@ struct ThreadView: View {
             let id = try await backend.send(threadId: thread.threadId, text: press.command)
             guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }
             sent = (id, nil)
+            acted()
+            toEnd(animated: false)
             return true
         } catch {
             guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }

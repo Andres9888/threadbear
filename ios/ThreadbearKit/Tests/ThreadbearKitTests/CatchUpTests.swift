@@ -38,13 +38,26 @@ import Testing
         #expect(c.next(for: h) == .page(before: 1301, wait: 0))
     }
 
-    @Test func moreThanThreePagesIsNotStartedOn() {
-        let h = shown(921...1000)
-        #expect(CatchUp(page(1601...1680)).next(for: h) == .page(before: 1601, wait: 0))
-        #expect(CatchUp(page(1602...1681)).next(for: h) == .stop)
-        // Shorter pages than asked for (big messages) count too.
-        var c = CatchUp(page(1601...1680))
-        c.take(page(1591...1600), before: 1601)
+    @Test func itStopsAfterThreePages() {
+        let h = shown(1...80)
+        var c = CatchUp(page(5001...5080)), before = 5001
+        for _ in 0..<3 {
+            #expect(c.next(for: h) == .page(before: before, wait: 0))
+            // One for a page that has gone since isn't used, and doesn't count.
+            c.take(page(9000...9010), before: 9011)
+            c.take(page(before - 200...before - 1), before: before)
+            before -= 200
+        }
         #expect(c.next(for: h) == .stop)
+    }
+
+    /// Numbers are the runner's events, most of which aren't messages here:
+    /// 3,000 of them can be one page.
+    @Test func aBigGapInTheNumbersMayBeFewMessages() {
+        let h = shown(1...80)
+        var c = CatchUp(page(3001...3080))
+        #expect(c.next(for: h) == .page(before: 3001, wait: 0))
+        c.take(MessagePage(messages: page(1...80).messages + stride(from: 100, to: 3000, by: 30).map { PhoneMessage(seq: $0, role: .assistant, text: "m", at: .now) }, hasMore: false), before: 3001)
+        #expect(c.next(for: h) == .meets)
     }
 }
