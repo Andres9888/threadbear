@@ -41,7 +41,8 @@ for clients. `ui` is a path inside the plugin folder:
     { "id": "seed", "kind": "button", "title": "Seed", "run": ["npm", "run", "seed"] },
     { "id": "release", "kind": "button", "title": "Release it", "prompt": "Release the approved version.",
       "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 900000 }, "needs": ["button.read"] },
-    { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:6006" },
+    { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:{port}",
+      "server": { "run": ["npx", "--no", "--", "storybook", "dev", "--ci", "-p", "{port}"] }, "needs": ["panel.server"] },
     { "id": "stats", "kind": "panel", "title": "Stats", "icon": "gauge.with.dots.needle.33percent",
       "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } },
     { "id": "types", "kind": "afterTurn", "title": "Typecheck", "run": ["npx", "tsc", "--noEmit"],
@@ -59,7 +60,7 @@ for clients. `ui` is a path inside the plugin folder:
 - `needs` lists features the contribution can't do without: without one it's
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
-  `panel.read`, `panel.url.read`, `panel.url.port`, `picture`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
+  `panel.read`, `panel.url.read`, `panel.url.port`, `panel.server`, `picture`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
   `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
   kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
@@ -75,6 +76,8 @@ for clients. `ui` is a path inside the plugin folder:
   `"url": "http://localhost:{port}"`, and the answer's `port` (1024 to 65535) goes there.
   Without one the panel isn't there. Only the port, of `localhost` or `127.0.0.1`: the rest
   is as written, and is what's allowed.
+- A web page panel can have its own `server` instead, which Threadbear starts at a port it
+  picks ("A panel with a server").
 - `replaces` is what it takes over from a patch, by the patch's own ids: the file's name,
   then the title in small letters with hyphens (`checks.runner-typecheck`). While the
   plugin gives a thread the one, the patch doesn't give it the other, whether or not the
@@ -109,6 +112,34 @@ a patch's hook does.
   `Action` with `kind` `command`) until it's pressed, and the agent is then told the same way.
   The access is looked at again as each one is about to run. A button stands for the check
   that turn set off: a newer version's, or the thread in another checkout, doesn't have it.
+
+### A panel with a server
+
+`server` is a dev server or a Storybook the panel's page comes from. Its `run` is a list of
+words like any command's, with `{port}` where it's told its port, and the panel's `url` has
+`{port}` for its port. The plugin says nothing about ports, folders or whether it's up:
+
+- **Start.** Until it's running the thread has a **Start <title>** button
+  (`plugin.<plugin id>.<id>:start`) and no panel. The press comes back once something answers
+  on the port, or with what it printed if it ended first, or stopped, after three minutes of
+  nothing. The button is busy meanwhile, and two threads pressing it share one start.
+- **One for each checkout**, run at its top, so a thread in a worktree sees that worktree's
+  code. Its port (21000 to 23999) is worked out from the checkout and the panel, so it's the
+  same one next time unless something else has it.
+- **Stop.** While it's up the button is **Stop <title>** (`…:stop`), which ends it and
+  everything it started: asked first, made to after three seconds.
+- **It outlives the runner**, which restarts for every update: what's running is written down
+  in `<home>/plugin-servers/`, with what it prints in a `.log` beside it. One found there
+  after a restart is ended only if it's the very program that was started, by when it started.
+- **It ends by itself** when its plugin is turned off, removed or blocked, no longer has the
+  panel or starts it with other words; when no thread that isn't archived has it; and before
+  the worktree it's in is cleaned up. That's looked at every minute, and as a plugin changes, but not while a runner that's being replaced is
+  still finishing its threads' turns.
+- What it may run is asked again just before it does, with the port in the words and from the
+  folder it runs in: still on, and none of the plugin's own files.
+- It runs only when you press Start, so it can be on for every project. What you allow is the
+  whole command, by its panel's id and title (`serve`).
+- Not on Windows yet, and the page is this computer's: nothing on the phone or the website.
 
 ### The page
 
@@ -207,7 +238,8 @@ a changed one waits, and `fullWhy` says what makes it so.
 A Limited plugin is approved by what it can **reach**, not by its version. `reach`
 is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` (a
 command, a message, a page or a host, whole and as written), and `key`
-identifies it. Kinds: `run` (each command, by its words), `turn` (each `afterTurn`, by its id,
+identifies it. Kinds: `run` (each command, by its words), `serve` (each panel's server, by its
+id, title and words), `turn` (each `afterTurn`, by its id,
 title, `edited`, `tell` and words, as the agent is told its title), `git`, `thread` (each
 field), `links` (each host), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
@@ -227,7 +259,8 @@ most 1,000 files and 10 MB, and so is one that's only suggested. One whose folde
 deleted (its repo took it out, say) adds nothing to threads until it's back, and its page
 says the folder isn't there. A press within
 five seconds of a button becoming something else is refused, as it names only the
-button and may have meant what it was.
+button and may have meant what it was (a panel's Start turning into Stop is the
+exception: only a double click's second is passed over there).
 
 It's on for the projects you turn it on for (`projects`: main checkouts, their
 worktrees counting as them), and in a thread working elsewhere that's in a Threadbear

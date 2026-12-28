@@ -101,6 +101,7 @@ function problemsOf(p: LoadedPlugin, dir: string): string[] {
   // One from before these would show the button all the time, or not the panel, and say nothing of why.
   for (const c of p.ui?.contributions ?? []) {
     const needs = c.off || !c.read ? undefined : c.kind === 'button' ? 'button.read' : c.url !== undefined ? 'panel.url.read' : undefined;
+    if (c.server && !c.needs?.includes('panel.server')) out.push(`${c.title}: list "panel.server" in its needs, for a Threadbear from before that.`);
     if (needs && !c.needs?.includes(needs)) out.push(`${c.title}: list "${needs}" in its needs, for a Threadbear from before that.`);
   }
   for (const words of p.ui ? commandsOf(p.ui) : []) {

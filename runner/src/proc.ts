@@ -642,7 +642,7 @@ function killTreeWindows(pid: number): boolean {
 }
 
 // True if the group is alive and still the one that was recorded.
-function sameGroup(g: Group & { startedAt?: string }, commandHint?: string): boolean {
+export function sameGroup(g: Group & { startedAt?: string }, commandHint?: string): boolean {
   if (!g || typeof g.pgid !== 'number' || g.pgid <= 1 || !groupAlive(g.pgid)) return false;
   const leader = processInfo(g.pgid);
   // A pid is reused on Windows, and nothing holds it as a group does on a

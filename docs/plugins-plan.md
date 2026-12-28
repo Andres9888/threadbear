@@ -431,6 +431,13 @@ about four months, some by outside authors, so a directory grows slowly.
      by being where the work is done (comments, Storybook) or showing up only when
      something's wrong. Don't offer to bring back a dashboard, a set of links, or a
      check on the agent's work.
+   - **Each plugin is a repo of its own** (Mike, 28 Dec 2026: "other people can contribute to this
+     plugin if they want to"). The first is
+     [threadbear-storybook](https://github.com/mikecann/threadbear-storybook). It needed a panel
+     that starts its own server (docs/protocol/plugins.md, "A panel with a server"), as the old
+     one ran a script on Mike's Mac to find the port. Its plugin now has no code: the runner
+     picks the port, knows when it's up and ends it (Gemini Neon's idea, over a script that
+     looks for one with `lsof`).
 4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
    listing, updates from it, reports and the block list. Under way:
    - Mike picked how you find one, 24 Dec 2026: the page asks "What would you like

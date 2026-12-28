@@ -23,6 +23,7 @@ import { automaticTrust, isInside, EMPTY_PATCH_SET, PATCH_EXTENSIONS, patchDirs,
 import { realpath, repoTop } from '../module-scan.ts';
 import { trustBoundEnv } from '../script-trust.ts';
 import { plainShell } from '../system-tools.ts';
+import type { RunningServer } from '../plugin-servers.ts';
 import { clicksOnly } from '../platform.ts';
 import { folderHolding, isWorktreeJson, parseWorktreeJson, readWorktreeJsonBytes } from '../worktree-json.ts';
 import { withoutReplaced, type PluginCheck, type PluginThread } from '../plugin-panels.ts';
@@ -286,6 +287,24 @@ export const patchesPart = {
       if (st.rt.deleted || !st.rt.patches) continue;
       if (st.rec.cwd === folder || (this.bucket(st.rec) === 'inbox' && this.pluginPanels?.places(this.pluginThread(st)).includes(folder))) this.rereadPatches(st);
     }
+  },
+
+  // A plugin's server came up or went: every thread in its checkout, in whichever
+  // folder of it, has a panel more or less.
+  rereadPluginServer(this: Runner, top: string): void {
+    for (const st of this.threads.values()) {
+      if (st.rt.deleted || !st.rt.patches) continue;
+      if (this.pluginPanels?.places(this.pluginThread(st)).some((at) => repoTop(realpath(at)) === top)) this.rereadPatches(st);
+    }
+  },
+
+  // Whether a plugin's server still has a thread to show it: one that isn't
+  // archived, in its checkout, with the plugin on.
+  wantsPluginServer(this: Runner, of: RunningServer): boolean {
+    // Nor one whose worktree is gone: the folder may be another thread's now.
+    const left = (st: ThreadState) => Boolean(st.rec.worktree?.removedAt && isInside(of.cwd, realpath(st.rec.worktree.path)));
+    const open = [...this.threads.values()].filter((st) => !st.rt.deleted && !st.rec.archivedAt && !left(st)).map((st) => this.pluginThread(st));
+    return this.pluginPanels?.wantsServer(open, of) ?? false;
   },
 
   // Panel buttons' panels (docs/protocol/events.md, "Reply buttons"): each pressed
@@ -1192,7 +1211,8 @@ export const patchesPart = {
       const env = plugin ? trustBoundEnv(() => ({}), { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
       // `exec`: a plugin's first word is a program, never one of the shell's
       // own commands (`eval`, `.`), which would read the others as more shell.
-      const outcome = await runCommand(plugin ? `exec ${command}` : command, {
+      const server = plugin ? this.pluginPanels?.serverPress(this.pluginThread(st), actionId) : undefined;
+      const outcome = server ? await server() : await runCommand(plugin ? `exec ${command}` : command, {
         cwd: actionCwd,
         env,
         shell: plugin ? (this.actionShell ?? plainShell()) : this.actionShell,

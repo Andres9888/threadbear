@@ -2426,6 +2426,7 @@ function whatItDoes(c: PluginContribution): string {
   if (c.kind === 'afterTurn') return c.run ? `runs ${afterWhat(c)}` : '';
   const often = c.read?.live ? `at most every ${every(Math.max(LIVE_MIN_MS, c.read.cacheMs))}` : undefined;
   let does = '';
+  if (c.server) return 'shows a page from this computer, with a button that starts and stops it';
   if (c.url !== undefined && portIsRead(c.url)) return `shows a page from this computer, and looks for it ${often ?? 'as it opens'}`;
   if (c.url !== undefined) does = `${c.kind === 'panel' ? 'shows' : 'opens'} ${new URL(c.url).host}`;
   else if (c.prompt !== undefined) does = 'sends a message';

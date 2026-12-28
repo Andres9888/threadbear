@@ -12,10 +12,11 @@ import { createLogger } from '../../src/log.ts';
 import { isLocalPath } from '../../src/platform.ts';
 import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
+import { PluginServers } from '../../src/plugin-servers.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
 import { Projects } from '../../src/projects.ts';
 import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
-import { commandLine, namesOwnFile, needsProject, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
+import { commandLine, namesOwnFile, needsProject, newReach, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { FakeClock } from '../../src/clock.ts';
@@ -31,8 +32,8 @@ const write = (p: string, text: string) => {
   fs.writeFileSync(p, text);
 };
 // Until something outside this process has happened.
-async function until(done: () => boolean): Promise<void> {
-  for (const end = Date.now() + 15_000; !done(); await new Promise((r) => setTimeout(r, 10))) assert.ok(Date.now() < end, 'it never happened');
+async function until(done: () => boolean | Promise<boolean>): Promise<void> {
+  for (const end = Date.now() + 15_000; !(await done()); await new Promise((r) => setTimeout(r, 10))) assert.ok(Date.now() < end, 'it never happened');
 }
 type Ui = { reach?: unknown; contributions: unknown };
 const SCRIPT = 'export async function read() { return { items: [{ title: "row" }] } }';
@@ -1480,6 +1481,158 @@ test('a thread in the runner has them, and a press runs without its key', { skip
   fs.rmSync(out);
   await assert.rejects(h.runner.runAction(thread.id, 'plugin.stats.go'), /isn't on here now/);
   assert.equal(fs.existsSync(out), false);
+});
+
+test('a panel with a server has a Start, then the page and a Stop, and ends with its last thread', { skip: process.platform === 'win32' }, async (ctx) => {
+  const t = setup('ui-server');
+  const project = repo(path.join(t.root, 'project'));
+  write(path.join(project, 'serve.js'), "require('node:http').createServer((_, res) => res.end('hi')).listen(Number(process.argv[2]), '127.0.0.1');");
+  const book = { id: 'book', kind: 'panel', title: 'Storybook', icon: 'book', url: 'http://localhost:{port}/?thread={threadId}', server: { run: [process.execPath, 'serve.js', '{port}'] }, needs: ['panel.server'] };
+  plugin(t.dir, { contributions: [book] });
+  t.s.add(t.dir);
+  assert.equal(t.view().adds![0]!.detail, 'shows a page from this computer, with a button that starts and stops it');
+  // It runs nothing by itself, so one yes covers every project.
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  const h = makeHarness();
+  const servers = new PluginServers({ home: path.join(t.root, 'data'), log: quiet(), changed: (top) => h.runner.rereadPluginServer(top) });
+  ctx.after(() => servers.sweep(() => false));
+  h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, servers, log: quiet(), changed: (cwd) => h.runner.rereadPluginPanels(cwd), now: () => t.clock.now });
+  fs.mkdirSync(path.join(project, 'sub'));
+  const at = (cwd: string) => h.runner.create({ text: 'hi', accountId: 'claude-3', cwd, permissionMode: 'ask' }).thread;
+  // Two threads in one checkout, one of them further down it.
+  const [one, two] = [at(project), at(path.join(project, 'sub'))];
+  const has = async (id: string) => {
+    const st = h.runner.mustGet(id);
+    h.runner.patchSet(st);
+    await h.runner.patchesIdle();
+    await h.runner.refreshPatches(st);
+    const set = h.runner.patchSet(st);
+    return [...set.panels.map((p) => p.url), ...set.actions.map((a) => a.title)].filter((x) => x?.includes('Storybook') || x?.includes('localhost'));
+  };
+  assert.deepEqual([await has(one.id), await has(two.id)], [['Start Storybook'], ['Start Storybook']]);
+  assert.equal((await h.runner.runAction(one.id, 'plugin.stats.book:start')).ok, true);
+  const of = servers.running()[0]!;
+  assert.deepEqual([of.cwd, servers.running().length], [project, 1]);
+  const port = servers.port(of, book.server.run)!;
+  await until(async () => (await has(two.id)).length === 2);
+  assert.deepEqual(await has(two.id), [`http://localhost:${port}/?thread=${two.id}`, 'Stop Storybook'], 'the other thread has it too, with its own id in the address');
+  assert.equal((await has(one.id))[1], 'Stop Storybook');
+  // A double click on Start, whose second lands as it turns to Stop, stops nothing.
+  await h.runner.runAction(one.id, 'plugin.stats.book:stop');
+  assert.equal(servers.running().length, 1);
+  // Nor does one on Stop start it again.
+  t.clock.now += 1_000;
+  assert.equal((await h.runner.runAction(one.id, 'plugin.stats.book:stop')).ok, true);
+  assert.deepEqual(servers.running(), []);
+  await until(async () => (await has(one.id))[0] === 'Start Storybook');
+  await h.runner.runAction(one.id, 'plugin.stats.book:start');
+  assert.deepEqual(servers.running(), []);
+  // Pressing Stop, then Start, a second apart is two presses.
+  t.clock.now += 1_000;
+  await h.runner.runAction(one.id, 'plugin.stats.book:start');
+  assert.equal(servers.running().length, 1);
+  await until(async () => (await has(one.id))[1] === 'Stop Storybook');
+  t.clock.now += 1_000;
+  await h.runner.runAction(one.id, 'plugin.stats.book:stop');
+  assert.deepEqual(servers.running(), []);
+  await until(async () => (await has(one.id))[0] === 'Start Storybook');
+  // It goes once no open thread has it: both archived, or the plugin off.
+  const sweep = () => servers.sweep((x) => h.runner.wantsPluginServer(x));
+  t.clock.now += 6_000;
+  await h.runner.runAction(two.id, 'plugin.stats.book:start');
+  h.runner.update({ threadId: one.id, archived: true });
+  await sweep();
+  assert.equal(servers.running().length, 1);
+  h.runner.update({ threadId: two.id, archived: true });
+  await sweep();
+  assert.deepEqual(servers.running(), []);
+  const three = at(project);
+  await has(three.id);
+  t.clock.now += 6_000;
+  await h.runner.runAction(three.id, 'plugin.stats.book:start');
+  assert.equal(servers.running().length, 1);
+  // One started by words the plugin doesn't use any more isn't its panel's.
+  const [same, old] = [book.server.run, ['node', 'old.js', '{port}']].map((words) => ({ ...servers.running()[0]!, words }));
+  assert.deepEqual([h.runner.wantsPluginServer(same!), h.runner.wantsPluginServer(old!)], [true, false]);
+  assert.deepEqual([h.runner.pluginPanels.startsServer(same!), h.runner.pluginPanels.startsServer(old!)], [true, false]);
+  // Nor does a thread keep one going in a worktree it lost, which may be another thread's now.
+  const { rec } = h.runner.mustGet(three.id);
+  rec.worktree = { path: project, removedAt: '2026-12-28T00:00:00.000Z' } as typeof rec.worktree;
+  assert.equal(h.runner.wantsPluginServer({ ...servers.running()[0]!, words: book.server.run }), false);
+  delete rec.worktree;
+  // Turned off between the press being allowed and it running, a Stop is never run as a plain command.
+  t.clock.now += 6_000;
+  await until(async () => (await has(three.id))[1] === 'Stop Storybook');
+  const here = h.runner.pluginThread(h.runner.mustGet(three.id));
+  // Nor is a late press of the plain button this panel was before an update, which said the same words.
+  const plain = { id: 'plugin.stats.book', patch: 'plugin:stats', title: 'Storybook', kind: 'command' as const, command: commandLine(book.server.run) };
+  assert.equal(h.runner.pluginPanels.gives({ ...here, full: () => true, live: false }, plain), false);
+  t.s.setEnabled('stats', false);
+  assert.deepEqual(await h.runner.pluginPanels.serverPress(here, 'plugin.stats.book:stop')!(), { ok: false, text: 'Did nothing: its plugin has just changed or been turned off.', truncated: false, durationMs: 0 });
+  assert.equal(h.runner.pluginPanels.serverPress(here, 'plugin.stats.book'), undefined);
+  await sweep();
+  assert.deepEqual(servers.running(), []);
+});
+
+test("a yes to a panel's own server isn't one to a page at a port its script picks", () => {
+  const book = { id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}' };
+  const ui = (over: object) => parsePluginUi({ api: 1, ui: 'ui.json' }, (rel) => ({ bytes: Buffer.from(rel === 'ui.json' ? JSON.stringify({ contributions: [{ ...book, ...over }] }) : SCRIPT) }));
+  const [served, read] = [ui({ server: { run: ['npx', 'storybook', '-p', '{port}'] } }), ui({ read: { script: 'r.js', live: true } })];
+  assert.deepEqual([served.contributions.length, read.contributions.length], [1, 1]);
+  const keys = (of: typeof served) => of.reach.map((r) => r.key);
+  assert.deepEqual(newReach(read, keys(served)).map((r) => r.kind), ['page']);
+  assert.deepEqual(newReach(served, keys(read)).map((r) => r.kind), ['serve', 'page']);
+});
+
+test("a server never starts from one of the plugin's own files, wherever in the repo its thread is", { skip: process.platform === 'win32' }, async (ctx) => {
+  const t = setup('ui-server-own');
+  const project = repo(path.join(t.root, 'project'));
+  const mine = path.join(t.dir, 'mine.js');
+  plugin(t.dir, { contributions: [{ id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}', server: { run: [process.execPath, './serve.js', '{port}'] }, needs: ['panel.server'] }] });
+  write(mine, "require('node:http').createServer((_, res) => res.end('hi')).listen(Number(process.argv[2]), '127.0.0.1');");
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  const h = makeHarness();
+  const servers = new PluginServers({ home: path.join(t.root, 'data'), log: quiet(), changed: () => {} });
+  ctx.after(() => servers.sweep(() => false));
+  h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, servers, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  fs.mkdirSync(path.join(project, 'sub'));
+  // It runs at the top, so that's where its words are looked at from.
+  fs.symlinkSync(mine, path.join(project, 'serve.js'));
+  const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd: path.join(project, 'sub'), permissionMode: 'ask' });
+  const st = h.runner.mustGet(thread.id);
+  h.runner.patchSet(st);
+  await h.runner.patchesIdle();
+  await h.runner.refreshPatches(st);
+  assert.deepEqual(h.runner.patchSet(st).actions.map((x) => x.id), ['plugin.stats.book:start']);
+  await assert.rejects(h.runner.runAction(thread.id, 'plugin.stats.book:start'), /own files/);
+  assert.deepEqual(servers.running(), []);
+});
+
+test("a server is asked for by its own words, and turns off what couldn't work", () => {
+  const book = { id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}', server: { run: ['npx', 'storybook', '-p', '{port}'] } };
+  const read = (over: Record<string, unknown>) => parsePluginUi({ api: 1, ui: 'ui.json' }, (rel) => ({ bytes: Buffer.from(rel === 'ui.json' ? JSON.stringify({ contributions: [{ ...book, ...over }] }) : SCRIPT) }));
+  const good = read({});
+  assert.deepEqual(good.reach.map((r) => [r.kind, r.code]), [['serve', 'npx storybook -p {port}'], ['page', 'http://localhost:{port}']]);
+  assert.match(good.reach[0]!.text, /leave running until you stop it/);
+  assert.equal(needsProject(good), false);
+  assert.deepEqual(good.contributions[0]!.run, book.server.run);
+  for (const [over, why] of [
+    [{ server: { run: ['npx', 'storybook'] } }, /isn't told its port/],
+    [{ server: { run: ['{port}'] } }, /isn't told its port/],
+    [{ server: { run: ['./serve-{port}', '{port}'] } }, /which program/],
+    [{ server: 'npm start' }, /object with a run/],
+    [{ server: { run: ['sh', '-c', 'serve {port}'] } }, /code to run/],
+    [{ server: { ...book.server, env: { A: 'b' } } }, /newer Threadbear.*env/],
+    [{ url: 'http://localhost:6006' }, /needs a url with its port/],
+    [{ url: 'http://example.com:{port}' }, /only as the port of localhost/],
+    [{ read: { script: 'r.js' } }, /needs no read/],
+    [{ server: undefined }, /needs a read or a server/],
+  ] as [Record<string, unknown>, RegExp][]) {
+    const ui = read(over);
+    assert.match(ui.contributions[0]!.off ?? '', why);
+    assert.deepEqual(ui.reach, []);
+  }
 });
 
 // Moving a patch to a plugin: never both, and never neither.

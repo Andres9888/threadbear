@@ -61,6 +61,7 @@ import { PluginEngine } from './plugin-engine.ts';
 import { PluginDirectory, directoryBase, listedPlugin, pluginDirectoryMethods } from './plugin-directory.ts';
 import { PluginFinder, pluginFinderMethods } from './plugin-finder.ts';
 import { PluginPanels } from './plugin-panels.ts';
+import { PluginServers } from './plugin-servers.ts';
 import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
@@ -480,6 +481,15 @@ async function main(): Promise<void> {
   };
   // Agent Archive's own MCP server and trusted Agent Plugins (agent-plugins.ts),
   // read at each session's start.
+  let pluginServers: PluginServers | undefined;
+  // Ends a plugin's server once its plugin is off or its last open thread is
+  // archived. While another runner is finishing its threads' turns they aren't
+  // here to say they have the panel open, so then only its plugin counts.
+  const sweepServers = () => {
+    if (draining || !pluginServers) return;
+    const elsewhere = peers.status().length > 0 || peers.arrivingIds().length > peers.stuckIds().length;
+    pluginServers.sweep((of) => runner.wantsPluginServer(of) || (elsewhere && Boolean(runner.pluginPanels?.startsServer(of)))).catch((e: unknown) => log.warn('could not look over the plugin servers', { error: String(e) }));
+  };
   const agentPlugins = new AgentPluginsStore({
     dataDir: cfg.home,
     log,
@@ -488,7 +498,10 @@ async function main(): Promise<void> {
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
     uiOn: () => experimentOn(cfg.home, 'plugins'),
     suggestingFolders: () => runner?.suggestingFolders() ?? [],
-    uiChanged: () => runner?.rereadAllPatches(),
+    uiChanged: () => {
+      runner?.rereadAllPatches();
+      sweepServers();
+    },
     handedOver: () => draining,
     // Made just below; asked for only once there's a list to say anything.
     directory: {
@@ -954,6 +967,10 @@ async function main(): Promise<void> {
   // A thread a draining runner keeps, starting one here (create_thread from
   // its kept turn): its mode as that runner says it.
   runner.modeElsewhere = (id) => peers.find(id)?.permissionMode;
+  // Before start, which finishes cleaning up worktrees a plugin's server may still be running in.
+  const pluginEngine = new PluginEngine({ log });
+  pluginServers = new PluginServers({ home: cfg.home, log, changed: (top) => runner.rereadPluginServer(top) });
+  runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
   // Load shared project memory before recovery can dispatch a turn.
   projects.start(runner);
   runner.start({ skip: kept, deferBackground: true });
@@ -1047,8 +1064,7 @@ async function main(): Promise<void> {
   runner.recheckWaitStates();
   runner.scheduleChecks = () => scheduler.localChecks();
   runner.pluginFolders = () => agentPlugins.sourceDirs();
-  const pluginEngine = new PluginEngine({ log });
-  runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
+  setInterval(sweepServers, 60_000).unref();
   const ensureVaultImported = () => {
     memoryVault.importLegacyOnce({
       home: os.homedir(),

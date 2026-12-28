@@ -8,12 +8,13 @@ import path from 'node:path';
 import type { ActivePluginUi } from './agent-plugins.ts';
 import type { Logger } from './log.ts';
 import { realpath, repoTop } from './module-scan.ts';
-import { badgeCount, isInside, panelItem, projectRoots, summaryText, type PanelRender, type PatchSet } from './patches.ts';
+import { badgeCount, isInside, panelItem, projectRoots, summaryText, type CommandOutcome, type PanelRender, type PatchSet } from './patches.ts';
 import { isLocalPath } from './platform.ts';
 import { engineProblem, PluginReadError, type PluginEngine } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
+import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
 import { mainProject, projectHas, repoCheckouts } from './plugin-projects.ts';
-import { commandLine, LIVE_MIN_MS, namesOwnFile, needsProject, PLUGIN_FEATURES, portIsRead, shownLine, type PluginContribution } from './plugin-ui.ts';
+import { commandLine, LIVE_MIN_MS, namesOwnFile, needsProject, PLUGIN_FEATURES, portIsRead, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
 import type { Action, Hook, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
 import { globMatch, pathMatch } from './plugin-words.ts';
@@ -32,6 +33,11 @@ const LIVE_AT_ONCE = 2;
 // one of what it was: a press says only which button, and an app on a slow
 // line may not have drawn the new one.
 const JUST_CHANGED_MS = 5_000;
+// Start turns into Stop as its server comes up, and back. Only as long as the
+// second click of a double click takes: people do press one, then the other.
+const JUST_SWAPPED_MS = 700;
+// A panel's Start or Stop: a colon, which no plugin's or contribution's id has.
+const SERVER_PRESS = /^(.*):(start|stop)$/;
 // How long matching a turn's files may take, over every plugin's patterns.
 const MATCH_MS = 200;
 
@@ -67,6 +73,8 @@ type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string
 export type PluginPanelsDeps = {
   plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string, picked?: boolean): boolean; noteRead(id: string, problem: string | undefined): void };
   engine: Pick<PluginEngine, 'read' | 'stop'>;
+  /** What a panel with a server has started. Without it, none of those are given. */
+  servers?: Pick<PluginServers, 'port' | 'start' | 'stop' | 'sweep'>;
   log: Logger;
   /** What a live read changed shows in this folder's threads. */
   changed: (cwd: string) => void;
@@ -76,6 +84,8 @@ export type PluginPanelsDeps = {
 
 const patchOf = (p: ActivePluginUi) => `plugin:${p.id}`;
 const itemId = (p: ActivePluginUi, c: PluginContribution) => `plugin.${p.id}.${c.id}`;
+// A panel's server is its checkout's, whichever folder of it a thread is in.
+const serverOf = (p: ActivePluginUi, c: PluginContribution, cwd: string): ServerOf => ({ plugin: p.id, panel: c.id, cwd: repoTop(realpath(cwd)) });
 
 const checkOf = (p: ActivePluginUi, c: PluginContribution, cwd: string): PluginCheck => ({ id: itemId(p, c), title: c.title, patch: patchOf(p), plugin: p.name, command: commandLine(c.run!), ...(c.edited ? { edited: c.edited } : {}), tell: c.tell!, cwd });
 // How old an answer of something `live` gets before it's read again.
@@ -197,6 +207,14 @@ export class PluginPanels {
         if (!waits || !same(waits, this.check(t, base.id))) continue;
         this.noteButton(plugin, c, at);
         fixed.push({ ...base, note: c.note ?? "Checks the agent's last changes. It's waiting for you to press it.", kind: 'command', command: commandLine(c.run!) });
+      } else if (c.server) {
+        if (!this.deps.servers) continue;
+        const port = this.deps.servers.port(serverOf(plugin, c, cwd), c.run!);
+        const up = port !== undefined;
+        this.noteButton(plugin, c, at);
+        this.noteSwap(plugin, c, cwd, up);
+        if (up) panels.push({ ...base, kind: 'url', url: c.url!.replaceAll('{threadId}', encodeURIComponent(t.id)).replace('{port}', String(port)) });
+        comeAndGo.push({ ...base, ...place, id: `${base.id}:${up ? 'stop' : 'start'}`, title: `${up ? 'Stop' : 'Start'} ${c.title}`, ...(up ? { icon: 'stop.circle' } : {}), kind: 'command', command: serverLine(c.run!) });
       } else if (c.url !== undefined) {
         const url = c.url.replaceAll('{threadId}', encodeURIComponent(t.id));
         if (!portIsRead(url)) panels.push({ ...base, kind: 'url', url, ...says });
@@ -253,7 +271,7 @@ export class PluginPanels {
   private noteButton(p: ActivePluginUi, c: PluginContribution, t: InThread, there = true): number {
     // One that comes and goes can be there in one thread and not in another beside it.
     const id = JSON.stringify([itemId(p, c), t.cwd, ...(c.read ? [t.id] : [])]);
-    const does = JSON.stringify([c.kind, c.title, c.prompt, c.url, c.run, c.tell, there]);
+    const does = JSON.stringify([c.kind, c.title, c.prompt, c.url, c.run, c.server, c.tell, there]);
     // The thread can come to have it from another of its folders too.
     return Math.max(this.note(id, does), this.note(JSON.stringify([itemId(p, c), t.id]), t.cwd));
   }
@@ -305,6 +323,56 @@ export class PluginPanels {
     return this.here(t).find(({ plugin, c }) => itemId(plugin, c) === id);
   }
 
+  // When a panel's Start last turned into Stop, or back.
+  private noteSwap(p: ActivePluginUi, c: PluginContribution, cwd: string, up: boolean): number {
+    return this.note(JSON.stringify([itemId(p, c), cwd, 'up']), String(up));
+  }
+
+  // The panel whose server a Start or Stop button is for.
+  private findServer(t: InThread, actionId: string): (Given & { stops: boolean }) | undefined {
+    const [, id, does] = SERVER_PRESS.exec(actionId) ?? [];
+    const found = id === undefined || !this.deps.servers ? undefined : this.find(t, id);
+    return found?.c.server ? { ...found, stops: does === 'stop' } : undefined;
+  }
+
+  /** What pressing a panel's Start or Stop does, once `gives` has said it still stands. Nothing for any other button. */
+  serverPress(t: InThread, actionId: string): (() => Promise<CommandOutcome>) | undefined {
+    if (!SERVER_PRESS.test(actionId)) return undefined;
+    const found = this.findServer(t, actionId);
+    // Gone since `gives` looked. Never as a plain command, which a Stop's words are too.
+    if (!found) return async () => ({ ok: false, text: "Did nothing: its plugin has just changed or been turned off.", truncated: false, durationMs: 0 });
+    const of = serverOf(found.plugin, found.c, found.cwd);
+    return async () => {
+      // A double click's second, which lands on what its first turned the button into.
+      const swapped = this.noteSwap(found.plugin, found.c, found.cwd, this.deps.servers!.port(of, found.c.run!) !== undefined);
+      if (this.now() - swapped < JUST_SWAPPED_MS) return { ok: true, text: 'A second click of the press before it, so it did nothing.', truncated: false, durationMs: 0 };
+      // Asked again just before it runs, with its port in the words, and where it runs.
+      const may = (said: string[]) => this.deps.plugins.stillOn(found.plugin.id, found.plugin.digest, found.cwd) && !this.ownFile(found.plugin, said, of.cwd);
+      if (!found.stops) return this.deps.servers!.start(of, found.c.run!, may);
+      const at = Date.now();
+      await this.deps.servers!.stop(of);
+      return { ok: true, text: '', truncated: false, durationMs: Date.now() - at };
+    };
+  }
+
+  /** Whether any of these threads has a panel this server is still what's behind: with none, it's ended. */
+  wantsServer(threads: Iterable<InThread>, of: RunningServer): boolean {
+    const is = ({ plugin, c, cwd }: Given) => c.server && plugin.id === of.plugin && c.id === of.panel && serverOf(plugin, c, cwd).cwd === of.cwd && JSON.stringify(c.run) === JSON.stringify(of.words);
+    for (const t of threads) if (this.here(t).some(is)) return true;
+    return false;
+  }
+
+  /** Whether a plugin that's on still starts this server, with these words. */
+  startsServer(of: RunningServer): boolean {
+    return this.deps.plugins.activeUi().some((p) => p.id === of.plugin && p.ui.contributions.some((c) => c.server && c.id === of.panel && JSON.stringify(c.run) === JSON.stringify(of.words)));
+  }
+
+  /** Ends the servers in a folder that's about to be cleaned up. Another thread there can press Start again. */
+  async endServersIn(folder: string): Promise<void> {
+    const top = realpath(folder);
+    await this.deps.servers?.sweep((of) => !isInside(of.cwd, top));
+  }
+
   has(panelId: string): boolean {
     return panelId.startsWith('plugin.');
   }
@@ -317,8 +385,16 @@ export class PluginPanels {
 
   /** Whether an action it gave still stands, as its thread's list can be some seconds old when it's pressed. */
   gives(t: PluginThread, action: Action): boolean {
+    const server = this.findServer(t, action.id);
+    if (server) {
+      const { plugin, c, cwd, stops } = server;
+      if ((action.folder ?? t.cwd) !== cwd || serverLine(c.run!) !== action.command || (!stops && this.ownFile(plugin, c.run!, serverOf(plugin, c, cwd).cwd))) return false;
+      // Whether it's up doesn't matter: starting one that is, or stopping one that isn't, does nothing.
+      return this.now() - this.noteButton(plugin, c, { ...t, cwd }) >= JUST_CHANGED_MS;
+    }
     const found = this.find(t, action.id);
-    if (!found || (action.folder ?? t.cwd) !== found.cwd) return false;
+    // A server's words are only ever run by its Start, never as a plain command.
+    if (!found || found.c.server || (action.folder ?? t.cwd) !== found.cwd) return false;
     const { plugin, c, cwd } = found;
     const at = { ...t, cwd };
     const there = !c.read || this.there(plugin, c, at, this.answers.get(this.key(plugin, c, at)));

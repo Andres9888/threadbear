@@ -98,6 +98,30 @@ export async function read({ run }) {
 - A read gets 25 seconds in all, and each command 20.
 - Scripts run only where the runner is on Node 25 or newer. Elsewhere the panel says so.
 
+## A panel for a dev server
+
+For Storybook, a docs site or the app itself, say how it's started and leave the rest to
+Threadbear. This is a whole `ui.json`:
+
+```json
+{
+  "contributions": [
+    { "id": "app", "kind": "panel", "title": "App", "icon": "macwindow", "url": "http://localhost:{port}",
+      "server": { "run": ["npx", "--no", "--", "vite", "--port", "{port}", "--strictPort"] },
+      "where": { "files": ["vite.config.*"], "platform": ["darwin", "linux"] }, "needs": ["panel.server"] }
+  ]
+}
+```
+
+- Threads get **Start App**, then the page beside them and **Stop App**. Each worktree has its
+  own, on its own port. Threadbear picks the port, waits for it to answer and ends the server
+  when the thread's archived.
+- `{port}` has to be somewhere in `run`. Turn off anything that opens a browser or asks a
+  question (Storybook's `--ci`), as nobody's there to answer.
+- `npx --no --` runs the project's own copy and never downloads one.
+- It runs only when Start is pressed, so one yes can cover every project.
+- [Storybook's](https://github.com/mikecann/threadbear-storybook) is one of these, with no code.
+
 ## A button that shows only when there's something to do
 
 Give the button a `read` as well as what it does. It's there once the script says so, with

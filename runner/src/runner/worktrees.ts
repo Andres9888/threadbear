@@ -346,10 +346,13 @@ export const worktreesPart = {
   async tearDownWorktree(this: Runner, st: ThreadState, deleted: boolean, stillOurs: () => boolean): Promise<void> {
     const { rec } = st;
     const w = rec.worktree;
-    if (!w || w.removedAt || w.tornDownAt) return;
+    if (!w || w.removedAt) return;
     // Only in the thread's own checkout: a slot folder can be another
     // thread's by now (THREADBEAR-16), and its teardown isn't ours to run.
     if (!(await stillCheckedOut(w)) || !stillOurs()) return;
+    // A plugin's server there would go on writing in a folder being cleaned up.
+    await this.pluginPanels?.endServersIn(w.path).catch((e: unknown) => this.log.warn("couldn't end a plugin's server in a worktree", { path: w.path, error: String(e) }));
+    if (w.tornDownAt || !stillOurs()) return;
     const say = (text: string) => {
       if (deleted) this.notice('info', `"${rec.title}" was deleted, but ${text}`);
       else if (!st.rt.deleted) {
