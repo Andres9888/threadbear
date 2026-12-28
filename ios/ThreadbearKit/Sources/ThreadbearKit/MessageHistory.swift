@@ -40,7 +40,7 @@ public struct MessageHistory: Sendable, Equatable {
     /// Older messages from chunks, oldest first, all before `live`'s.
     public private(set) var older: [PhoneMessage] = []
     public private(set) var olderImages: [MessageImage] = []
-    /// Whether there's more before `older`; nil until a chunk has come.
+    /// Whether there's more before `older`; nil while that's empty.
     public private(set) var olderHasMore: Bool?
     /// Pictures from phone:images (API 37) from `older`'s first row on: one
     /// that finishes uploading after its row was read (into a chunk, or off
@@ -88,6 +88,9 @@ public struct MessageHistory: Sendable, Equatable {
                 let after = older.last?.seq ?? Int.min
                 older += old.messages.filter { $0.seq < first && $0.seq > after }
                 olderImages += Self.unseen(old.images.filter { $0.seq < first && $0.seq > after }, in: olderImages)
+                // Before them is what was before the old page. The new one's
+                // `hasMore` only says there are these.
+                olderHasMore = older.isEmpty ? nil : olderHasMore ?? old.hasMore
                 capOlder()
             }
         }

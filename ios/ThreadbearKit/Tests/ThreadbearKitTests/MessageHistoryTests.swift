@@ -227,4 +227,14 @@ import Testing
         h.takeLateImages([MessageImage(seq: 922, url: "https://x/922.png"), MessageImage(seq: 900, url: "https://x/900.png"), MessageImage(seq: 1001, url: "https://x/1001.png")])
         #expect(h.images.map(\.seq).sorted() == [922, 1001])
     }
+
+    /// A whole short thread, as it grows past a page: it said there was more
+    /// before its first message, and Load earlier came in at the top.
+    @Test func aThreadGrowingPastAPageHasNothingBeforeItsStart() {
+        var h = MessageHistory()
+        h.takeLive(page(1...80, hasMore: false))
+        h.takeLive(page(5...84, hasMore: true))
+        #expect(h.messages.map(\.seq) == Array(1...84))
+        #expect(!h.hasMore && h.nextBefore == nil)
+    }
 }
