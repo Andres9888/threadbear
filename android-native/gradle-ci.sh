@@ -6,6 +6,9 @@
 # Kotlin plugin that is on Maven Central. On e91f186c the immediate second
 # try failed as well, and the same files passed six minutes later. Wait,
 # then try again, twice, ignoring the cache so a cached miss can't stick.
+# The wrapper's own download of Gradle gets the same two tries: on 28 Dec
+# services.gradle.org answered one with a 403 and worked minutes later.
+# (A download with the wrong SHA-256 is a RuntimeException, never retried.)
 # Any other failure stops at once. The last of these still stands: rerun
 # the job and it starts on another machine. Maven Central's own files
 # come from Google's mirror of it first, as Central rate limited GitHub's
@@ -26,6 +29,11 @@ plugin_miss() {
   grep -q "could not resolve plugin artifact" "$log"
 }
 
+gradle_download_failed() {
+  grep -qE 'Exception in thread "main" (java\.io|java\.net|javax\.net\.ssl)\.' "$log" \
+    && grep -q "at org.gradle.wrapper.Install" "$log"
+}
+
 run_gradle "$@"
 if [ "$code" = 0 ]; then
   exit 0
@@ -34,10 +42,13 @@ fi
 # Long enough for a repo that is briefly refusing, short of holding the job
 # for a plugin that really is not there.
 for wait in 15 45; do
-  if ! plugin_miss; then
+  if plugin_miss; then
+    echo "Plugin resolution failed with its cause hidden. Waiting ${wait}s, then trying again."
+  elif gradle_download_failed; then
+    echo "Gradle itself didn't download. Waiting ${wait}s, then trying again."
+  else
     exit "$code"
   fi
-  echo "Plugin resolution failed with its cause hidden. Waiting ${wait}s, then trying again."
   sleep "$wait"
   run_gradle --refresh-dependencies --info --stacktrace "$@"
   if [ "$code" = 0 ]; then
