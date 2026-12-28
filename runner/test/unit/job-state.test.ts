@@ -297,15 +297,16 @@ test('waiting on another machine is told by the process, not by text that mentio
 });
 
 test("a landing's place is read from the queue's files, which are left alone", () => {
+  const wt = path.join('/wt', 'slot-1');
   const common = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-landing-'));
   try {
-    const mine = joinQueue(common, { branch: 'thread/a', path: '/wt/slot-1', base: 'b', commit: 'c' } as Parameters<typeof joinQueue>[1]);
-    assert.deepEqual(readLanding(common, '/wt/slot-1/runner'), { is: 'queued', since: mine.at });
-    assert.equal(readLanding(common, '/wt/slot-10'), undefined);
+    const mine = joinQueue(common, { branch: 'thread/a', path: wt, base: 'b', commit: 'c' } as Parameters<typeof joinQueue>[1]);
+    assert.deepEqual(readLanding(common, path.join(wt, 'runner')), { is: 'queued', since: mine.at });
+    assert.equal(readLanding(common, `${wt}0`), undefined);
     setRunning(common, { startedAt: 5000, branches: ['thread/a'], entries: [mine.id], pid: process.pid });
-    assert.deepEqual(readLanding(common, '/wt/slot-1'), { is: 'working', since: 5000 });
+    assert.deepEqual(readLanding(common, wt), { is: 'working', since: 5000 });
     setRunning(common, { startedAt: 5000, branches: ['thread/a'], entries: [mine.id], pid: process.pid, waitingHosts: { attempt: 1, retryAt: 9000 } });
-    assert.equal(readLanding(common, '/wt/slot-1')?.is, 'queued', 'no machine to check on yet');
+    assert.equal(readLanding(common, wt)?.is, 'queued', 'no machine to check on yet');
     assert.equal(fs.readdirSync(path.join(common, 'threadbear-land-queue')).length, 1);
   } finally {
     fs.rmSync(common, { recursive: true, force: true });

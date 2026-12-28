@@ -17,6 +17,7 @@ import { RpcServer } from '../../src/rpc.ts';
 import { threadKey } from '../../src/rpc-auth.ts';
 import { readToken } from '../../src/config.ts';
 import { nullLogger, type Logger } from '../../src/log.ts';
+import { skipOnWindows } from '../helpers/platform.ts';
 import { isInsideMacSandbox } from '../../src/sandbox-ready.ts';
 import { PATCH, capture, commit, makeBranch, makeRepo, sh, startTb, until, wrapGit, write } from '../helpers/worktrees-harness.ts';
 
@@ -135,6 +136,12 @@ function forge(repo: string, id: string, as: string): () => void {
   return () => put(real);
 }
 
+// Why some of these don't run on Windows.
+const REWRITES_DOT_GIT = skipOnWindows("git hides a worktree's .git file there, and Node can't write over a hidden file");
+const PATH_IN_CONFIG = skipOnWindows('it puts a path in a git config file as it is, where a backslash is an escape');
+const PATHS_AS_GIT_SAYS = skipOnWindows('git gives the path of a worktree with forward slashes there');
+const FORMATS = skipOnWindows("format commits aren't carried across there yet: format-tool.test.ts is on windows-known-failing.txt too");
+
 const short = (id: string) => id.slice(0, 9);
 
 test("tb land in a sandbox that keeps git's copies from being made asks the runner, whose checks refuse or put up the card", { skip: ROOT || process.platform === 'win32' }, async (t) => {
@@ -235,7 +242,7 @@ test('what the runner answers tb land is printed without the escapes a file name
   assert.doesNotMatch(refused.out, /[\u0000-\u0008\u000b-\u001f\u007f]/);
 });
 
-test("a commit that isn't on main is never called landed for what the worktree's own .git says", async () => {
+test("a commit that isn't on main is never called landed for what the worktree's own .git says", REWRITES_DOT_GIT, async () => {
   const x = await autoThread();
   const asked = x.add('asked.txt');
   // A repo of the thread's own making, with the commit on its main.
@@ -312,7 +319,7 @@ test("a repo that says it's shallow gives no copy, whichever commit its history 
 // A worktree's `.git` can be made to name any repo the thread can write: here
 // one that has the same branch, commit and main, but whose store says main
 // changed nothing since the branch left it.
-test("the card tells the truth, or none goes up, when the worktree's .git names another repo while it's made and is put back before the yes", async (t) => {
+test("the card tells the truth, or none goes up, when the worktree's .git names another repo while it's made and is put back before the yes", REWRITES_DOT_GIT, async (t) => {
   const x = await autoThread();
   const dotGit = path.join(x.w.path, '.git');
   const kept = fs.readFileSync(dotGit);
@@ -363,7 +370,7 @@ test("the card tells the truth, or none goes up, when the worktree's .git names 
   assert.deepEqual(x.landings, []);
 });
 
-test("an approved landing stops if the worktree's .git names another repo by then", async () => {
+test("an approved landing stops if the worktree's .git names another repo by then", REWRITES_DOT_GIT, async () => {
   let asLandingStarts = () => {};
   const x = await autoThread(() => asLandingStarts());
   const base = x.mainAt();
@@ -775,7 +782,7 @@ test("a file the landing would change that its card didn't show stops it, before
   assert.equal(x.cards()[1]!.input.files, 'b.txt');
 });
 
-test("a format commit the branch is carried across is on the card with its paths, and only a file under those lands unnamed", async () => {
+test("a format commit the branch is carried across is on the card with its paths, and only a file under those lands unnamed", FORMATS, async () => {
   const x = await autoThread();
   const split = `import fs from 'node:fs';
 if (fs.existsSync('docs/all.md')) {
@@ -819,7 +826,7 @@ if (fs.existsSync('docs/all.md')) {
   assert.match(res.text, /would also change b\.txt, which/);
 });
 
-test('a submodule the branch moves is on the card', async () => {
+test('a submodule the branch moves is on the card', PATH_IN_CONFIG, async () => {
   const x = await autoThread();
   const lib = path.join(x.root, 'lib');
   fs.mkdirSync(lib);
@@ -881,7 +888,7 @@ test("a link in the worktree's place, or a git folder that isn't its own, is ref
 
 // The main checkout on record is whichever has main, not always the one the
 // repo's .git is in.
-test("a thread's branch lands where main is checked out in a linked worktree, or in one of a bare repo", async () => {
+test("a thread's branch lands where main is checked out in a linked worktree, or in one of a bare repo", PATHS_AS_GIT_SAYS, async () => {
   for (const layout of ['linked', 'bare']) {
     const { root, main: first } = makeRepo(PATCH(`{ check: "true" }`));
     const main = path.join(root, 'on-main');
@@ -1015,7 +1022,7 @@ test('a branch whose format list names more config files than a card looks up is
   gitStepsForTests.ran = undefined;
 });
 
-test("git's own words about a repo go to the runner's log, not to the thread: its config can include a file the thread can't read", async (t) => {
+test("git's own words about a repo go to the runner's log, not to the thread: its config can include a file the thread can't read", PATH_IN_CONFIG, async (t) => {
   const logged: unknown[] = [];
   const x = await autoThread(undefined, { ...nullLogger, warn: (_msg, extra) => logged.push(extra) });
   const asked = x.add('asked.txt');

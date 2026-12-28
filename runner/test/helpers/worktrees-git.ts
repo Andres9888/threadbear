@@ -8,7 +8,7 @@ import { isMadeTmp, tmpDir } from './tmp.ts';
 import type { LandTarget } from '../../src/worktrees.ts';
 import { PATIENCE_MS } from './patience.ts';
 export { holdUntil } from './patience.ts';
-import { SHELL } from './platform.ts';
+import { IS_WINDOWS, SHELL } from './platform.ts';
 
 // Commits need a name, and Alex's own git config (signing, hooks) mustn't
 // reach the temp repos. Each test file runs in its own process.
@@ -40,6 +40,10 @@ export function makeRepo(patch = PATCH(`{ setup: "echo setting up in $PWD; touch
   const main = path.join(root, 'proj');
   fs.mkdirSync(main);
   sh(main, 'git init -q -b main');
+  // Git for Windows' own config turns line endings to CRLF as the runner's git
+  // checks a worktree out, while sh()'s, which reads none of it, would commit
+  // them so: every file changed.
+  if (IS_WINDOWS) sh(main, 'git config core.autocrlf false');
   write(main, {
     '.gitignore': 'node_modules\n.setup-ran\n.build\n',
     'README.md': 'one\ntwo\nthree\n',
