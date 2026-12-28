@@ -293,6 +293,9 @@ fails for good: it's never handed to a client without one, as that says it
 failed, keeps it and sends it later (`PhoneBackend.write`). What the app sends
 by itself (registering for notifications, which thread is open, letting go of a
 photo that wasn't sent) still may go later, as it should.
+The model picker stays open after an effort or a login, so while that's being
+sent it takes no other tap, and fades after 0.3 seconds (`ThreadSettings`).
+Once the server has it the next tap goes on its own, and both show.
 
 ## Slices
 
