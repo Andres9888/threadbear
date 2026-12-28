@@ -167,6 +167,13 @@ Then('the message box has a picture and {string} and {string}', async function (
   await this.until('the notes in the box', (d) => (d.composer.images ?? 0) >= 1 && d.composer.text.includes(first) && d.composer.text.includes(second), 15_000);
 });
 
+Then("the page isn't offered passkeys, Bluetooth, USB, HID or serial devices", async function (this: ThreadbearWorld) {
+  // isSecureContext first: without it every page lacks these, and this would prove nothing.
+  const js = "JSON.stringify({ secure: isSecureContext, offered: ['PublicKeyCredential' in window && 'passkeys', ...['bluetooth', 'usb', 'hid', 'serial'].map((k) => k in navigator && k)].filter(Boolean) })";
+  const out = okValue(await this.app.do({ cmd: 'webPanel', do: 'eval', js }));
+  assert.deepEqual(JSON.parse((JSON.parse(out) as { value: string }).value), { secure: true, offered: [] });
+});
+
 // Storybook moves between stories in the page, by history, and names the
 // story in its title (story_chip.rs reads both).
 When("the panel's page goes to the Storybook story {string} called {string}", async function (this: ThreadbearWorld, id: string, name: string) {

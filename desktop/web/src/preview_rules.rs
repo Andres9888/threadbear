@@ -149,7 +149,7 @@ pub fn policy(scripts: bool, workers: bool) -> String {
 /// The Permissions-Policy every answer carries: no clipboard, camera,
 /// microphone, screen capture or the like for the page or any frame in it,
 /// below the guards, in Chromium itself.
-pub const PERMISSIONS: &str = "clipboard-read=(), clipboard-write=(), camera=(), microphone=(), display-capture=(), geolocation=(), usb=(), serial=(), hid=(), bluetooth=(), payment=(), publickey-credentials-get=()";
+pub const PERMISSIONS: &str = "clipboard-read=(), clipboard-write=(), camera=(), microphone=(), display-capture=(), geolocation=(), usb=(), serial=(), hid=(), bluetooth=(), payment=(), publickey-credentials-create=(), publickey-credentials-get=()";
 
 /// Whether the view's frame may show `url`: the main frame its own page (a
 /// jump to a place on it included) or a blank page; a frame inside it its own

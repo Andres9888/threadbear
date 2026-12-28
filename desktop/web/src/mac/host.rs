@@ -442,7 +442,23 @@ fn browser_switches(command_line: &mut CommandLine) {
     ] {
         command_line.append_switch(Some(&CefString::from(switch)));
     }
+    // Pages aren't offered passkeys or hardware. Neither can work in a view
+    // like this one (Alloy): it has none of Chromium's own sheets, and the
+    // app has none of the entitlements Touch ID and saved passkeys need. A
+    // sign-in that sees them may pick them: Google's two-step check asked for
+    // a passkey, and Chromium looking for a phone over Bluetooth ended the
+    // app (28 Dec 2026). A page can still ask unoffered
+    // (navigator.credentials.get and create stay), so what keeps the app up
+    // then is NSBluetoothAlwaysUsageDescription (make-bundle.sh), which a
+    // debug build run without its bundle doesn't have.
+    command_line.append_switch_with_value(
+        Some(&CefString::from("disable-blink-features")),
+        Some(&CefString::from(NO_PAGE_FEATURES)),
+    );
 }
+
+/// Blink's names for what pages aren't offered (browser_switches).
+const NO_PAGE_FEATURES: &str = "WebAuth,WebBluetooth,WebHID,WebUSB,Serial";
 
 wrap_app! {
     struct BrowserApp;

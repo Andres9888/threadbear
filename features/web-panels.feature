@@ -54,6 +54,17 @@ Feature: Web pages in a thread's panels
     When I go on in the tour
     Then the panel shows the page "Panel home"
 
+  # On 28 Dec Google's sign-in, offered them, asked for a passkey, and Chromium
+  # looking for a phone over Bluetooth ended the app.
+  @panel.web @web-runtime
+  Scenario: A panel's page isn't offered passkeys or this machine's hardware
+    Given the web runtime is installed
+    When I open the thread "Add dark mode to the dashboard"
+    And the thread's url panel shows the page server
+    And I show the "mock.page" section of the pane
+    Then the panel shows the page "Panel home"
+    And the page isn't offered passkeys, Bluetooth, USB, HID or serial devices
+
   # Chromium sizes the layer it draws a page in by adding each change of the
   # view's size to what it had, so half points left over built up: on 16 Nov
   # Mike's YouTube panel was drawn 12 points or more above where its clicks

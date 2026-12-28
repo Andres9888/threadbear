@@ -69,6 +69,11 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$bundle_build</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- macOS ends an app that touches Bluetooth without this, and a page in
+         a web panel can make Chromium do that by asking for a passkey
+         (28 Dec 2026, desktop/web/src/mac/host.rs). With it, macOS asks,
+         and a no is fine: passkeys don't work in a panel either way. -->
+    <key>NSBluetoothAlwaysUsageDescription</key><string>A web page in a Threadbear panel is looking for nearby devices. Panels can't use passkeys or Bluetooth devices, so you can say no.</string>
     <!-- threadbear://thread/<id> opens a thread (desktop/gpui/src/deep_links.rs),
          as the Swift app's app/Resources/Info.plist claims it too. -->
     <key>CFBundleURLTypes</key>

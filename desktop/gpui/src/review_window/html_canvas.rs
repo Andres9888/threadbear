@@ -36,7 +36,7 @@ const MAX_CARD_HTML_BYTES: u64 = 10 * 1024 * 1024;
 
 const CANVAS_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' tb-canvas:; style-src 'unsafe-inline' tb-canvas:; img-src tb-canvas: data: blob:; font-src tb-canvas: data:; media-src tb-canvas: blob:; frame-src tb-card:; connect-src tb-canvas: data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
 
-const CARD_PERMISSIONS_HEADER: &str = "Permissions-Policy: accelerometer=(), autoplay=(self), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=()\nAccess-Control-Allow-Origin: *";
+const CARD_PERMISSIONS_HEADER: &str = "Permissions-Policy: accelerometer=(), autoplay=(self), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=()\nAccess-Control-Allow-Origin: *";
 
 #[repr(C)]
 struct NativeResponse {
