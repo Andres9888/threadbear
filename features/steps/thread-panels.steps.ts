@@ -3,7 +3,7 @@
 // main panel's note), and tabs opened beside the thread for what it shows.
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
-import type { Dump } from '../support/driver.ts';
+import { sleep, type Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 Then('the Threads panel is folded away', async function (this: ThreadbearWorld) {
@@ -12,6 +12,27 @@ Then('the Threads panel is folded away', async function (this: ThreadbearWorld) 
 
 Then('the Threads panel is showing', async function (this: ThreadbearWorld) {
   await this.until('the Threads panel on screen', (d) => d.threadsShowing === true);
+});
+
+When('I turn on Hide the left bar until hover', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'settings', tab: 'appearance' });
+  await this.app.do({ cmd: 'settings', search: 'Hide the left bar until hover' });
+  await this.app.do({ cmd: 'click', settings: true, tip: "Hide the bar of icons on the left until the pointer is at the window's left edge" });
+  await this.app.do({ cmd: 'settings', close: true });
+});
+
+When('I move the pointer to {int}, {int} in the window', async function (this: ThreadbearWorld, x: number, y: number) {
+  await this.app.do({ cmd: 'pointer-move', x, y });
+});
+
+Then(/^the left bar is (showing|hidden)$/, async function (this: ThreadbearWorld, state: string) {
+  await this.until(`the left bar ${state}`, (d) => d.leftBarShowing === (state === 'showing'));
+});
+
+Then('the left bar stays out', async function (this: ThreadbearWorld) {
+  // Long enough for the last move to have put it away.
+  await sleep(500);
+  assert.equal((await this.app.dump()).leftBarShowing, true);
 });
 
 async function threadId(world: ThreadbearWorld, title: string): Promise<string> {

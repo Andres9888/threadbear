@@ -575,6 +575,9 @@ impl Threadbear {
         crate::thread::set_looking(crate::thread::window_key(window), window.is_window_active());
         let looking = cx.observe_window_activation(window, |this, window, cx| {
             this.milestone.active = window.is_window_active();
+            if !this.milestone.active {
+                this.left_bar_tuck_away(cx);
+            }
             cx.notify();
             this.looking_changed(
                 crate::thread::window_key(window),
@@ -2840,6 +2843,8 @@ impl Threadbear {
             "actions": self.side.read(cx).thread(cx).map(|t| crate::patches::actions_dump(self.side.read(cx), &t)).unwrap_or_else(|| json!([])),
             "terminal": crate::terminal::dump(self, cx),
         });
+        // The left bar is in its place or out on hover (left_bar.rs).
+        dump["leftBarShowing"] = json!(self.left_bar_showing());
         // Whether the archived note is a hibernate's, outside the macro too.
         dump["archivedNoteHibernated"] = json!(self.archived_note.as_ref().map(|n| n.hibernated));
         // An archived session in the thread's place (archive_search.rs),
@@ -3420,6 +3425,7 @@ impl Render for Threadbear {
                     || side.viewer.is_open()
                     || tour
                     || intro,
+                self.left_bar_cover(),
             )
         };
         // Videos and PDFs in the system's views the same way (media_view.rs),
@@ -3441,6 +3447,7 @@ impl Render for Threadbear {
                     everything,
                     menus,
                     tour,
+                    left_bar: self.left_bar_cover(),
                 },
             )
         };

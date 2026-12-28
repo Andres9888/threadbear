@@ -40,6 +40,43 @@ Feature: The panels round the thread
     When the app is quit and opened again
     Then the Threads panel is folded away
 
+  # Andres's idea, from his fork; Mike picked it 28 Dec 2026.
+  @rail.hides
+  Scenario: The left bar hides until the pointer is at the left edge
+    Then the left bar is showing
+    When I turn on Hide the left bar until hover
+    And I move the pointer to 500, 150 in the window
+    Then the left bar is hidden
+    And the Threads panel is showing
+    When I move the pointer to 2, 10 in the window
+    Then the left bar is hidden
+    When I move the pointer to 2, 150 in the window
+    Then the left bar is showing
+    When I move the pointer to 40, 300 in the window
+    Then the left bar stays out
+    When I move the pointer to 140, 300 in the window
+    Then the left bar is hidden
+    When the app is quit and opened again
+    Then the left bar is hidden
+
+  @rail.hides
+  Scenario: A menu or popover from the hidden left bar keeps it out
+    When I turn on Hide the left bar until hover
+    And I move the pointer to 2, 150 in the window
+    And I right-click "Scheduled" in the activity bar
+    And I move the pointer to 500, 300 in the window
+    Then the left bar stays out
+    When I choose "Always Show" in the menu
+    And I move the pointer to 500, 310 in the window
+    Then the left bar is hidden
+    When I move the pointer to 2, 150 in the window
+    And I right-click "Threads" in the activity bar
+    And I move the pointer to 500, 300 in the window
+    Then the left bar stays out
+    When I press "escape" with ""
+    And I move the pointer to 500, 310 in the window
+    Then the left bar is hidden
+
   # ⇧⌘B is the GPUI app's own (Wayne, 22 Nov).
   @menu.view
   Scenario: ⇧⌘B closes the panels under the list and brings the same ones back

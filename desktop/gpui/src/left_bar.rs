@@ -23,7 +23,12 @@ pub(crate) struct LeftBarState {
     pub(crate) popover: Option<Popover>,
     /// Where the last button menu opened, for Edit Left Bar… in it.
     pub(crate) menu_at: Option<Point<Pixels>>,
+    /// Hidden until hover, it's out: the pointer came to the left edge.
+    out: bool,
 }
+
+/// How near the window's left edge brings a hidden bar out.
+const EDGE: f32 = 6.;
 
 pub(crate) struct Popover {
     focus: FocusHandle,
@@ -31,6 +36,145 @@ pub(crate) struct Popover {
 }
 
 impl Threadbear {
+    pub(crate) fn set_left_bar_hides(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.saved.left_bar_hides = on.then_some(true);
+        self.left_bar.out = false;
+        self.save_settings_soon(cx);
+        // The panels' bars make room for the traffic lights the bar had.
+        self.refresh_dock_options(cx);
+        cx.notify();
+    }
+
+    /// Hide the left bar until hover is on, so the bar takes no room. The
+    /// tour points at its buttons, so it's back in its place for that.
+    pub(crate) fn left_bar_hides(&self) -> bool {
+        self.settings.saved.left_bar_hides == Some(true) && !self.tour.tour.is_on()
+    }
+
+    /// The bar's on screen: in its place, or out over the panels. One of its
+    /// popovers keeps it out wherever the pointer goes.
+    pub(crate) fn left_bar_showing(&self) -> bool {
+        !self.left_bar_hides()
+            || self.left_bar.out
+            || self.left_bar.popover.is_some()
+            || self.updates_panel.popover
+    }
+
+    /// How far in from the left edge a hidden bar that's out covers the
+    /// panels: what the system draws there (a page, a video) steps aside.
+    pub(crate) fn left_bar_cover(&self) -> Pixels {
+        if self.left_bar_hides() && self.left_bar_showing() {
+            px(crate::rails::BAR_WIDTH)
+        } else {
+            gpui_kit::px(0.)
+        }
+    }
+
+    pub(crate) fn left_bar_tuck_away(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.left_bar.out) {
+            cx.notify();
+        }
+    }
+
+    /// The pointer moved: brings a hidden bar out at the left edge, under the
+    /// title bar's strip (the traffic lights are there), and puts it away
+    /// once it's off the bar. Not with a button held (a selection or a panel
+    /// dragged to the edge) or under a dialog.
+    fn left_bar_pointer(
+        &mut self,
+        e: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+        let at = e.position;
+        if self.left_bar.out {
+            // A button's menu, open beside it, keeps it out.
+            if at.x >= px(crate::rails::BAR_WIDTH) && self.open_menu_at().is_none() {
+                self.left_bar_tuck_away(cx);
+            }
+            return;
+        }
+        if at.x < gpui_kit::px(0.)
+            || at.x >= px(EDGE)
+            || at.y < px(crate::header::HEADER_HEIGHT)
+            || e.pressed_button.is_some()
+        {
+            return;
+        }
+        let busy = self.open_menu_at().is_some()
+            || self.share_popover.is_some()
+            || self.anything.is_some()
+            || self.quilt.is_open()
+            || self.hello.at.is_some()
+            || self.updates_panel.tour.is_open()
+            || self.side.read(cx).viewer.is_open()
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx);
+        if !busy && (window.is_window_active() || crate::thread::input_is_scripted()) {
+            self.left_bar.out = true;
+            cx.notify();
+        }
+    }
+
+    /// With the bar hidden until hover: what watches for the pointer, and the
+    /// bar over the panels while it's out.
+    pub(crate) fn render_hidden_left_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.left_bar_hides() {
+            return None;
+        }
+        let app = cx.entity().downgrade();
+        let watch = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = app.clone();
+                // The capture phase hears moves whatever they're over.
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase.capture() {
+                        moved
+                            .update(cx, |this, cx| this.left_bar_pointer(e, window, cx))
+                            .ok();
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase.capture() {
+                        app.update(cx, |this, cx| {
+                            if this.open_menu_at().is_none() {
+                                this.left_bar_tuck_away(cx);
+                            }
+                        })
+                        .ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
+        let bar = self.left_bar_showing().then(|| {
+            div()
+                .id("left-bar-out")
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .bg(cx.theme().background)
+                .occlude()
+                .child(self.render_activity_bar(window, cx))
+        });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(watch)
+                .children(bar)
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn left_bar_rules(&self) -> Rules {
         self.settings.saved.left_bar.clone().unwrap_or_default()
     }

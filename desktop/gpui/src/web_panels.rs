@@ -259,14 +259,19 @@ thread_local! {
 /// after everything else in it: counts the frame, then once the panels are
 /// laid out shows the pages placed in it, where they were placed. `menu_at`
 /// is where one of the app's menus is open, if one is; `popover` is the share
-/// popover being up.
-pub(crate) fn sweeper(menu_at: Option<Point<Pixels>>, popover: bool) -> AnyElement {
+/// popover being up. `left_bar` is how far in from the left the hidden left
+/// bar covers the panels while it's out (left_bar.rs).
+pub(crate) fn sweeper(
+    menu_at: Option<Point<Pixels>>,
+    popover: bool,
+    left_bar: Pixels,
+) -> AnyElement {
     let frame = FRAME.with(|f| {
         f.set(f.get() + 1);
         f.get()
     });
     canvas(
-        move |_, window, cx| sweep(frame, menu_at, popover, window, cx),
+        move |_, window, cx| sweep(frame, menu_at, popover, left_bar, window, cx),
         |_, _, window, _| {
             // A press anywhere GPUI draws is one outside every page (a page's
             // own view takes the presses over it), so the keyboard comes back
@@ -392,6 +397,7 @@ fn sweep(
     frame: u64,
     menu_at: Option<Point<Pixels>>,
     popover: bool,
+    left_bar: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -413,7 +419,7 @@ fn sweep(
                         && m.origin.x + m.size.width > b.origin.x)
             });
             under_kit_menu.set(under_kit_menu.get() || kit_over);
-            modal || menu_over || kit_over
+            modal || menu_over || kit_over || b.origin.x < left_bar
         };
         crate::review_window::sweep_review_panes(frame, &covered, window, cx);
         if under_kit_menu.get() {
@@ -438,7 +444,7 @@ fn sweep(
                 || (m.origin.x < b.origin.x + b.size.width
                     && m.origin.x + m.size.width > b.origin.x)
         });
-        let covered = modal || menu_over || kit_over;
+        let covered = modal || menu_over || kit_over || b.origin.x < left_bar;
         let was_hidden = kept.page.hidden();
         covered_any |= covered && stamp == frame;
         kit_covered |= kit_over && stamp == frame;

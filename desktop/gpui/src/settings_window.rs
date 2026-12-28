@@ -2227,15 +2227,31 @@ impl SettingsWindow {
                 cx.refresh_windows();
             },
         );
+        let hides = self
+            .app
+            .upgrade()
+            .is_some_and(|a| a.read(cx).settings.saved.left_bar_hides == Some(true));
+        let bar = self.switch(
+            "settings-left-bar-hides",
+            hides,
+            "Hide the bar of icons on the left until the pointer is at the window's left edge",
+            cx,
+            |this, on, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_left_bar_hides(on, cx))
+                    .ok();
+            },
+        );
         section_in(
             "settings-panels",
             "Panels",
-            "To move a panel, drag its title or tab. With Move panels by their background on, pressing and holding anywhere on a panel picks it up too. A panel with its title hidden can always be moved that way, as it has nothing else to drag it by. With Open pull requests in the pane off, a PR link opens like any other web link.",
+            "To move a panel, drag its title or tab. With Move panels by their background on, pressing and holding anywhere on a panel picks it up too. A panel with its title hidden can always be moved that way, as it has nothing else to drag it by. With Open pull requests in the pane off, a PR link opens like any other web link. With Hide the left bar until hover on, the bar of icons gives its room to the panels and slides over them while the pointer is at the window's left edge; its counts and dots are out of sight with it.",
             "change it for you.",
             crumb,
             vec![
                 row("Move panels by their background", drag, cx),
                 row("Open pull requests in the pane", prs, cx),
+                row("Hide the left bar until hover", bar, cx),
             ],
             cx,
         )

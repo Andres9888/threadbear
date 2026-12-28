@@ -42,6 +42,11 @@ icons that have one) or **Hide**. Right-click the rail itself, or Threads
 or Settings (which always show), or choose **Edit Left Bar…**, to set them
 all at once and bring a hidden one back. A hidden page still opens from
 its shortcut or ⌘K, and its icon shows while it's open.
+To give the whole rail's room to your threads, turn on **Settings >
+Appearance > Hide the left bar until hover**: it's out of sight until you
+move the pointer to the window's left edge, below the title bar, and goes
+again when you move off it. You can't see its counts and dots while it's
+hidden.
 The arrows at the end of the Inbox heading
 sort it newest first or oldest first instead, which is handy for working
 through a long inbox from the bottom up. With Tasks on, **Priority first**

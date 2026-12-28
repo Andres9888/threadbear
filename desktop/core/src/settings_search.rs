@@ -148,7 +148,7 @@ impl SettingsSection {
                 "appearance theme look same as the mac windows light dark background pure black midnight paper custom hex accent color colour bear spacing roomy compact text size zoom font allo system serif mono"
             }
             Self::Panels => {
-                "appearance panels move panels by their background drag open pull requests in the pane pr github dock layout"
+                "appearance panels move panels by their background drag open pull requests in the pane pr github dock layout hide the left bar until hover icons rail edge"
             }
             Self::MessageBox => {
                 "appearance message box composer send later arrow chevron schedule hide"
