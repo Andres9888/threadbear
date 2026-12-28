@@ -3463,12 +3463,15 @@ the line.
   or going to the end cancels it. A move that isn't the app's or a change of
   size is yours, whether by finger, status bar or screen reader.
   One catch: when the first page comes as the screen slides in, iOS throws the
-  list up 265 points and straight back. So while it follows, a move with no
-  scroll behind it counts as yours only if it's still there 100 ms later.
+  list up 265 points and straight back. So while it follows, the first move with
+  no scroll behind it counts as yours only if it's still there 100 ms later. A
+  second one counts at once: iOS doesn't call a status bar tap a scroll.
 - **Following** (`NewestFollower`) starts only when you scroll to the end, press
-  Go to latest, send, or arrive with the end on screen. Never because a turn
-  folded and brought the end into view. Opening something that pushes the end
-  off the screen stops it.
+  Go to latest, send, put the keyboard away and so see the end, or arrive with
+  the end on screen. Never because a turn folded and brought the end into view.
+  Opening something that pushes the end off the screen stops it: that's the
+  first change in height within half a second of a tap, so a tap that opened
+  nothing doesn't.
 - **Keeping your place** (`ReadingPlace`) is one rule: when anything above the
   row you're reading changes, that row goes back to where it was, or the line it
   folded into does. Not in the middle of a drag.
