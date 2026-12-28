@@ -1380,6 +1380,8 @@ export class AgentPluginsStore {
   private uiRuns = new Map<string, { run: LoadedPlugin; scripts: Map<string, string> }>();
   private readonly still = new Map<string, { digest?: string; at: number }>();
   private lookedAt = -Infinity;
+  // The ones whose folder isn't there now.
+  private readonly away = new Set<string>();
   private suggestedCache?: { at: number; list: SuggestedPlugin[] };
   private readonly readProblems = new Map<string, string>();
 
@@ -1776,9 +1778,10 @@ export class AgentPluginsStore {
 
   // A plugin whose folder was deleted, or whose repo took it out, stops: the
   // copy kept is what runs, not a reason to run. It's as you left it if the
-  // folder comes back (a branch from before the repo had it).
+  // folder comes back (a branch from before the repo had it). By its
+  // plugin.json, as git leaves a folder that has a file it never knew.
   private folderThere(entry: StoredPlugin): boolean {
-    return fs.existsSync(entry.dir);
+    return fs.existsSync(path.join(entry.dir, 'plugin.json'));
   }
 
   /** Whether `id` is still on at `digest`, for the moment before something of it runs. `picked`: in a project you picked, not only by being on everywhere. */
@@ -1795,7 +1798,14 @@ export class AgentPluginsStore {
     this.lookedAt = now;
     let changed = false;
     let went = false;
+    let moved = false;
     for (const entry of this.stored) {
+      const there = this.folderThere(entry);
+      if (there === this.away.has(entry.id)) {
+        if (there) this.away.delete(entry.id);
+        else this.away.add(entry.id);
+        moved ||= entry.enabled && entry.ui !== undefined;
+      }
       // A Full access one never goes in by itself, and can be big: it's read
       // when a session starts or you reload, as ever.
       if (!entry.ui || !entry.enabled || entry.ui.full) continue;
@@ -1836,6 +1846,8 @@ export class AgentPluginsStore {
         this.deps.log.warn("agent-plugins: couldn't save that a newer version went in, so it didn't", { error: (e as Error).message });
       }
     } else if (changed) this.deps.publish?.(this.list());
+    // Threads hear of one that's gone or back, with nothing else to tell them.
+    if (moved && !went) this.deps.uiChanged?.();
   }
 
   private goTo(entry: StoredPlugin, digest: string, version: string | undefined, how: StoredVersion['how'], files: string | undefined): void {

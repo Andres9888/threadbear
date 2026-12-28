@@ -209,6 +209,20 @@ test("one whose folder is deleted stops, and is as you left it if the folder com
   t.settle();
   assert.equal(t.s.activeUi()[0]!.digest, digest);
   assert.equal(t.s.stillOn('stats', digest, project), true);
+  // Git leaves the folder for a file it never knew, and that isn't the plugin.
+  // Threads with nothing else to read hear of it going and coming back.
+  const heard = t.changes();
+  fs.renameSync(t.dir, away);
+  write(path.join(t.dir, '.DS_Store'), 'x');
+  t.settle();
+  assert.deepEqual(t.s.activeUi(), []);
+  assert.equal(t.s.stillOn('stats', digest, project), false);
+  assert.equal(t.changes(), heard + 1);
+  fs.rmSync(t.dir, { recursive: true });
+  fs.renameSync(away, t.dir);
+  t.settle();
+  assert.equal(t.s.activeUi().length, 1);
+  assert.equal(t.changes(), heard + 2);
 });
 
 test('a newer version goes in by itself when it reaches nothing new, once its folder is still', () => {
