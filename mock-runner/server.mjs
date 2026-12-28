@@ -574,6 +574,8 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
+    // What was said in the threads in the same search, with TB_MOCK_SAID (saidRequest).
+    ...(process.env.TB_MOCK_SAID ? ['archiveSearch'] : []),
   ];
 }
 
@@ -680,6 +682,49 @@ async function archiveRequest(method, p) {
     },
     items: session.items.map(([sequence, role, text]) => ({ sequence, role, text })),
   };
+}
+
+// TB_MOCK_SAID: what was said in the mock's own threads, for the sidebar's
+// search (docs/protocol/threads.md, "Searching what was said"): every word
+// whole, the last the start of one, in the newest event with them all. A
+// search with "partial" in it finds what the other words do and runs out of
+// time, and the first one with "stumble" fails, as in an update.
+// TB_MOCK_SAID_MS slows every answer. `mock.said` says what was asked.
+const saidAsked = [];
+const SAID_WORD = /[\p{L}\p{N}]+/gu;
+
+function saidText(e) {
+  if (e.type === 'user.message') return ['you', e.text];
+  if (e.type === 'assistant.text') return ['agent', e.text];
+  if (e.type === 'reasoning') return ['agent', e.text];
+  if (e.type === 'tool.call') return ['tool', JSON.stringify(e.input ?? '')];
+  if (e.type === 'tool.result') return ['tool', e.text];
+  return undefined;
+}
+
+async function saidRequest(p) {
+  if (oldRunner) throw rpcError(-32601, 'Unknown method threads.said');
+  const query = String(p.query ?? '').toLowerCase();
+  saidAsked.push(query);
+  await sleep(Number(process.env.TB_MOCK_SAID_MS ?? 60));
+  if (!process.env.TB_MOCK_SAID) return { threads: [], off: 'experiment' };
+  if (query.includes('stumble') && saidAsked.filter((q) => q === query).length === 1) throw rpcError(-32000, 'The search stopped.');
+  const words = (query.match(SAID_WORD) ?? []).filter((w) => w !== 'partial' && w !== 'stumble');
+  const found = [];
+  for (const t of words.length ? threads.values() : []) {
+    for (const e of t.events.toReversed()) {
+      const [who, text] = saidText(e) ?? [];
+      const has = [...String(text ?? '').matchAll(SAID_WORD)].map((m) => ({ at: m.index, word: m[0].toLowerCase() }));
+      const at = words.map((w, i) => has.find((h) => h.word === w || (i === words.length - 1 && h.word.startsWith(w)))?.at);
+      if (!has.length || at.includes(undefined)) continue;
+      const from = Math.max(0, Math.min(...at) - 40);
+      const line = safeSlice(text, from, from + 200).replace(/\s+/g, ' ').trim();
+      found.push({ threadId: t.summary.id, seq: e.seq, who, line: `${from > 0 ? '\u2026' : ''}${line}${from + 200 < text.length ? '\u2026' : ''}`, at: e.ts });
+      break;
+    }
+  }
+  found.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return { threads: found.slice(0, Math.min(Number(p.limit ?? 30), 50)), ...(query.includes('partial') ? { partial: true } : {}) };
 }
 
 // TB_MOCK_ASK: a model to ask for a thread (docs/protocol/threads.md, "Asking
@@ -3263,6 +3308,8 @@ async function dispatch(client, method, p) {
     case 'archive.search':
     case 'archive.read':
       return archiveRequest(method, p);
+    case 'threads.said':
+      return saidRequest(p);
     // Describing a thread to the librarian in Open Anything, with TB_MOCK_ASK.
     case 'ask.warm':
     case 'ask.threads':
@@ -3708,6 +3755,8 @@ async function dispatch(client, method, p) {
     case 'mock.lastSendSpeed': return lastSendSpeed;
     case 'mock.lastArchive':
       return { params: lastArchive ?? null };
+    case 'mock.said':
+      return saidAsked;
     case 'mock.asked':
       return asked;
     case 'mock.quietArchive': {

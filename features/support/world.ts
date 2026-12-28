@@ -227,6 +227,12 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_ARCHIVE;
   if (pickle.tags.some((t) => t.name === '@slow-archive')) process.env.TB_MOCK_ARCHIVE_MS = '2500';
   else delete process.env.TB_MOCK_ARCHIVE_MS;
+  // What was said in the threads, in the same search: the thread search
+  // experiment on, its answers slow with @slow-said.
+  if (pickle.tags.some((t) => t.name === '@said')) process.env.TB_MOCK_SAID = '1';
+  else delete process.env.TB_MOCK_SAID;
+  if (pickle.tags.some((t) => t.name === '@slow-said')) process.env.TB_MOCK_SAID_MS = '2500';
+  else delete process.env.TB_MOCK_SAID_MS;
   // Describing a thread to the librarian in Open Anything: a model to ask,
   // with the mock's canned answers (without it the mock has none), slow with @slow-ask so
   // the Looking row can be seen and Return pressed on it.
