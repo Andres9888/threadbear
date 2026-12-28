@@ -3041,9 +3041,9 @@ test('a check every minute that finds nothing runs each minute, and tells the ba
   const claims = q.count('claim');
   await q.minutes(29);
   assert.equal(q.checks(), 31, 'none missed');
-  assert.equal(q.count('claim'), claims, 'none claimed');
-  assert.equal(q.count('ran skipped'), 4);
-  assert.equal(q.b.rows.get(q.sc.id)!.nextRunAt, iso(q.h.clock.now()), 'and the backend has all but the latest');
+  assert.ok(q.count('claim') - claims <= 3, 'claimed once in twenty minutes, and looked at again');
+  assert.ok(q.count('ran skipped') <= 6, `${q.count('ran skipped')}`);
+  assert.ok(q.h.clock.now() - Date.parse(q.b.rows.get(q.sc.id)!.nextRunAt!) < 10 * MIN, 'and the backend is at most ten minutes behind');
   assert.equal(q.sent(), 0);
   q.sched.stop();
 });
@@ -3106,7 +3106,7 @@ test('a runner that starts after quiet runs does not run their slots again, and 
   await q.minutes(1);
   assert.equal(q.checks(), checks + 1);
   assert.ok(q.count('ran skipped') > told);
-  assert.equal(q.b.rows.get(q.sc.id)!.nextRunAt, iso(q.h.clock.now()), 'what the last one left');
+  assert.equal(q.b.rows.get(q.sc.id)!.nextRunAt, iso(q.h.clock.now() + MIN), 'what the last one left, and its own');
   assert.equal(next.list().find((s) => s.id === q.sc.id)!.nextRunAt, iso(q.h.clock.now() + MIN));
   next.stop();
 });
@@ -3240,3 +3240,65 @@ test('what a check printed for a schedule since replaced under its id is not the
   q.sched.stop();
 });
 
+test('a check of a schedule deleted elsewhere, unheard of here, stops within twenty minutes', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(2);
+  q.b.rows.delete(q.sc.id);
+  await q.minutes(25);
+  const checks = q.checks();
+  await q.minutes(20);
+  assert.equal(q.checks(), checks);
+  q.sched.stop();
+});
+
+test('quiet runs from before and during an outage, renamed elsewhere meanwhile: no slot runs again', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(9);
+  q.b.setDown(true);
+  await q.minutes(5);
+  const row = q.b.rows.get(q.sc.id)!;
+  row.title = 'Renamed';
+  row.updatedAt = iso(q.h.clock.now() + 1);
+  q.b.push();
+  await q.minutes(1);
+  const checks = q.checks();
+  const slot = q.b.rows.get(q.sc.id)!.nextRunAt!;
+  q.b.setDown(false);
+  await q.minutes(6);
+  assert.ok(Date.parse(q.b.rows.get(q.sc.id)!.nextRunAt!) > Date.parse(slot));
+  assert.ok(q.checks() - checks <= 7, `${q.checks() - checks} checks in six minutes`);
+  assert.ok(q.checks() - checks >= 3, 'and it goes on');
+  q.sched.stop();
+});
+
+test('Run now just after a rename elsewhere, quiet runs still waiting: their slots do not run again', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(4);
+  const row = q.b.rows.get(q.sc.id)!;
+  const slot = row.nextRunAt!;
+  row.title = 'Renamed';
+  row.updatedAt = iso(q.h.clock.now() + 1);
+  q.b.push();
+  for (let i = 0; i < 5; i++) await tick();
+  q.h.clock.advance(1000);
+  const checks = q.checks();
+  await q.sched.runNow(q.sc.id);
+  await q.minutes(4);
+  assert.equal(q.sent(), 1);
+  assert.ok(q.checks() - checks <= 4, `${q.checks() - checks}`);
+  assert.ok(Date.parse(q.b.rows.get(q.sc.id)!.nextRunAt!) > Date.parse(slot));
+  q.sched.stop();
+});
+
+test("quiet runs waiting are not a schedule's put in under the same id: its first time runs", async () => {
+  const q = await quietSchedule(() => '', '*/5 * * * *');
+  await q.minutes(11);
+  const row = q.b.rows.get(q.sc.id)!;
+  q.b.rows.set(q.sc.id, { ...row, createdAt: iso(q.h.clock.now()), updatedAt: iso(q.h.clock.now()), text: 'Another' });
+  q.b.push();
+  await q.minutes(2);
+  // It's held for its thread's access, as any such row is, but at its own time.
+  assert.ok(q.b.rows.get(q.sc.id)!.lastRun!.at > iso(q.h.clock.now() - 2 * MIN));
+  assert.match(q.b.rows.get(q.sc.id)!.lastRun!.note!, /more access/);
+  q.sched.stop();
+});
