@@ -4,7 +4,7 @@ name: Plugins
 title: Plugins that add buttons and side panels, with a page of their own
 added: 2026-12-22
 on: false
-reminder: d0c01449
+reminder: 4891b52a
 ---
 
 ## What it does
