@@ -1547,9 +1547,9 @@ pub fn sticky_section(
 mod tests {
     use super::*;
     use chrono::{FixedOffset, TimeZone};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
-    fn thread(over: serde_json::Value) -> ThreadSummary {
+    fn thread(over: Value) -> ThreadSummary {
         let mut v = json!({ "id": "t", "title": "A thread", "cwd": "/Users/alex/dev/misc", "status": "idle", "lastActivityAt": "2026-11-09T08:00:00Z", "preview": "", "lastSeq": 5, "lastSeenSeq": 5 });
         v.as_object_mut()
             .unwrap()

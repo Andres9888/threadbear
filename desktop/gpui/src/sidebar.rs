@@ -5227,18 +5227,29 @@ fn trailing_words(trailing: &rows::Trailing, id: String, p: &Palette) -> AnyElem
             .child(crate::spinner::TurningArc::new(12., p.secondary).layered())
             .child(text)
             .into_any_element(),
+        // By the baseline, as the spinners' are: centred, the row took the
+        // dot's foot for the words' baseline and drew them 4 px low. The dot
+        // is then lifted to the middle of the capitals.
         TrailingKind::Jobs(is) => h_flex()
             .flex_none()
-            .items_center()
+            .items_baseline()
             .gap(px(5.))
             .text_size(meta)
             .line_height(px(15.))
             .text_color(p.secondary)
-            .child(div().flex_none().size(px(7.)).rounded_full().bg(match is {
-                JobIs::Working => p.progress,
-                JobIs::Queued => p.secondary,
-                JobIs::Quiet => p.quiet_job,
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .relative()
+                    .top(px(-3.5))
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(match is {
+                        JobIs::Working => p.progress,
+                        JobIs::Queued => p.secondary,
+                        JobIs::Quiet => p.quiet_job,
+                    }),
+            )
             .child(text)
             .into_any_element(),
         TrailingKind::Failed => gives_way(div())
