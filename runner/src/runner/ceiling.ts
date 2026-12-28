@@ -56,7 +56,7 @@ export const ceilingPart = {
       const merged = turn?.mergedCeilings?.get(id);
       const held = own !== undefined && merged !== undefined ? lowerMode(ceilingMode(own), merged) : own ?? merged;
       if (held !== undefined && raises(mode, ceilingMode(held))) {
-        throw new RpcError(ErrorCode.busy, "This thread's agent hasn't started on a message from a thread with less access yet. Try raising its permissions in a moment.");
+        throw new RpcError(ErrorCode.busy, "This thread's agent hasn't started on a message from a thread with less access yet. It gets to it at its next step or when this turn ends, and you can raise its permissions then. To raise them sooner, stop the turn.");
       }
     }
   },

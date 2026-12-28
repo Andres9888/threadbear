@@ -1189,9 +1189,35 @@ test("finding 224 review: a thread isn't raised above a message its CLI still ho
   assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'auto' }).thread.permissionMode, 'auto');
   assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't started on a message/);
   s.h.runner.threads.get(child.id)!.rec.permissionMode = 'ask';
+  // Some CLIs hold it for the whole turn, so the refusal says how to go sooner.
+  assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /stop the turn/);
   // Once its agent has it, the raise goes through.
   session.unstarted = () => [];
   assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'full' }).thread.permissionMode, 'full');
+  s.sched.stop();
+});
+
+// OpenCode holds a message sent into a running turn till the turn ends (Andres
+// Gutierrez, 16 Dec 2026), so the refusal says to stop the turn: that has to work.
+test('stopping the turn lets a raise through that a held message refused', async () => {
+  const s = setup('full');
+  const target = start(s.h, 'Long install', 'auto');
+  const sessions = () => s.h.adapter.sessions.filter((x) => x.opts.threadId === target.id) as (typeof s.h.adapter.last & { unstarted?: () => string[] })[];
+  const session = sessions().at(-1)!;
+  const sender = s.h.runner.get(s.other.id);
+  s.h.runner.send(target.id, `[Sent by the agent in the thread "${sender.title}" (${sender.id.slice(0, 8)})]\n\nReplace it.`);
+  for (let i = 0; i < 5; i++) await tick();
+  const held = session.sent.at(-1)!.id!;
+  session.unstarted = () => [held];
+  assert.throws(() => s.h.runner.update({ threadId: target.id, permissionMode: 'full' }), /stop the turn/);
+  s.h.runner.interrupt(target.id, { byMike: true });
+  await tick();
+  session.result('interrupted', 0, undefined, { usage: { inputTokens: 0, outputTokens: 0 }, unreceived: [held], queuedTurns: 0 });
+  for (let i = 0; i < 5; i++) await tick();
+  const again = sessions().at(-1)!;
+  assert.match(again.sent.at(-1)?.text ?? '', /Replace it\./);
+  again.unstarted = () => [];
+  assert.equal(s.h.runner.update({ threadId: target.id, permissionMode: 'full' }).thread.permissionMode, 'full');
   s.sched.stop();
 });
 
