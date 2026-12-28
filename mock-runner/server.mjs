@@ -435,12 +435,17 @@ if (process.env.TB_MOCK_REVIEWERS) {
   settings.labPanel = [{ provider: 'codex', effort: 'high' }, { provider: 'opencode', model: 'google/gemini-4-neon', effort: 'high' }];
 }
 
+// TB_MOCK_SAID=off: thread search there to switch on in Settings.
+if (process.env.TB_MOCK_SAID === 'off') settings.experiments = [{ id: 'archiveSearch', name: 'Thread search', does: 'Finds threads by what was said in them.', on: false }];
+const saidOn = () => (settings.experiments ? settings.experiments[0].on : Boolean(process.env.TB_MOCK_SAID));
+
 /** threadId -> { summary, events: [], inProgress: Map(itemId -> {type,text}), timers: [] } */
 const threads = new Map();
 // A reconnect spec's deliberately unreadable list, without damaging its
 // transcripts or real summaries. No live runner implements this method.
 let summaryListOverride;
 loadFixtures();
+addSaidDemo();
 addFillers(fillerCount);
 addDemoPanels();
 addDemoPools();
@@ -575,7 +580,7 @@ function mockExperiments() {
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
     // What was said in the threads in the same search, with TB_MOCK_SAID (saidRequest).
-    ...(process.env.TB_MOCK_SAID ? ['archiveSearch'] : []),
+    ...(saidOn() ? ['archiveSearch'] : []),
   ];
 }
 
@@ -688,7 +693,8 @@ async function archiveRequest(method, p) {
 // search (docs/protocol/threads.md, "Searching what was said"): every word
 // whole, the last the start of one, in the newest event with them all. A
 // search with "partial" in it finds what the other words do and runs out of
-// time, and the first one with "stumble" fails, as in an update.
+// time, the first one with "stumble" fails, as in an update, and one with
+// "broken" always does.
 // TB_MOCK_SAID_MS slows every answer. `mock.said` says what was asked.
 const saidAsked = [];
 const SAID_WORD = /[\p{L}\p{N}]+/gu;
@@ -702,12 +708,39 @@ function saidText(e) {
   return undefined;
 }
 
+// A thread for it with what the demo ones haven't: another thread's message
+// under some work, and a reply, both too long to be parsed as they're drawn.
+function addSaidDemo() {
+  const like = threads.get('demo_tunnel');
+  if (!process.env.TB_MOCK_SAID || !like) return;
+  const id = 'demo_stock';
+  const events = [];
+  const push = (turnId, e) => events.push({ seq: events.length + 1, ts: new Date(Date.parse(like.summary.updatedAt) - 60_000 + events.length * 1000).toISOString(), threadId: id, turnId, ...e });
+  const lines = (n) => Array.from({ length: n }, (_, i) => `Shelf ${i + 1} has *all* of its boards, **counted twice**, and nothing on it is short.`).join('\n\n');
+  const work = (id) => {
+    for (const shelf of [1, 2, 3]) {
+      push('s0', { type: 'tool.call', itemId: `${id}_c${shelf}`, name: 'Bash', kind: 'command', title: `cat shelf-${shelf}.csv`, input: { command: `cat shelf-${shelf}.csv` } });
+      push('s0', { type: 'tool.result', itemId: `${id}_c${shelf}`, ok: true, text: `shelf ${shelf}: full`, truncated: false, images: [] });
+    }
+  };
+  push('s0', { type: 'user.message', text: "Count what's on the shelves and tell me what's short.", images: [] });
+  push('s0', { type: 'turn.started' });
+  work('first');
+  push('s0', { type: 'user.message', text: '[Sent by the agent in the thread "Order the timber" (a1b2c3d4)]\n\nThe walnut is on its way.\n\n' + lines(400), images: [] });
+  work('second');
+  push('s0', { type: 'assistant.text', itemId: 'stock_m', text: `${lines(1500)}\n\nOnly the brass hinges are short.\n\n${lines(1500)}` });
+  push('s0', { type: 'turn.completed', outcome: 'completed', durationMs: 42_000 });
+  const summary = { ...structuredClone(like.summary), id, title: 'Count the stock', preview: 'Counted.', lastSeq: events.length, lastSeenSeq: events.length };
+  threads.set(id, { ...like, summary, events, inProgress: new Map(), timers: [] });
+}
+
 async function saidRequest(p) {
   if (oldRunner) throw rpcError(-32601, 'Unknown method threads.said');
   const query = String(p.query ?? '').toLowerCase();
   saidAsked.push(query);
   await sleep(Number(process.env.TB_MOCK_SAID_MS ?? 60));
-  if (!process.env.TB_MOCK_SAID) return { threads: [], off: 'experiment' };
+  if (!saidOn()) return { threads: [], off: 'experiment' };
+  if (query.includes('broken')) throw rpcError(-32000, 'The search stopped.');
   if (query.includes('stumble') && saidAsked.filter((q) => q === query).length === 1) throw rpcError(-32000, 'The search stopped.');
   const words = (query.match(SAID_WORD) ?? []).filter((w) => w !== 'partial' && w !== 'stumble');
   const found = [];
@@ -1613,8 +1646,9 @@ let pendingRestart;
 // a stalled event loop does; `queueMs` answers threads.send at once but
 // starts its turn (and its user.message) that much later, as a message
 // queued behind a running turn is. closingMs delays a tick so an archive
-// can finish before the tick arrives. All 0 by default.
-let slow = { ms: 0, queueMs: 0, closingMs: 0 };
+// can finish before the tick arrives. settingsMs is settings.update's. All 0
+// by default.
+let slow = { ms: 0, queueMs: 0, closingMs: 0, settingsMs: 0 };
 let heldTaskWrites;
 // A send to another runner whose confirmation Convex loses (mock.unconfirmed),
 // answered as relay.ts does: 'arrives' shows it in the thread first, 'lost' doesn't.
@@ -1731,6 +1765,7 @@ async function handle(client, { id, method, params = {} }) {
     if (slow.closingMs > 0 && method === 'tasks.update' && params?.closing === true) {
       await new Promise((resolve) => setTimeout(resolve, slow.closingMs));
     }
+    if (slow.settingsMs > 0 && method === 'settings.update') await sleep(slow.settingsMs);
     if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update'].includes(method)) {
       await new Promise((resolve) => setTimeout(resolve, slow.ms));
     }
@@ -2341,6 +2376,8 @@ async function dispatch(client, method, p) {
       if (t.interrupt) t.interrupt();
       return {};
     }
+    case 'mock.deleteThread':
+      return dispatch(client, 'threads.delete', p);
     case 'mock.vanishOnUpdate':
       need(p.threadId).vanishOnUpdate = true;
       return {};
@@ -3922,7 +3959,7 @@ async function dispatch(client, method, p) {
       return { ok: true };
     }
     case 'mock.slow': {
-      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)), closingMs: Math.max(0, Number(p.closingMs ?? 0)) };
+      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)), closingMs: Math.max(0, Number(p.closingMs ?? 0)), settingsMs: Math.max(0, Number(p.settingsMs ?? 0)) };
       return slow;
     }
     case 'mock.unconfirmed': {

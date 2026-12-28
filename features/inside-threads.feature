@@ -82,3 +82,54 @@ Feature: Searching inside threads from the sidebar
   Scenario: A message that isn't in the thread any more is said to be gone
     When I open "Make uploads resume after a crash" at a message that's gone
     Then the thread says the message isn't there any more
+
+  @sidebar.search.inside @said
+  Scenario: A search that can't be made says so
+    When I search the threads for "broken chunks"
+    Then the search says the messages couldn't be searched
+
+  @sidebar.search.inside @said-off
+  Scenario: Switching thread search on in Settings looks for the words there
+    Given the runner takes 1500 ms to save a setting
+    When I search the threads for "chunks"
+    And I open Settings on "advanced"
+    And I press "Try Thread search" in Settings
+    Then "Make uploads resume after a crash" is inside threads, said by "Agent"
+
+  @sidebar.search.inside @said
+  Scenario: The down arrow goes to the message in the thread that's open already
+    When I open the thread "Make uploads resume after a crash"
+    And I type "atomically" in the thread search
+    And "Make uploads resume after a crash" is inside threads, said by "Agent"
+    And I press the down arrow
+    Then the thread is open at a message with "atomically" marked in it
+
+  @sidebar.search.inside @said
+  Scenario: The words half way down a very long reply are brought into view
+    When I search the threads for "hinges"
+    And I click "Count the stock" inside threads
+    Then the thread is open at a message with "hinges" marked in it
+    And the view is part of the way down the message
+
+  @sidebar.search.inside @said
+  Scenario: The words stay marked when a row above the message opens
+    When I search the threads for "walnut"
+    And I click "Count the stock" inside threads
+    Then the thread is open at a message with "walnut" marked in it
+    When I open the work above the message
+    Then "walnut" is still marked in it
+
+  @sidebar.search.inside @said @slow-said @archive
+  Scenario: Return waits for the messages rather than opening an archive session
+    When I type "resume chunk" in the thread search
+    And the archive has answered, with the messages still being searched
+    And I press Return in the thread search
+    Then nothing opens
+
+  @sidebar.search.inside @said @long-thread @slow-pages
+  Scenario: A thread deleted on the way to the message says it's gone
+    When I search the threads for "thing3"
+    And I click "A very long thread" inside threads
+    Then the thread says it's finding the message
+    When the open thread is deleted elsewhere
+    Then the thread says the message isn't there any more

@@ -228,8 +228,10 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   if (pickle.tags.some((t) => t.name === '@slow-archive')) process.env.TB_MOCK_ARCHIVE_MS = '2500';
   else delete process.env.TB_MOCK_ARCHIVE_MS;
   // What was said in the threads, in the same search: the thread search
-  // experiment on, its answers slow with @slow-said.
+  // experiment on (off, to switch on in Settings, with @said-off), its
+  // answers slow with @slow-said.
   if (pickle.tags.some((t) => t.name === '@said')) process.env.TB_MOCK_SAID = '1';
+  else if (pickle.tags.some((t) => t.name === '@said-off')) process.env.TB_MOCK_SAID = 'off';
   else delete process.env.TB_MOCK_SAID;
   if (pickle.tags.some((t) => t.name === '@slow-said')) process.env.TB_MOCK_SAID_MS = '2500';
   else delete process.env.TB_MOCK_SAID_MS;

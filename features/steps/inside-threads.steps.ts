@@ -1,10 +1,10 @@
 // Searching inside threads from the sidebar (features/inside-threads.feature).
-import { Then, When } from '@cucumber/cucumber';
+import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 type Hit = { threadId: string; title: string; who: string | null; line: string; when: string | null; marked: string[] };
-type Inside = { shown: boolean; searching: boolean; partial: boolean; hits: Hit[] };
+type Inside = { shown: boolean; searching: boolean; partial: boolean; failed: boolean; hits: Hit[] };
 
 const inside = (d: unknown): Inside | undefined => (d as { sidebar?: { inside?: Inside } }).sidebar?.inside;
 const hit = (d: unknown, title: string): Hit | undefined => inside(d)?.hits.find((h) => h.title === title);
@@ -78,4 +78,56 @@ When("I open {string} at a message that's gone", async function (this: Threadbea
 
 Then("the thread says the message isn't there any more", async function (this: ThreadbearWorld) {
   await this.until('that the message is gone', (d) => d.transcript.seek === 'gone' && !d.transcript.found);
+});
+
+Then("the search says the messages couldn't be searched", async function (this: ThreadbearWorld) {
+  await this.until("that the messages couldn't be searched", (d) => inside(d)?.shown === true && inside(d)?.failed === true, 10_000);
+});
+
+Given('the runner takes {int} ms to save a setting', async function (this: ThreadbearWorld, ms: number) {
+  await this.app.do({ cmd: 'mock', method: 'slow', params: { settingsMs: ms } });
+});
+
+// Put a third of the way down, so what's above it shows until the view goes on.
+Then('the view is part of the way down the message', async function (this: ThreadbearWorld) {
+  await this.until('nothing above the message on screen, nor its end', (d) => {
+    const { found, rows } = d.transcript;
+    const at = rows.findIndex((r) => r.id === found?.row);
+    return at > 0 && Boolean(rows[at].onScreen) && !rows[at - 1].onScreen && !d.transcript.atBottom;
+  });
+});
+
+When('I open the work above the message', async function (this: ThreadbearWorld) {
+  const { found, rows } = (await this.app.dump()).transcript;
+  const above = rows.slice(0, rows.findIndex((r) => r.id === found?.row)).findLast((r) => r.kind === 'group');
+  assert.ok(above, 'a group above the message');
+  await this.app.do({ cmd: 'expand', row: above.id });
+  await this.until('the group open', (d) => d.transcript.rows.find((r) => r.id === above.id)?.expanded === true);
+});
+
+Then('{string} is still marked in it', async function (this: ThreadbearWorld, word: string) {
+  // Drawn again since, not as it was a moment ago.
+  await new Promise((done) => setTimeout(done, 500));
+  const { found } = (await this.app.dump()).transcript;
+  assert.ok(found?.marked.includes(word), `"${word}" marked`);
+  // Not one left behind, marked, for where the row was before.
+  assert.equal(found?.messagePages, 1);
+});
+
+When('the archive has answered, with the messages still being searched', async function (this: ThreadbearWorld) {
+  await this.until("the archive's sessions, and the messages being searched", (d) => {
+    const { archive } = (d as unknown as { sidebar: { archive?: { hits?: unknown[] | null } } }).sidebar;
+    return Boolean(archive?.hits?.length) && inside(d)?.searching === true;
+  });
+});
+
+Then('nothing opens', async function (this: ThreadbearWorld) {
+  await new Promise((done) => setTimeout(done, 500));
+  const d = await this.app.dump();
+  assert.deepEqual([d.selection?.id ?? null, (d as { archivePage?: unknown }).archivePage ?? null], [null, null]);
+});
+
+When('the open thread is deleted elsewhere', async function (this: ThreadbearWorld) {
+  const id = (await this.app.dump()).selection?.id;
+  await this.app.do({ cmd: 'mock', method: 'deleteThread', params: { threadId: id } });
 });

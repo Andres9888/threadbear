@@ -156,7 +156,7 @@ export type Dump = {
     /** The row lit up for a moment, by id (GPUI only): a work link's step. */
     lit?: string | null;
     /** The message a search opened the thread at (GPUI only): its row, the search's words marked in it, and whether Go to latest is up. */
-    found?: { row: string; marked: string[]; latest: boolean } | null;
+    found?: { row: string; marked: string[]; messagePages: number; latest: boolean } | null;
     /** Where opening it at a message has got to (GPUI only): "finding", or why it stopped short, "further", "failed" or "gone". */
     seek?: string | null;
     rows: Row[];
