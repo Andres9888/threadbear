@@ -11,7 +11,9 @@
 //   view is cancelled before it starts, so nothing reaches the network.
 //   A token per view keeps two previews' files apart, as the Swift app's did.
 // - Its main frame shows that page and nothing else: no link, form, refresh or
-//   script takes it anywhere. A frame inside it may be its own origin (which
+//   script takes it anywhere. A web link a person clicks goes to the app,
+//   which shows its whole address and asks before the browser opens it
+//   (panel_rules::page_leaves, the open gate's open_from_page). A frame inside it may be its own origin (which
 //   serves only the page and its assets) or the page's own about:blank or
 //   srcdoc; a data: html frame only while scripts are off.
 // - No picture reaches Chromium as a file or a page holds it (Daybreak 238):

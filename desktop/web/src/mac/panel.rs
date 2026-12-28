@@ -110,6 +110,11 @@ impl Shared {
     /// A page for the browser, one for each click and at most one a second
     /// from this panel; any more are dropped without a word (`LeaveGate`).
     fn leave(&self, url: String) {
+        self.send_once_a_click(Event::Leave(url));
+    }
+
+    /// Sends `event` if the page may send one now.
+    fn send_once_a_click(&self, event: Event) {
         // SAFETY: the address is 0 until open stores the page's NSView, and
         // the shim returns 0 for null. Handlers run on Chromium's UI thread,
         // the main thread here. It relies on no handler running after the
@@ -121,7 +126,7 @@ impl Shared {
             .lock()
             .is_ok_and(|mut gate| gate.allow(std::time::Instant::now(), inputs));
         if allowed {
-            self.send(Event::Leave(url));
+            self.send(event);
         }
     }
 
@@ -223,12 +228,19 @@ fn settings_and_client(kind: &Kind, shared: &Arc<Shared>) -> (BrowserSettings, C
                 databases_deprecated: State::DISABLED,
                 ..Default::default()
             };
+            let on_link: super::preview::OnLink = {
+                let shared = shared.clone();
+                Arc::new(move |url| shared.send_once_a_click(Event::Ask(url)))
+            };
             let client = PreviewClient::new(
-                super::preview::PreviewRequests::new(preview.clone()),
-                super::preview::PreviewLife::new({
-                    let shared = shared.clone();
-                    std::sync::Arc::new(move |why: &str| shared.fail_calls(why))
-                }),
+                super::preview::PreviewRequests::new(preview.clone(), on_link.clone()),
+                super::preview::PreviewLife::new(
+                    {
+                        let shared = shared.clone();
+                        std::sync::Arc::new(move |why: &str| shared.fail_calls(why))
+                    },
+                    on_link,
+                ),
                 PanelLoads::new(shared.clone()),
                 PanelDisplay::new(shared.clone()),
                 super::sealed::NoMenu::new(),

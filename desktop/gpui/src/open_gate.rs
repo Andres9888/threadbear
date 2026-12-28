@@ -164,6 +164,20 @@ pub(crate) fn open_link(url: &str, origin: Origin, cwd: &str, cx: &mut App) {
     }
 }
 
+/// A link clicked in a local page shown in the app (a Live page, an HTML
+/// preview): the browser, only once Mike has seen the whole address and said
+/// yes. The page is sealed off from the internet, and its scripts could put
+/// what they hold in a link, so none opens on a click alone.
+pub(crate) fn open_from_page(url: &str, cx: &mut App) {
+    let Some(web) = policy::page_link(url) else {
+        refuse(policy::link_refusal(url, 300), cx);
+        return;
+    };
+    ask(policy::page_link_question(&web), cx, move |cx, _| {
+        open_web_page(&web, cx)
+    });
+}
+
 /// A web page in one of Chrome's profiles, for a web link's "Open in Chrome:
 /// <profile>" (ChromeProfiles.open). A second Chrome started with
 /// `--profile-directory` hands the page to the running one and quits, which

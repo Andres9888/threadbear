@@ -588,6 +588,7 @@ impl WebPanels {
                 }
                 crate::open_gate::open_web(&url, cx);
             }
+            PanelEvent::Ask(url) => crate::open_gate::open_from_page(&url, cx),
             PanelEvent::LinkRedirected => {
                 self.forget(key);
                 self.failed.insert(

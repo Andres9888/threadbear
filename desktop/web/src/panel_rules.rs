@@ -8,6 +8,8 @@
 pub enum Event {
     /// A link, form or new window to another site, for the app to open.
     Leave(String),
+    /// A link clicked in a local page (`page_leaves`), for the app to ask about.
+    Ask(String),
     /// A link redirects off site. Offer the browser instead of a blank view.
     LinkRedirected,
     /// Loading started or stopped, going back became possible or not, or the
@@ -168,6 +170,18 @@ pub fn popup(url: &str, home: &str, convex: bool, gesture: bool) -> Popup {
     }
 }
 
+/// Whether a local page's navigation or new window to `url` is a link for the
+/// app to ask about: a person's click, to a web address that isn't a
+/// preview's own. Nothing loads in the view either way (preview_rules.rs).
+pub fn page_leaves(url: &str, gesture: bool, redirect: bool) -> bool {
+    gesture
+        && !redirect
+        && site(url).is_some_and(|site| {
+            let host = site.rsplit_once(':').map_or("", |(before, _)| before);
+            !host.trim_end_matches('.').ends_with(".threadbear.invalid")
+        })
+}
+
 /// Chromium's permission for a public page to talk to this Mac's own
 /// address, 127.0.0.1 (CEF_PERMISSION_TYPE_LOOPBACK_NETWORK; mac/panel.rs
 /// checks the two agree).
@@ -225,6 +239,27 @@ impl LeaveGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_pages_link_is_asked_about_only_when_a_person_clicks_it() {
+        let link = "https://www.netflix.com/title/80049832";
+        assert!(page_leaves(link, true, false));
+        assert!(!page_leaves(link, false, false), "a script's own");
+        assert!(!page_leaves(link, true, true), "a redirect");
+        for not_a_link in [
+            "https://abc.preview.threadbear.invalid/other.html",
+            "https://ABC.preview.threadbear.invalid./other.html",
+            "https://pictures.threadbear.invalid/x/0",
+            "file:///etc/passwd",
+            "mailto:a@example.com",
+            "javascript:alert(1)",
+            "about:blank",
+            "data:text/html,hi",
+            "",
+        ] {
+            assert!(!page_leaves(not_a_link, true, false), "{not_a_link}");
+        }
+    }
 
     #[test]
     fn only_a_local_convex_dashboard_may_reach_this_mac() {
