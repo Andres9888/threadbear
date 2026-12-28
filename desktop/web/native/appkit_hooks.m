@@ -257,11 +257,16 @@ void tb_view_remove(void *nativeView) {
 // held down counts once. A press from VoiceOver isn't counted, as AppKit
 // never sees it. Weak keys: a page's view going takes its count with it.
 static NSMapTable<NSView *, NSNumber *> *g_inputs;
-// Whether each view's last was a click, not a key: a local page's link is only
-// asked about on a click (mac/panel.rs, `Shared::ask`).
+// Whether the last thing a person did in the app was press in this view: a
+// click, or Return, which presses a link that has the keyboard. Anything done
+// elsewhere since clears it. A local page's link is only asked about then
+// (mac/panel.rs, `Shared::ask`).
 static NSMapTable<NSView *, NSNumber *> *g_clicked;
 
 static void tb_note_input(NSView *view, BOOL click) {
+  for (NSView *watched in g_clicked.keyEnumerator.allObjects) {
+    [g_clicked setObject:@(click && [view isDescendantOf:watched]) forKey:watched];
+  }
   if (!view) {
     return;
   }
@@ -274,7 +279,6 @@ static void tb_note_input(NSView *view, BOOL click) {
   }
   for (NSView *watched in under) {
     [g_inputs setObject:@([[g_inputs objectForKey:watched] unsignedLongLongValue] + 1) forKey:watched];
-    [g_clicked setObject:@(click) forKey:watched];
   }
 }
 
@@ -291,7 +295,7 @@ void tb_view_watch_input(void *nativeView) {
           return event;
         }
         NSResponder *responder = window.firstResponder;
-        tb_note_input([responder isKindOfClass:[NSView class]] ? (NSView *)responder : nil, NO);
+        tb_note_input([responder isKindOfClass:[NSView class]] ? (NSView *)responder : nil, event.keyCode == 36 || event.keyCode == 76);
       } else if (window.contentView) {
         // hitTest takes a point in the view's superview's coordinates.
         NSView *content = window.contentView;
@@ -305,6 +309,7 @@ void tb_view_watch_input(void *nativeView) {
   NSView *view = (__bridge NSView *)nativeView;
   if (view && ![g_inputs objectForKey:view]) {
     [g_inputs setObject:@0 forKey:view];
+    [g_clicked setObject:@NO forKey:view];
   }
 }
 

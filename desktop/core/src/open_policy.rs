@@ -2123,15 +2123,17 @@ pub fn page_link(url: &str) -> Option<String> {
     let LinkKind::Web(web) = link_kind(url) else {
         return None;
     };
-    (!page_link_authority(&web).contains('@')).then_some(web)
+    let authority = page_link_authority(&web);
+    (!authority.is_empty() && !authority.contains(['@', '\\'])).then_some(web)
 }
 
-/// `https://a.b:8443/x` is on `a.b:8443`. A backslash ends it too, as a
-/// browser reads one as a slash.
+/// `https://a.b:8443/x` is on `a.b:8443`. A browser ends it at a backslash and
+/// the Mac doesn't, so `page_link` refuses one with a backslash in it rather
+/// than name a site one of them wouldn't open.
 fn page_link_authority(web: &str) -> &str {
     web.split_once("://")
         .map_or("", |(_, rest)| rest)
-        .split(['/', '\\', '?', '#'])
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or("")
 }
@@ -2182,7 +2184,7 @@ mod tests {
         assert_eq!(q.title, "Open www.netflix.com in your browser?");
         assert!(q.detail.ends_with(web) && q.always.is_none());
         assert_eq!(
-            page_link_question("http://localhost:3000\\@x/").title,
+            page_link_question("http://localhost:3000/x").title,
             "Open localhost:3000 in your browser?"
         );
         let long = format!("https://example.com/{}", "a".repeat(MAX_ASK_LINK));
@@ -2190,6 +2192,8 @@ mod tests {
             // Reads as Netflix's, and isn't.
             "https://www.netflix.com@evil.example/title/1",
             "https://user:pass@evil.example/",
+            "https://www.netflix.com\\@evil.example/",
+            "https://\\evil.example",
             // Not all of it could be seen.
             long.as_str(),
             "https://example.com/a b",

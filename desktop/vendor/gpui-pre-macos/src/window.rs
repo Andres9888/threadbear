@@ -1745,7 +1745,11 @@ impl PlatformWindow for MacWindow {
             .rev()
             .find(|(_, label)| !label.is_cancel())
             .map(|(ix, _)| ix)
-            .filter(|&ix| ix > 0);
+            .filter(|&ix| ix > 0)
+            // Threadbear: with just Cancel and a yes there's no middle button
+            // to reach, and a space typed as a Critical alert comes up must
+            // not press the yes.
+            .filter(|_| !(matches!(level, PromptLevel::Critical) && answers.len() == 2));
 
         let alert = NSAlert::new(self.1);
         alert.setAlertStyle(match level {
@@ -1786,7 +1790,11 @@ impl PlatformWindow for MacWindow {
 
         let block = RcBlock::new(move |answer: NSInteger| {
             if let Some(done_tx) = done_tx.take() {
-                let _ = done_tx.send(answer.try_into().unwrap());
+                // Threadbear: a sheet ended with its window gives a negative
+                // code, no button's. Dropping the sender says there's no answer.
+                if let Ok(answer) = usize::try_from(answer) {
+                    let _ = done_tx.send(answer);
+                }
             }
         });
 

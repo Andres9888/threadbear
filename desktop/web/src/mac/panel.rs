@@ -114,10 +114,11 @@ impl Shared {
         self.send_once_a_click(Event::Leave(url));
     }
 
-    /// A local page's link, for the app to ask about: only while a click was
-    /// the last thing done in the page. Typing gives a script leave to open a
-    /// window too, and the question would come up under the person's fingers,
-    /// where a space presses its yes (Codex's review, 28 Dec).
+    /// A local page's link, for the app to ask about: only while a click (or
+    /// Return) in the page is the last thing the person did. Typing gives a
+    /// script leave to open a window too, and one can hold a click back till
+    /// they're typing somewhere else, so the question would come up under
+    /// their fingers (Codex's and Gemini's reviews, 28 Dec).
     fn ask(&self, url: String) {
         // SAFETY: as in `send_once_a_click`; the shim returns false for null.
         let clicked = unsafe {

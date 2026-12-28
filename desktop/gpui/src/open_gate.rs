@@ -205,11 +205,32 @@ pub(crate) fn open_from_page(url: &str, cx: &mut App) {
         refuse(policy::link_refusal(url, 300), cx);
         return;
     };
+    // One at a time, however many pages are open: more would queue up behind it.
+    if PAGE_ASKING.replace(true) {
+        return;
+    }
+    let up = PageAsking;
     // Straight to the browser, never an agent's tab (`open_web_page`), which
     // may have moved on from the address that was shown.
     ask(policy::page_link_question(&web), cx, move |cx, _| {
+        let _up = up;
         system_open(&web, cx)
     });
+}
+
+thread_local! {
+    /// Whether a page's link is being asked about.
+    static PAGE_ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held by the question's yes, which goes when the question does, whatever
+/// the answer.
+struct PageAsking;
+
+impl Drop for PageAsking {
+    fn drop(&mut self) {
+        PAGE_ASKING.set(false);
+    }
 }
 
 /// A web page in one of Chrome's profiles, for a web link's "Open in Chrome:
@@ -1334,7 +1355,9 @@ pub(crate) fn reveal(path: &str, origin: Origin, cx: &mut App) {
 /// The question as an alert over the app's window, Cancel first so Return is
 /// no; `yes` runs only on a yes button, told whether it was the one that
 /// remembers (`Question::always`). That one sits between Cancel and Open, so
-/// the key focus GPUI gives the last button is on Open, never on Always.
+/// the key focus GPUI gives the last button is on Open, never on Always. With
+/// only the two, a Critical alert keeps the focus on Cancel, so a space typed
+/// as it comes up is a no.
 /// Critical, as only that style draws the caution sign (Warning draws nothing
 /// on a sheet, so it looked like any other question; Mike, 19 Nov). Asked
 /// once the click that led here has finished, as the window is busy with it

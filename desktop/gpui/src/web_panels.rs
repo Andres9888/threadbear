@@ -588,7 +588,12 @@ impl WebPanels {
                 }
                 crate::open_gate::open_web(&url, cx);
             }
-            PanelEvent::Ask(url) => crate::open_gate::open_from_page(&url, cx),
+            // Never for a page kept out of sight: its scripts still run.
+            PanelEvent::Ask(url) => {
+                if self.page(key).is_some_and(|p| !p.hidden()) {
+                    crate::open_gate::open_from_page(&url, cx);
+                }
+            }
             PanelEvent::LinkRedirected => {
                 self.forget(key);
                 self.failed.insert(
