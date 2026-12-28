@@ -740,6 +740,14 @@ pub(crate) fn idle_seconds() -> f64 {
     0.
 }
 
+/// A drag, or the button held (a selection being made).
+fn mouse_held(cx: &App) -> bool {
+    rules::mouse_held(
+        cx.has_active_drag() || crate::reply_links::left_held(),
+        idle_seconds(),
+    )
+}
+
 impl Threadbear {
     /// From the app's start: only the installed app follows main.
     pub(crate) fn start_updater(&mut self, cx: &mut Context<Self>) {
@@ -1239,8 +1247,7 @@ impl Threadbear {
     fn under_way(&self, cx: &App) -> bool {
         crate::terminal::holds_a_restart(cx)
             || crate::web_panels::holds_a_restart(cx)
-            || cx.has_active_drag()
-            || crate::reply_links::left_held()
+            || mouse_held(cx)
             || self.swipe_nav.under_way()
             || self.sidebar.gestures.under_way()
             || self.sidebar.section_drag.under_way()
@@ -1306,8 +1313,7 @@ impl Threadbear {
         if crate::web_panels::holds_a_restart(cx) {
             return s("a panel's page has been left alone for a minute");
         }
-        if cx.has_active_drag()
-            || crate::reply_links::left_held()
+        if mouse_held(cx)
             || self.swipe_nav.under_way()
             || self.sidebar.gestures.under_way()
             || self.sidebar.section_drag.under_way()

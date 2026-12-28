@@ -660,6 +660,14 @@ pub struct RestartMoment {
     pub idle_for: f64,
 }
 
+/// Whether a drag or a held button holds a restart: only while there's been
+/// input lately, like the swipes', so a release the app never heard of can't
+/// hold the update off for good (28 Dec: one did for hours, with nobody at
+/// the Mac and no button down).
+pub fn mouse_held(held: bool, idle_for: f64) -> bool {
+    held && idle_for < 30.
+}
+
 /// Whether to restart on its own to take a staged build: nothing typed would
 /// be lost, nothing under way would be cut off, the threads are in, and Mike
 /// isn't in the app (another app is in front) or hasn't touched it for
@@ -1289,6 +1297,14 @@ mod tests {
             idle_for: AUTO_RESTART_IDLE_SECONDS,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_release_that_never_came_does_not_hold_the_update_for_good() {
+        assert!(mouse_held(true, 0.));
+        assert!(mouse_held(true, 29.));
+        assert!(!mouse_held(true, 30.));
+        assert!(!mouse_held(false, 0.));
     }
 
     #[test]
