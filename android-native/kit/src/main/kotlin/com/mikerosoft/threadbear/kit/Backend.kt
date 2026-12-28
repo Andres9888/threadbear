@@ -71,7 +71,7 @@ class PhoneBackend(
 
     /**
      * Makes a change the reader asked for, if there's a connection or one
-     * comes in a few seconds. Without one the Convex client says a mutation
+     * comes in time. Without one the Convex client says a mutation
      * failed but keeps it, and sends it later: so it's never given one, and
      * what's said to have failed hasn't gone and won't.
      */
@@ -519,8 +519,12 @@ class PhoneBackend(
     }
 
     companion object {
-        /** How long a change waits for a connection: a blip, or the app just back on screen. */
-        private const val BLIP_MS = 5_000L
+        /**
+         * How long a change waits for a connection: a blip, or the app just back
+         * on screen. The Convex client can take more than five seconds to be back
+         * after a gap of three. Under PendingCommand.DEADLINE_MS, with time to go.
+         */
+        private const val BLIP_MS = 15_000L
 
         /**
          * Uncached HTTP `POST <deploymentUrl>/api/query` directly to Convex,

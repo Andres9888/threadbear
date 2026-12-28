@@ -77,7 +77,7 @@ class TasksStoreTest {
         p.server.connected.value = false
         p.store.notFinished(p.shown(1)); runCurrent()
         assertFalse(task(1).id in p.state.finished)
-        advanceTimeBy(6_000)
+        advanceTimeBy(16_000)
         assertTrue(task(1).id in p.state.finished)
         assertNotNull(p.state.editNote)
         p.server.connected.value = true; runCurrent()

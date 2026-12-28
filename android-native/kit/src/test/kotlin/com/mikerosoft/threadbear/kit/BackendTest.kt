@@ -56,7 +56,7 @@ class BackendTest {
     @Test fun aCommandWaitsOutABlipAndGoesOnce() = runTest {
         val t = FakeTransport().apply { connected.value = false }
         launch { assertEquals("cmd1", PhoneBackend(t, "x").update("t1", ThreadChange.Archive)) }
-        advanceTimeBy(3_000)
+        advanceTimeBy(12_000)
         assertEquals(0, t.calls.size)
         t.connected.value = true
         advanceUntilIdle()
