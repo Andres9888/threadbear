@@ -149,7 +149,9 @@ words like any command's, with `{port}` where it's told its port, and the panel'
 {
   "icon": "arrow.triangle.branch", "color": "green",
   "about": "Lists every worktree beside your thread and marks the ones with work to land.",
-  "use": [{ "icon": "sidebar.right", "text": "Open Worktrees on the right of a thread" }],
+  "pictures": [{ "file": "pictures/beside-a-thread.png", "text": "Worktrees beside a thread" }],
+  "use": [{ "text": "Open **Worktrees** on the right of a thread" }],
+  "how": ["It reads `git worktree list` every few minutes while a thread shows it."],
   "sample": { "worktrees": { "summary": "2 with work not on main", "items": [{ "title": "fix-login", "detail": "3 ahead of main", "tone": "attention" }] } }
 }
 ```
@@ -159,11 +161,30 @@ words like any command's, with `{port}` where it's told its port, and the panel'
   a tick, a cross, a warning, a shield, a padlock or the like, or one of Threadbear's own
   (`task.`, `bear.`), which would look like Threadbear vouching for it: it's left out, and
   `tb plugin check` says so.
-- `about` is a paragraph, at most 600 characters. `use` is how it's used, at most three
-  lines of 140 characters.
-- `sample` gives a panel, by its id, made-up rows for the picture of it in a thread: at
+- `pictures` are screenshots, at most four, each with what it shows in at most 140
+  characters: a big one, and the rest small under it to swap in. A still PNG, JPEG or WebP
+  in the plugin's own folder, named as one, at most 1 MB, 16 million pixels and 8,192 on a side, and no
+  two the same file. The runner looks at each and sends `{ path, width, height, text }`, with
+  `path` where it is on this computer.
+- `about` is what it's for: a paragraph, at most 600 characters. `use` is how it's used:
+  at most three steps of 140 characters. `how` is how it works: at most three paragraphs
+  of 400 characters. In all three, `` `code` `` and `**bold**` are drawn so, and nothing
+  else is markup.
+- `sample` gives a panel, by its id, made-up rows for the picture of it in a thread that's
+  drawn where there are no `pictures` (and by a Threadbear from before those): at
   most eight, with `title`, `detail`, `trailing`, `section`, `icon` and `tone`, and a
   `summary` and `badge`. A link, a file or a switch in one is dropped.
+
+One from the directory has no `pictures` until its files are here, which is once you open
+its page (`plugins.look`): the list itself has only its words. An icon in a line of `use` was drawn beside it before 28 Dec
+2026, and isn't now.
+
+A plugin in a clone has `repoAt` beside its `page`, `{ name, url }`: the GitHub repo its
+folder was cloned from, with the folder's own page on it. It's read from the `origin` in the
+clone's own `.git/config`, never from what the plugin says. It's a link, not a name to go
+by: a folder you unzipped can say any repo there. A `.git` that's a file or a link, as a
+worktree's is, gives none: it could name one of your private repos. Nor does a home folder
+that's kept in git, for what's under it, or one from the directory, which has its own link.
 
 It's read as data, at most 64 KB, as plain text. A part that can't be used is left out,
 and a page that can't be read is a plain page: neither turns the plugin off, and `tb
@@ -431,7 +452,8 @@ waiting?: { digest: string; version?: string; later?: true };   // a version tha
 held?: { digest: string; version?: string };      // one you went back from
 versions?: { digest: string; version?: string; at: number; how: 'you' | 'itself' | 'back'; running?: boolean; gone?: boolean }[]; // newest first, 10 at most; gone: can't go back to it
 readProblem?: string;         // its last read failed: why
-page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, use?: { icon?, text }[], sample?: { panel, title, icon?, badge?, summary?, items }[] }
+repoAt?: { name: string; url: string };   // "The page": the GitHub repo its folder was cloned from
+page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, pictures?: { path, width, height, text }[], use?: { icon?, text }[], how?: string[], sample?: { panel, title, icon?, badge?, summary?, items }[] }
 ```
 
 `detail` says in a few words how it comes to do anything (`reads while it's open`,
@@ -439,7 +461,7 @@ page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, u
 doesn't know.
 
 `suggested`: `{ repo, repoName, own?, projects?, everywhere?, path, dir, why?, name, title?, version?, description?,
-access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, digest?, problem? }[]`, from
+access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, repoAt?, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of the repos your threads
 are in (not archived ones) and your projects have, without the ones already added:
 

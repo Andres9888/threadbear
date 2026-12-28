@@ -201,14 +201,24 @@ The user decides from its page, so write that too. `tb plugin new` makes one to 
 
 - `description` in `plugin.json` is the line under its name: what they get, not how it works
   ("See which worktrees still have work that isn't on main").
-- `about` is a short paragraph on when it helps. `use` is up to three lines on using it,
-  starting with where to find it ("Open Worktrees on the right of a thread"), each with an
-  `icon`. Not a tick, a cross or a warning: those are Threadbear's to give.
-- `sample` is made-up rows for the picture of it in a thread. Make them look real, but never
-  copy real ones: names, numbers and paths there are public if the repo is.
+- `pictures` come first on the page: one to four screenshots, the best first, each with a few
+  words on what it shows ("The order screen in Storybook, beside the thread changing it").
+  Take them of it working, at about 1600 pixels wide, all the same shape, with made-up names
+  in them. `.png`, `.jpg` or `.webp`, up to 1 MB each, kept in the plugin's folder.
+- `about` is what it's for: a short paragraph on when it helps. `use` is up to three steps,
+  starting with where to find it ("Open **Worktrees** on the right of a thread"). `how` is how
+  it works, in up to three short paragraphs: what it runs or reads, when, and when it stops.
+  In all three, `` `code` `` and `**bold**` are the only markup.
+- `sample` is made-up rows for the drawing of it in a thread, which is there until it has
+  pictures. Make them look real, but never copy real ones: names, numbers and paths there are
+  public if the repo is. The same goes for the pictures.
 - `icon` and `color` are its tile. Pick a symbol for what it's about. One this app doesn't
   have is drawn as a box.
 - Leave out what it's allowed to do and how it updates. Threadbear says that itself.
+
+Keep it in a public repo of its own when others might use it or want to improve it: whoever adds
+it clones that and adds the folder, and its page has **See it on GitHub** and **Suggest a change**.
+[threadbear-storybook](https://github.com/mikecann/threadbear-storybook) is one to copy.
 
 ## Old and new Threadbears
 
@@ -217,6 +227,8 @@ The user decides from its page, so write that too. `tb plugin new` makes one to 
   that lacks one turns off that part and says why. Without `needs`, unknown extras are
   ignored.
 - In a script, look in `features` before using something newer.
+- A Threadbear from before 28 Dec 2026 shows no `pictures` or `how`, and the `**` and backticks
+  of the rest as you typed them.
 
 ## Not yet
 

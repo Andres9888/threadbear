@@ -49,6 +49,24 @@ Feature: Plugins
     And the plugin's page has "What it can do"
     And the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem, Walkies stats | Off: Dev server | Suggested: Storybook, Release tools"
 
+  @plugins.pictures @plugins
+  Scenario: A plugin's screenshots come first, one big and the rest to swap in
+    When I open the Plugins page
+    And I pick the plugin "Worktrees"
+    Then the plugin's page shows "Worktrees beside a thread" big, of 2 screenshots
+    And the plugin's page says "Open **Worktrees** on the right of a thread"
+    And the plugin's page says "It reads `git worktree list` and each branch, and changes nothing."
+    When I click the plugin's screenshot "The ones with work left are marked"
+    Then the plugin's page shows "The ones with work left are marked" big, of 2 screenshots
+    When I click the plugin's big screenshot
+    Then the viewer shows picture 2 of 2 "threadbear.png"
+    When I press Escape in the viewer
+    Then the viewer is closed
+    When I pick the plugin "Walkies stats"
+    And I pick the plugin "Worktrees"
+    Then the plugin's page shows "Worktrees beside a thread" big, of 2 screenshots
+    And the plugin's page links to the repo "northwind-labs/worktrees"
+
   @plugins.detail @plugins
   Scenario: Cancelling turns nothing on
     When I open the Plugins page

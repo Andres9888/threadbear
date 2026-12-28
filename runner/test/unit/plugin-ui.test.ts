@@ -12,6 +12,7 @@ import { createLogger } from '../../src/log.ts';
 import { isLocalPath } from '../../src/platform.ts';
 import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
+import { pluginRepo } from '../../src/plugin-repo.ts';
 import { PluginServers } from '../../src/plugin-servers.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
 import { Projects } from '../../src/projects.ts';
@@ -815,6 +816,126 @@ test("a page that can't be used never stops the plugin, and nothing in it can lo
   }
   const long = pageOf(t.dir, { about: 'y'.repeat(900), use: Array.from({ length: 9 }, (_, i) => ({ text: `${i}` })), sample: { p: { items: Array.from({ length: 50 }, (_, i) => ({ title: `${i}` })) } } }).page!;
   assert.deepEqual([long.about!.length, long.use!.length, long.sample![0]!.items.length], [600, 3, 8]);
+});
+
+// A picture's header, which is all the runner reads of one.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const pngOf = (width: number, height: number) => { const b = Buffer.from(PNG); b.writeUInt32BE(width, 16); b.writeUInt32BE(height, 20); return b; };
+
+test('its page has screenshots of its own, each looked at first, and how it works', () => {
+  const t = setup('page-pictures');
+  const put = (name: string, bytes: Buffer | string) => { fs.mkdirSync(path.join(t.dir, 'pictures'), { recursive: true }); fs.writeFileSync(path.join(t.dir, 'pictures', name), bytes); };
+  put('whole.png', pngOf(1440, 900));
+  put('huge.png', pngOf(8000, 8000));
+  put('big.png', Buffer.concat([PNG, Buffer.alloc(1024 * 1024)]));
+  put('page.png', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  for (const name of ['moves.gif', 'gif.png']) put(name, Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+  put('whole', pngOf(1440, 900));
+  fs.writeFileSync(path.join(t.root, 'outside.png'), PNG);
+  const p = pageOf(t.dir, { pictures: [{ file: 'pictures/whole.png', text: ' It\u202e beside a\nthread ', url: 'https://a.com/x.png' }], how: ['Reads `git log`.', 'And\n**that** is all.'] });
+  const real = fs.realpathSync(t.dir);
+  assert.deepEqual(p.page, { how: ['Reads `git log`.', 'And **that** is all.'], pictures: [{ path: path.join(real, 'pictures', 'whole.png'), width: 1440, height: 900, text: 'It beside a thread' }] });
+  assert.equal(p.pageProblems, undefined);
+  const bad: [unknown, RegExp][] = [
+    ['x', /pictures is a list/],
+    [['pictures/whole.png'], /names its file/],
+    [[{ file: 'pictures/whole.png' }], /needs its text/],
+    [[{ file: '../outside.png', text: 'x' }], /isn't a path in the plugin/],
+    [[{ file: path.join(t.root, 'outside.png'), text: 'x' }], /isn't (?:a path )?in the plugin/],
+    [[{ file: 'https://a.com/x.png', text: 'x' }], /isn't (?:a path )?in the plugin/],
+    [[{ file: 'pictures/none.png', text: 'x' }], /isn't in the plugin/],
+    [[{ file: 'pictures/huge.png', text: 'x' }], /16 million pixels/],
+    [[{ file: 'pictures/big.png', text: 'x' }], /can't be read/],
+    [[{ file: 'pictures/page.png', text: 'x' }], /isn't a PNG, JPEG or WebP/],
+    [[{ file: 'pictures/gif.png', text: 'x' }], /isn't a PNG, JPEG or WebP/],
+    [[{ file: 'pictures/moves.gif', text: 'x' }], /isn't named as a/],
+    [[{ file: 'pictures/whole', text: 'x' }], /isn't named as a/],
+  ];
+  for (const [pictures, why] of bad) {
+    const b = pageOf(t.dir, { pictures });
+    assert.equal(b.page, undefined, JSON.stringify(pictures));
+    assert.match(b.pageProblems!.join(' '), why);
+    assert.ok(b.valid && !b.ui!.problem && b.digest, 'the plugin still works');
+  }
+  // One seen before is only looked at again once it's changed.
+  const one = { pictures: [{ file: 'pictures/whole.png', text: 'x' }] };
+  put('whole.png', pngOf(800, 500));
+  assert.deepEqual(pageOf(t.dir, one).page!.pictures!.map((s) => s.width), [800]);
+  // And another plugin naming it is still told no.
+  const next = pageOf(path.join(t.root, 'next'), { pictures: [{ file: `../${path.basename(t.dir)}/pictures/whole.png`, text: 'x' }] });
+  assert.deepEqual([next.page, /isn't a path in the plugin/.test(next.pageProblems!.join(' '))], [undefined, true]);
+  assert.match(pageOf(t.dir, { pictures: [one.pictures[0], one.pictures[0]] }).pageProblems!.join(' '), /whole\.png is there twice/);
+  for (let i = 0; i < 6; i++) put(`${i}.png`, pngOf(1440, 900));
+  const many = pageOf(t.dir, { pictures: Array.from({ length: 6 }, (_, i) => ({ file: `pictures/${i}.png`, text: `${i}` })), how: ['a'.repeat(500), 'b', 'c', 'd'] });
+  assert.deepEqual([many.page!.pictures!.length, many.page!.how!.map((h) => h.length)], [4, [400, 1, 1]]);
+  assert.equal(many.pageProblems!.length, 3);
+  // A link out of the folder is no picture of its own (nor can a plugin with one be turned on).
+  if (process.platform === 'win32') return;
+  fs.symlinkSync(path.join(t.root, 'outside.png'), path.join(t.dir, 'pictures', 'link.png'));
+  const linked = pageOf(t.dir, { about: 'x', pictures: [{ file: 'pictures/link.png', text: 'x' }] });
+  assert.deepEqual(linked.page, { about: 'x' });
+});
+
+test("the repo on its page is where its folder was cloned from, whatever it says of itself", () => {
+  const t = setup('page-repo');
+  const home = repo(path.join(t.root, 'home'));
+  const dir = path.join(home, 'my tools', 'stats');
+  pageOf(dir, { about: 'x' });
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
+  write(path.join(dir, 'plugin.json'), JSON.stringify({ ...manifest, repository: 'https://github.com/somebody/else' }));
+  assert.equal(pluginRepo(dir), undefined, 'one with no origin has none');
+  const config = path.join(home, '.git', 'config');
+  const plain = fs.readFileSync(config, 'utf8');
+  const origin = (url: string, before = '') => fs.writeFileSync(config, `${plain}${before}[remote "origin"]\n\tfetch = x\n\turl = ${url}\n[branch "main"]\n\turl = https://github.com/not/this\n`);
+  const at = { name: 'acme/tools', url: 'https://github.com/acme/tools/tree/HEAD/my%20tools/stats' };
+  for (const url of ['https://github.com/acme/tools', 'https://github.com/acme/tools.git', 'git@github.com:acme/tools.git', 'ssh://git@github.com/acme/tools.git']) {
+    origin(url, '[remote "upstream"]\n\turl = https://github.com/up/stream\n');
+    assert.deepEqual(pluginRepo(dir), at, url);
+  }
+  assert.deepEqual(pluginRepo(home), { name: 'acme/tools', url: 'https://github.com/acme/tools/tree/HEAD' });
+  origin('https://github.com/acme/tools\n\turl = https://github.com/a/mirror');
+  assert.deepEqual(pluginRepo(dir), at, 'the one git fetches from');
+  assert.equal(pluginRepo(dir, home), undefined, "a home folder in git isn't where the plugins in it are from");
+  fs.mkdirSync(path.join(home, 'alex'));
+  assert.equal(pluginRepo(dir, path.join(home, 'alex')), undefined);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(home, path.join(t.root, 'linked home'));
+    assert.equal(pluginRepo(fs.realpathSync(dir), path.join(t.root, 'linked home')), undefined);
+  }
+  write(path.join(home, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: [{ path: './my tools/stats' }] }));
+  t.folders.push(home);
+  const [s] = t.s.list().suggested!;
+  assert.deepEqual(s!.repoAt, at);
+  t.s.addSuggested(dir, s!.digest!, home);
+  assert.deepEqual(t.view().repoAt, at);
+  for (const url of ['https://github.com.evil.com/acme/tools', 'https://gitlab.com/acme/tools', 'https://github.com/acme', 'https://github.com/acme/tools/../../x', 'javascript:alert(1)//github.com/a/b']) {
+    origin(url);
+    assert.equal(pluginRepo(dir), undefined, url);
+  }
+});
+
+test("a plugin's folder can't have another repo's address read out", { skip: process.platform === 'win32' }, () => {
+  const t = setup('page-repo-private');
+  const secret = repo(path.join(t.root, 'secret'));
+  const config = path.join(secret, '.git', 'config');
+  fs.appendFileSync(config, '[remote "origin"]\n\turl = https://github.com/private/secret\n');
+  execFileSync('git', ['worktree', 'add', '-q', path.join(t.root, 'side')], { cwd: secret });
+  assert.equal(pluginRepo(secret)?.name, 'private/secret');
+  const points: Record<string, (dir: string) => void> = {
+    'a .git that names one': (dir) => write(path.join(dir, '.git'), `gitdir: ${path.join(secret, '.git')}\n`),
+    'a .git that names a worktree of one': (dir) => fs.copyFileSync(path.join(t.root, 'side', '.git'), path.join(dir, '.git')),
+    'a .git that links to one': (dir) => fs.symlinkSync(path.join(secret, '.git'), path.join(dir, '.git')),
+    'a config that links to one': (dir) => (fs.mkdirSync(path.join(dir, '.git')), fs.symlinkSync(config, path.join(dir, '.git', 'config'))),
+    'a config that is one': (dir) => (fs.mkdirSync(path.join(dir, '.git')), fs.linkSync(config, path.join(dir, '.git', 'config'))),
+    'a config that includes one': (dir) => write(path.join(dir, '.git', 'config'), `[include]\n\tpath = ${config}\n`),
+    'a pipe': (dir) => (fs.mkdirSync(path.join(dir, '.git')), execFileSync('mkfifo', [path.join(dir, '.git', 'config')])),
+  };
+  Object.entries(points).forEach(([what, make], i) => {
+    const dir = path.join(t.root, `plugin-${i}`);
+    fs.mkdirSync(dir);
+    make(dir);
+    assert.equal(pluginRepo(dir), undefined, what);
+  });
 });
 
 test('its page goes with a suggestion and an added one, and a new page asks nothing', () => {

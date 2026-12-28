@@ -232,6 +232,7 @@ impl Directory {
             sheet.from = shared.said();
         }
         d.shared = Some(shared.clone());
+        d.repo_at = None;
         let going = self.looks.get(id).is_some_and(|l| l.going);
         d.main = match self.read(id) {
             Some(Err(why)) => {

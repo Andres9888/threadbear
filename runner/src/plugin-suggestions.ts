@@ -84,7 +84,7 @@ function isFolder(p: string): boolean {
 }
 
 // As the disk spells it: a Mac doesn't mind the case it's asked for in.
-function trueName(p: string): string {
+export function trueName(p: string): string {
   try {
     return fs.realpathSync.native(p);
   } catch {

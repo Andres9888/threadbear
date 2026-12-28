@@ -304,7 +304,11 @@ In every case:
 Built on 23 Dec 2026, the layout Mike picked (permissions asked when you turn it on, over
 a page with everything on it and a box at the side): `page.json` has the icon, colour,
 paragraph, three lines on using it and made-up rows, which the app draws as a picture of
-the plugin in a thread (docs/protocol/plugins.md, "The page"). The rest of this is for the
+the plugin in a thread (docs/protocol/plugins.md, "The page"). On 28 Dec 2026 Mike picked
+screenshots first for every plugin's page, then what it's for, how you use it as steps, and
+how it works; he passed over its GitHub README drawn there and a picture for each step. A
+plugin in a clone of a GitHub repo links to it. It doesn't say who made it: a folder you
+unzipped can say it came from anyone's (Gemini Neon). The rest of this is for the
 directory's pages, and `sample` there takes the place of `preview.json`.
 
 The page is the author's files, laid out by us. Beside `ui.json`:

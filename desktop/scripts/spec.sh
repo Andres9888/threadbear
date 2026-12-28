@@ -32,5 +32,10 @@ cd features
 if [ -n "$shot" ]; then
   TB_APP="$app" node tools/shot.ts "$shot" "$out" "${@:4}"
 else
-  TB_APP="$app" TB_TAGS="$tags" node_modules/.bin/cucumber-js 2>&1 | tail -80
+  said="$private/said"
+  TB_APP="$app" TB_TAGS="$tags" node_modules/.bin/cucumber-js 2>&1 | tail -80 | tee "$said"
+  # A skipped scenario passes, so a run can look fine having tried nothing.
+  if grep -qE '[0-9]+ skipped' "$said" && [ -z "${TB_WEB_RUNTIME_ARCHIVE:-}" ]; then
+    echo "spec.sh: some were skipped, not run. A @web-runtime one needs a Mac (tinker-desk --desk) and TB_WEB_RUNTIME_ARCHIVE, the last line of: desktop/scripts/web-runtime-archive.sh ~/.cache/threadbear-check/web-archive"
+  fi
 fi

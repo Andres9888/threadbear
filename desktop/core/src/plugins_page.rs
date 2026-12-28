@@ -68,6 +68,70 @@ pub fn shown_path(path: &str, home: &str) -> String {
     exact(&abbreviate_home(path, home))
 }
 
+/// How a bit of a plugin's paragraph is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Plain,
+    Bold,
+    Code,
+}
+
+/// A plugin's paragraph, by how each bit is drawn. `` `code` `` and `**bold**`
+/// are all the markup there is, and a mark with no partner is a character
+/// like any other, as are three in a row.
+pub fn marked(text: &str) -> Vec<(Mark, &str)> {
+    let mut bits = Vec::new();
+    // Where the words not yet taken start, and where to look from.
+    let (mut plain, mut at) = (0, 0);
+    while let Some((start, inside)) = marks(text, at) {
+        at = inside;
+        let mark = match &text[start..inside] {
+            "`" => Mark::Code,
+            "**" => Mark::Bold,
+            _ => continue,
+        };
+        let Some((end, after)) = partner(text, start, inside) else {
+            continue;
+        };
+        let words = &text[inside..end];
+        if words.trim() != words {
+            continue;
+        }
+        if plain < start {
+            bits.push((Mark::Plain, &text[plain..start]));
+        }
+        bits.push((mark, words));
+        (plain, at) = (after, after);
+    }
+    if plain < text.len() {
+        bits.push((Mark::Plain, &text[plain..]));
+    }
+    bits
+}
+
+/// The next run of one mark from `at`: where it starts and ends.
+fn marks(text: &str, at: usize) -> Option<(usize, usize)> {
+    let start = at + text[at..].find(['`', '*'])?;
+    let of = text.as_bytes()[start];
+    let len = text.as_bytes()[start..]
+        .iter()
+        .take_while(|b| **b == of)
+        .count();
+    Some((start, start + len))
+}
+
+/// The next run just like the one at `start`, which ends at `from`.
+fn partner(text: &str, start: usize, from: usize) -> Option<(usize, usize)> {
+    let mut at = from;
+    while let Some((next, end)) = marks(text, at) {
+        if text[next..end] == text[start..from] {
+            return Some((next, end));
+        }
+        at = end;
+    }
+    None
+}
+
 // ---------------------------------------------------------- what it sends
 
 pub(crate) fn string(v: &Value, key: &str) -> Option<String> {
@@ -323,6 +387,53 @@ impl Version {
     }
 }
 
+/// Whose repo a page on GitHub is in, and its name. Nothing for anywhere
+/// else, nor for one that steps back up out of the repo it starts with, so a
+/// link to it goes where its name says.
+fn github_repo(url: &str) -> Option<(&str, &str)> {
+    let path = url.strip_prefix("https://github.com/")?;
+    // As a browser reads them: "%2e" is a dot, and "\\" a slash.
+    let read = path.to_ascii_lowercase().replace("%2e", ".");
+    if (read.split(['/', '\\', '?', '#'])).any(|part| part == "." || part == "..") {
+        return None;
+    }
+    let mut parts = path.split('/');
+    let plain = |s: &&str| {
+        !s.trim_matches('.').is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    Some((parts.next().filter(plain)?, parts.next().filter(plain)?))
+}
+
+/// The GitHub repo a plugin's folder was cloned from, as its checkout says:
+/// a place to look, never who made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoAt {
+    /// "northwind-labs/page-weight", read from the link itself.
+    pub name: String,
+    /// The plugin's own folder there.
+    pub url: String,
+    /// Where you'd ask for something to change.
+    pub ask: String,
+}
+
+impl RepoAt {
+    fn decode(v: &Value) -> Option<Self> {
+        let url = string(&v["repoAt"], "url")?;
+        let (owner, repo) = github_repo(&url)?;
+        // Its files, never a bare "login/device", which is a page of GitHub's own.
+        if !url.contains(&format!("/{owner}/{repo}/tree/")) {
+            return None;
+        }
+        Some(Self {
+            name: format!("{owner}/{repo}"),
+            ask: format!("https://github.com/{owner}/{repo}/issues/new"),
+            url: url.clone(),
+        })
+    }
+}
+
 /// Who shares a plugin that's from other people, and where its files are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shared {
@@ -346,15 +457,8 @@ impl Shared {
     /// Nothing for one that isn't on GitHub: a link here goes nowhere else.
     pub(crate) fn decode(v: &Value, listing: &str) -> Option<Self> {
         let url = string(v, "url")?;
-        let path = url.strip_prefix("https://github.com/")?;
-        let mut parts = path.split('/');
-        let (owner, repo) = (parts.next()?, parts.next()?);
-        let plain = |s: &str| {
-            !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-        };
-        (plain(owner) && plain(repo)).then(|| Self {
+        let (owner, repo) = github_repo(&url)?;
+        Some(Self {
             listing: listing.to_owned(),
             by: words(v, "by").unwrap_or_else(|| owner.to_owned()),
             owner_url: format!("https://github.com/{owner}"),
@@ -415,6 +519,7 @@ pub struct Installed {
     pub read_problem: Option<String>,
     /// It's somebody else's, from the directory.
     pub shared: Option<Shared>,
+    pub repo_at: Option<RepoAt>,
 }
 
 impl Installed {
@@ -480,6 +585,7 @@ impl Installed {
             versions: list(v, "versions").filter_map(Version::decode).collect(),
             read_problem: words(v, "readProblem"),
             shared: string(&v["from"], "listing").and_then(|id| Shared::decode(&v["from"], &id)),
+            repo_at: RepoAt::decode(v),
             id: base.id,
             dir: base.dir,
         })
@@ -699,6 +805,7 @@ pub struct Suggested {
     pub page: Page,
     pub digest: Option<String>,
     pub problem: Option<String>,
+    pub repo_at: Option<RepoAt>,
 }
 
 impl Suggested {
@@ -730,6 +837,7 @@ impl Suggested {
             page: Page::decode(v),
             digest: string(v, "digest"),
             problem: words(v, "problem"),
+            repo_at: RepoAt::decode(v),
             own: v["own"] == true,
             projects: strings(v, "projects"),
             everywhere: v["everywhere"] == true,
@@ -1018,11 +1126,46 @@ fn symbol_name(v: &Value, key: &str) -> Option<String> {
     })
 }
 
-/// One line of How you use it.
+/// A screenshot of it, which the runner has looked at.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Use {
-    pub icon: Option<String>,
+pub struct Picture {
+    /// Raw, to open.
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    /// What it shows, under it.
     pub text: String,
+}
+
+impl Picture {
+    fn decode(v: &Value) -> Option<Self> {
+        let side = |key: &str| {
+            v[key]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+        };
+        Some(Self {
+            path: string(v, "path")?,
+            width: side("width")?,
+            height: side("height")?,
+            text: words(v, "text")?,
+        })
+    }
+
+    fn ratio(&self) -> f32 {
+        self.width as f32 / self.height as f32
+    }
+}
+
+/// How wide the box they're shown in is for its height: the tallest one's
+/// shape, so it stays put as you go from one to the next. Not so tall that
+/// the rest of the page is pushed off, nor a sliver.
+pub fn pictures_ratio(of: &[Picture]) -> f32 {
+    of.iter()
+        .map(Picture::ratio)
+        .fold(f32::INFINITY, f32::min)
+        .clamp(1.6, 3.)
 }
 
 /// Made-up rows for one of its panels.
@@ -1041,7 +1184,9 @@ pub struct Page {
     icon: Option<String>,
     tint: Tint,
     about: Option<String>,
-    uses: Vec<Use>,
+    pictures: Vec<Picture>,
+    uses: Vec<String>,
+    how: Vec<String>,
     samples: Vec<Sample>,
 }
 
@@ -1052,13 +1197,18 @@ impl Page {
             icon: symbol_name(v, "icon"),
             tint: Tint::decode(&v["color"]),
             about: words(v, "about"),
+            pictures: list(v, "pictures")
+                .filter_map(Picture::decode)
+                .take(4)
+                .collect(),
             uses: list(v, "use")
-                .filter_map(|u| {
-                    Some(Use {
-                        icon: symbol_name(u, "icon"),
-                        text: words(u, "text")?,
-                    })
-                })
+                .filter_map(|u| words(u, "text"))
+                .take(3)
+                .collect(),
+            how: strings(v, "how")
+                .iter()
+                .map(|s| line(s))
+                .filter(|s| !s.is_empty())
                 .take(3)
                 .collect(),
             samples: list(v, "sample")
@@ -1254,8 +1404,13 @@ pub struct Detail {
     /// What's wrong, in orange.
     pub problems: Vec<String>,
     pub notes: Vec<String>,
+    /// What it's for, how you use it and how it works, all to go through
+    /// `marked`.
     pub about: Option<String>,
-    pub uses: Vec<Use>,
+    pub uses: Vec<String>,
+    pub how: Vec<String>,
+    pub pictures: Vec<Picture>,
+    /// Drawn where there are no pictures.
     pub sketch: Option<Sketch>,
     pub sections: Vec<Section>,
     /// The choice of projects, while you're turning it on.
@@ -1274,6 +1429,7 @@ pub struct Detail {
     pub removable: bool,
     /// Under its line, who it's from. `from` is a link to its files then.
     pub shared: Option<Shared>,
+    pub repo_at: Option<RepoAt>,
 }
 
 /// Riskiest first, so a long list can't push a command out of sight under
@@ -1539,6 +1695,8 @@ pub fn suggested_detail(s: &Suggested, home: &str) -> Detail {
         notes: Vec::new(),
         about: s.page.about.clone(),
         uses: s.page.uses.clone(),
+        how: s.page.how.clone(),
+        pictures: s.page.pictures.clone(),
         sketch: sketch(&s.adds, &s.page),
         sections: adds_section(&s.adds, &s.page).into_iter().collect(),
         choose: None,
@@ -1563,6 +1721,7 @@ pub fn suggested_detail(s: &Suggested, home: &str) -> Detail {
         version: s.version.clone(),
         removable: false,
         shared: None,
+        repo_at: s.repo_at.clone(),
     }
 }
 
@@ -1842,6 +2001,8 @@ pub fn installed_detail<Tz: TimeZone>(
         notes,
         about: p.page.about.clone(),
         uses: p.page.uses.clone(),
+        how: p.page.how.clone(),
+        pictures: p.page.pictures.clone(),
         sketch: sketch(&p.adds, &p.page),
         sections,
         choose: choosing.then(|| Projects {
@@ -1876,6 +2037,8 @@ pub fn installed_detail<Tz: TimeZone>(
         version: p.version_now().map(str::to_owned),
         removable: true,
         shared: p.shared.clone(),
+        // One of other people's has its own link, to the version you have.
+        repo_at: p.repo_at.clone().filter(|_| p.shared.is_none()),
     }
 }
 
@@ -2475,8 +2638,7 @@ mod tests {
             }
         );
         assert_eq!(d.about.as_deref(), Some("How many walks are on."));
-        let uses: Vec<&str> = d.uses.iter().map(|u| u.text.as_str()).collect();
-        assert_eq!(uses, ["Open Stats", "Press Website"]);
+        assert_eq!(d.uses, ["Open Stats", "Press Website"]);
         assert_eq!(
             (d.from.as_str(), d.version.as_deref()),
             ("From the Walkies repo", Some("1.2.0"))
@@ -2541,6 +2703,99 @@ mod tests {
         let check = json!([{ "id": "types", "kind": "afterTurn", "title": "Types", "detail": "runs after every turn" }]);
         let s = sketch(with(stats(), json!({ "adds": check }))).unwrap();
         assert_eq!((s.checks, s.panel), (vec!["Types".to_owned()], None));
+    }
+
+    #[test]
+    fn its_screenshots_are_there_with_how_it_works() {
+        let shot = |n: u32| json!({ "path": format!("/w/walkies/tools/stats/{n}.png"), "width": 1600, "height": 1000 / n, "text": format!("Shot\n{n}") });
+        let page = json!({
+            "pictures": [shot(1), { "path": "/x.png", "width": 0, "height": 9, "text": "None" }, { "path": "/x.png", "width": 9, "height": 9 }, shot(2)],
+            "how": ["Reads\nproduction.", "", 7, "Every `5 minutes`."],
+        });
+        let d = suggested_detail(
+            &Suggested::decode(&with(stats(), json!({ "page": page }))).unwrap(),
+            "/w",
+        );
+        let shots: Vec<(&str, u32, &str)> = (d.pictures.iter())
+            .map(|p| (p.path.as_str(), p.height, p.text.as_str()))
+            .collect();
+        assert_eq!(
+            shots,
+            [
+                ("/w/walkies/tools/stats/1.png", 1000, "Shot 1"),
+                ("/w/walkies/tools/stats/2.png", 500, "Shot 2")
+            ]
+        );
+        assert_eq!(d.how, ["Reads production.", "Every `5 minutes`."]);
+        // The box is the tallest one's shape, within reason.
+        assert_eq!(pictures_ratio(&d.pictures), 1.6);
+        assert_eq!(pictures_ratio(&d.pictures[1..]), 3.);
+    }
+
+    #[test]
+    fn its_repo_is_a_page_on_github_or_isnt_there() {
+        let at = |url: &str| {
+            let v = with(
+                stats(),
+                json!({ "repoAt": { "name": "who/ever", "url": url } }),
+            );
+            suggested_detail(&Suggested::decode(&v).unwrap(), "/w").repo_at
+        };
+        let ours = at("https://github.com/northwind-labs/walkies/tree/HEAD/tools/stats").unwrap();
+        // Named from where it goes, whatever it's called.
+        assert_eq!(ours.name, "northwind-labs/walkies");
+        assert_eq!(
+            ours.ask,
+            "https://github.com/northwind-labs/walkies/issues/new"
+        );
+        for bad in [
+            "",
+            "https://github.com/northwind-labs",
+            "https://github.com/login/device",
+            "https://github.com/../walkies",
+            "https://github.com/northwind-labs/walkies/tree/../../../somebody/else",
+            "https://github.com/northwind-labs/walkies/tree/%2E%2e/%2e./..",
+            "https://github.com/northwind-labs/walkies/tree/..\\..\\..\\somebody",
+            "https://github.com.evil.example/a/b",
+            "https://evil.example/https://github.com/a/b/tree/HEAD",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn code_and_bold_are_all_the_markup_there_is() {
+        use Mark::{Bold, Code, Plain};
+        assert_eq!(
+            marked("Press **Start** in a `.storybook` folder."),
+            [
+                (Plain, "Press "),
+                (Bold, "Start"),
+                (Plain, " in a "),
+                (Code, ".storybook"),
+                (Plain, " folder.")
+            ]
+        );
+        // One in the other is only words, and what's in code is as written.
+        assert_eq!(marked("`a ** b ** c`"), [(Code, "a ** b ** c")]);
+        assert_eq!(marked("**`x`**"), [(Bold, "`x`")]);
+        for same in [
+            "2 * 3 * 4",
+            "2 ** 3 ** 4",
+            "**open",
+            "a ` b",
+            "****",
+            "``",
+            "``code``",
+            "***word***",
+            "a **b***",
+            "[a](https://x.example) _b_ <b>c</b>",
+        ] {
+            assert_eq!(marked(same), [(Plain, same)]);
+        }
+        assert_eq!(marked("é**ü**`"), [(Plain, "é"), (Bold, "ü"), (Plain, "`")]);
+        assert!(marked("").is_empty());
     }
 
     #[test]

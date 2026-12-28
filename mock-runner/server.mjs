@@ -1062,6 +1062,8 @@ function pluginsDemo() {
   const version = (name, v, days, how) => ({ digest: pluginDigest(name, v), version: v, at: at(days), how });
   const walkies = '/Users/alex/dev/walkies';
   const threadbear = '/Users/alex/code/threadbear';
+  // Any picture will do: what it's called is what the specs go by.
+  const shot = (file, width, height, text) => ({ path: fileURLToPath(new URL(file, import.meta.url)), width, height, text });
   const files = {
     // What each folder holds now, and what it can reach.
     stats: {
@@ -1114,9 +1116,12 @@ function pluginsDemo() {
       name: 'worktrees', title: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
       adds: [{ id: 'trees', kind: 'panel', title: 'Worktrees', detail: 'reads by itself, at most every minute' }],
       reach: [git, title],
+      repoAt: { name: 'northwind-labs/worktrees', url: 'https://github.com/northwind-labs/worktrees/tree/HEAD' },
       page: {
         icon: 'arrow.triangle.branch', color: 'green', about: "When a few agents are working on the same repo, it's easy to lose track of what's finished. This lists every worktree beside your thread and marks the ones that still have work to land.",
-        use: [{ icon: 'sidebar.right', text: 'Open Worktrees on the right of a thread' }, { icon: 'pencil', text: 'Marked ones have changes nobody has committed' }, { icon: 'arrow.triangle.merge', text: 'Ticked ones have nothing left to land' }],
+        pictures: [shot('../features/support/sample.png', 48, 48, 'Worktrees beside a thread'), shot('../shared/icons/threadbear.png', 1024, 1024, 'The ones with work left are marked')],
+        use: [{ text: 'Open **Worktrees** on the right of a thread' }, { text: 'Marked ones have changes nobody has committed' }, { text: 'Ticked ones have nothing left to land' }],
+        how: ['It reads `git worktree list` and each branch, and changes nothing.', "While a thread shows it, that's about once a minute."],
         sample: [{ panel: 'trees', title: 'Worktrees', summary: '2 with work not on main', items: [
           { title: 'fix-login', detail: '3 ahead of main · 2 uncommitted', icon: 'folder', tone: 'attention' },
           { title: 'dark-mode', detail: '1 ahead of main', icon: 'folder' },
@@ -1234,6 +1239,7 @@ function pluginsNow() {
     const held = mine?.held?.digest === file.digest ? mine.held : undefined;
     return {
       ...base, access: full ? 'full' : 'limited', ...(full ? { fullWhy: file.fullWhy } : {}), adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}),
+      ...(file.repoAt ? { repoAt: file.repoAt } : {}),
       ...(more.length ? { more } : {}), needsProject: eachProject(file), projects: mine?.projects ?? [], everywhere: mine?.everywhere ?? false,
       ...(running ? { running: { digest: running.digest, version: running.version, at: running.at } } : {}),
       ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version, ...(later === file.digest ? { later: true } : {}) } } : {}),

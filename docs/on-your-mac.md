@@ -459,6 +459,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   `worktree list` and the like). A panel is read when you open it. One marked
   live is also read by itself, at most every 20 seconds, for threads in your
   inbox.
+  For the Plugins page the runner reads each plugin's own folder, and the
+  `.git/config` of the clone it's in, for the GitHub repo it came from
+  (`runner/src/plugin-repo.ts`), to link to it. Nothing is asked of GitHub.
 - **Council (an experiment, off by default)**
   `/council <question>` in a thread starts up to three more threads, one per
   lab on your own logins, then a short chair thread to pick a measurement, a

@@ -69,9 +69,10 @@ export async function read({ git }) {
       color: 'blue',
       about: 'Say what it is for in two or three sentences: what you see, and when you would want it.',
       use: [
-        { icon: 'sidebar.right', text: 'Open Recent work on the right of a thread' },
-        { icon: 'text.bubble', text: 'Click Explain the last commit above the message box' },
+        { text: 'Open **Recent work** on the right of a thread' },
+        { text: 'Click **Explain the last commit** above the message box' },
       ],
+      how: ['Say what it reads or runs, when, and where it shows up.'],
       sample: { recent: { summary: 'Fix the login button', items: [{ title: 'Fix the login button', detail: '3f9a1c22', trailing: '2026-12-21' }, { title: 'Add dark mode', detail: '88d0be41', trailing: '2026-12-20' }] } },
     }),
   );
@@ -117,6 +118,7 @@ function pageAdvice(p: LoadedPlugin): string[] {
   const out: string[] = [];
   if (!p.page?.about) out.push('Say what it is for: "about" in its page file.');
   if (!p.page?.use) out.push('Say how it is used: "use" in its page file.');
+  if (!p.page?.pictures) out.push('Show it: "pictures" in its page file, one to four screenshots with what each shows.');
   if (p.ui.contributions.some((c) => c.kind === 'panel' && c.read && c.url === undefined && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
   return out;
 }

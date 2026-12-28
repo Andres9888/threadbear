@@ -899,18 +899,29 @@ pub(crate) fn draw_bytes(
 /// drawn at, in points, when it's known: a raster one is then shrunk to
 /// that many of the window's pixels before the GPU gets it (`decode`).
 pub(crate) fn icon_source(path: &str, side: Option<f32>) -> ImageSource {
+    shrunk(path, side, true)
+}
+
+/// A raster picture a stranger's folder names, shrunk as an icon is. An SVG
+/// under a picture's name isn't drawn.
+pub(crate) fn shot_source(path: &str, side: f32) -> ImageSource {
+    shrunk(path, Some(side), false)
+}
+
+fn shrunk(path: &str, side: Option<f32>, svg: bool) -> ImageSource {
     let path = PathBuf::from(path);
     // The size ahead of the stamp: a key ending in a newline has none.
     let rest = format!("{}\n{}", path.to_string_lossy(), stamp_of(&path));
     ImageSource::Custom(Arc::new(move |window, cx| {
         let fit = side.map(|side| icon_pixels(side, window.scale_factor()));
         let key = match fit {
-            Some(fit) => format!("icon {fit}\n{rest}"),
+            Some(fit) if svg => format!("icon {fit}\n{rest}"),
+            Some(fit) => format!("shot {fit}\n{rest}"),
             None => format!("icon\n{rest}"),
         };
         let origin = Origin::File {
             path: path.clone(),
-            svg: true,
+            svg,
             fit,
         };
         budgeted(&key, &origin, cx)
