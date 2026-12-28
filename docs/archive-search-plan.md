@@ -3412,8 +3412,9 @@ computer's threads only, and asks Convex nothing.
 
 - **The rows** (`desktop/gpui/src/inside_threads.rs`, rules in
   `desktop/core/src/said.rs`). Asked 0.4 s after typing pauses, from three
-  letters. A question that fails is put once more after 1.5 s, then the
-  section goes: the threads found by name are there all the same. The app
+  letters, once the runner has said the experiment is on. A question that
+  fails is put once more after 1.5 s. Then the section goes, or, with no name
+  matching either, says the messages couldn't be searched. The app
   gives up on an answer after 5 s, so "Searching messages" always ends. What
   failed is asked again when the runner is back. A thread found by name isn't
   repeated, and Agent Archive's section leaves out what's listed in this one.
@@ -3423,7 +3424,8 @@ computer's threads only, and asks Convex nothing.
   keep looking. A message edited away says so. A folded turn, a tool's output
   or a thought is opened to show it. The words are marked in replies, your own
   messages, thoughts, commands and what tools printed; a file change or a
-  tool's other fields get the bar alone. The mark goes when the thread is
+  tool's other fields get the bar alone. The app remembers the message by its
+  event, so it's found again when the rows round it are read afresh. The mark goes when the thread is
   left. Another page or tab over the thread drops a message it was still on
   its way to.
 - **In the index**: the last word typed, when it's common only as the start of

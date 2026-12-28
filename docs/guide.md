@@ -177,7 +177,8 @@ Return for the first, and the thread opens at that message with a bar beside
 it; the up and down arrows go through the rows. In a long thread it says
 "Finding the message" while the older part loads, and if that's a lot it stops
 and asks whether to keep looking. **Go to latest** takes you back to the end.
-When a search runs out of time it says there may be more. The ⌘P box looks at
+When a search runs out of time it says there may be more, and when the messages
+couldn't be searched and no name matches, it says that. The ⌘P box looks at
 names only.
 
 With the same experiment on, agents can search
