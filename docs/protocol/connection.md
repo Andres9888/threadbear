@@ -140,7 +140,10 @@ own mode, and another thread's key used from under a thread is worth nothing.
 A key used from a process the lookup finds under no thread (one that started a new
 session) is taken at its word, like the token below. A client that isn't under
 a CLI (the app, a terminal, a patch's action, the runner's own jobs) is what it
-says it is, once the lookup has found it. A lookup that can't say (it fails, takes
+says it is, once the lookup has found it. A normal release build of the Mac app
+opened by an agent's `open`, which hands on the thread's id and key, starts
+itself again without them before it connects, so it's the user's (if it can't,
+it says so in its log and stays the thread's). A lookup that can't say (it fails, takes
 over 6 seconds, finds nobody holding the socket, or finds a holder `ps` doesn't
 list) closes the connection with 4503 before any request runs, the owner token's
 and a key's alike, on every system (Daybreak finding 175): an unplaced owner

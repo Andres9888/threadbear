@@ -353,6 +353,48 @@ pub(crate) fn apply_staged_at_launch() -> bool {
     }
 }
 
+/// An agent's `open` hands its environment to the app on a Mac, its thread's
+/// id and key with it. The runner reads the environment of whatever connects
+/// (docs/protocol/connection.md, "Who's really calling"), so it took the
+/// app for that thread and refused the user's own clicks. A release build
+/// starts again in place without them, from wherever its bundle is: a
+/// downloaded one is often in /Applications, which `installed::launch`
+/// doesn't count. Unsetting them here isn't enough: `ps` goes on showing what
+/// a process was started with. Returns when there's nothing to drop, or it
+/// couldn't. An app run straight from a thread's shell is still that
+/// thread's, by its parents, and so is an agent's own debug or scripted build.
+pub(crate) fn restart_without_thread_identity() {
+    #[cfg(all(
+        target_os = "macos",
+        not(debug_assertions),
+        not(feature = "automation")
+    ))]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let marks = rules::list_inherited_identity(|name| std::env::var_os(name).is_some());
+        // Launch Services' apps are launchd's children. One run straight from
+        // a shell is the thread's whatever it drops.
+        if marks.is_empty() || std::os::unix::process::parent_id() != 1 {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            note("couldn't start again as the user's: no path to the app");
+            return;
+        };
+        if rules::bundle_of(&exe).is_none() {
+            return;
+        }
+        let mut again = Command::new(exe);
+        again.args(std::env::args_os().skip(1));
+        for name in marks {
+            again.env_remove(name);
+        }
+        // Comes back only when it failed.
+        let e = again.exec();
+        note(&format!("couldn't start again as the user's: {e}"));
+    }
+}
+
 /// What the installed app was built from, in hello's `build`, so the runner
 /// can tell a thread waiting for the app to restart when it's back on a new
 /// one (docs/protocol/updates.md, "App restarts"). Any other launch sends none.

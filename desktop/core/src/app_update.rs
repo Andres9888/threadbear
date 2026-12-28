@@ -33,6 +33,42 @@ pub struct BuildInfo {
     pub web_runtime: Option<String>,
 }
 
+/// What marks a process as a thread's: the runner reads these from whatever
+/// connects to it (runner/src/peer.ts, `threadMarksIn`) and gives the
+/// connection that thread's limits. The `THREADBARE_` ones are from before
+/// the rename.
+pub const THREAD_IDENTITY: [&str; 4] = [
+    "THREADBEAR_THREAD_ID",
+    "THREADBARE_THREAD_ID",
+    "THREADBEAR_THREAD_KEY",
+    "THREADBARE_THREAD_KEY",
+];
+
+/// The rest of what says "an agent's shell" (runner/src/restart.ts,
+/// `threadEnv`, and Claude Code's own). Left in the app they'd reach its
+/// Terminal panel, where `tb restart` and the repo's git hooks refuse an agent.
+const THREAD_SHELL: [&str; 5] = [
+    "THREADBEAR_RUNNER_HOME",
+    "THREADBARE_RUNNER_HOME",
+    "THREADBEAR_RUNNER_VERSION",
+    "THREADBEAR_MEDIA_DIR",
+    "CLAUDECODE",
+];
+
+/// What the app has to drop to be the user's rather than the thread's that
+/// opened it, going by `is_set`: nothing unless it has one of a thread's
+/// marks. An empty one counts: the runner reads an empty key too.
+pub fn list_inherited_identity(is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    if !THREAD_IDENTITY.iter().any(|name| is_set(name)) {
+        return Vec::new();
+    }
+    THREAD_IDENTITY
+        .into_iter()
+        .chain(THREAD_SHELL)
+        .filter(|name| is_set(name))
+        .collect()
+}
+
 impl BuildInfo {
     pub fn path_in(bundle: &Path) -> PathBuf {
         bundle.join("Contents").join("Resources").join("build.json")
@@ -852,6 +888,44 @@ pub fn voice_type_busy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_that_opened_the_app_is_found_by_any_of_its_marks() {
+        let found = |set: &[&str]| list_inherited_identity(|name| set.contains(&name));
+        // From the Dock, or with only settings of its own.
+        assert!(found(&[]).is_empty());
+        assert!(found(&["THREADBEAR_HOME", "THREADBEAR_SENTRY", "CLAUDECODE"]).is_empty());
+        // Spelled out, so one dropped from the list fails here.
+        for name in [
+            "THREADBEAR_THREAD_ID",
+            "THREADBARE_THREAD_ID",
+            "THREADBEAR_THREAD_KEY",
+            "THREADBARE_THREAD_KEY",
+        ] {
+            assert_eq!(found(&["THREADBEAR_HOME", name]), [name]);
+        }
+        // The agent's shell goes with it; the app's own settings stay.
+        assert_eq!(
+            found(&[
+                "THREADBEAR_HOME",
+                "THREADBEAR_RUNNER_HOME",
+                "THREADBEAR_THREAD_ID",
+                "CLAUDECODE",
+            ]),
+            [
+                "THREADBEAR_THREAD_ID",
+                "THREADBEAR_RUNNER_HOME",
+                "CLAUDECODE"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_terminal_drops_every_mark_of_a_thread_too() {
+        for name in THREAD_IDENTITY {
+            assert!(crate::terminal::UNSET.contains(&name), "{name}");
+        }
+    }
 
     #[test]
     fn voice_type_mid_dictation_holds_a_restart_only_while_it_lives() {
