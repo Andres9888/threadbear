@@ -13,6 +13,8 @@ import assert from 'node:assert/strict';
 import { call, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
 
 const push = load('push');
+const phone = load('phone');
+const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
 const devices = load('devices');
 const machinesModule = load('machines');
 const RELAY = 'https://relay.example';
@@ -64,7 +66,7 @@ async function world(phones = 2) {
   for (const k of ['APNS_KEY_P8', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_TOPIC', 'PUSH_VIA']) delete process.env[k];
   delete process.env.CONVEX_SITE_URL;
   const b = memoryBackend();
-  const tokenId = await b.ctx.db.insert('tokens', { hash: 'h', name: 'iphone', kind: 'phone', expiresAt: Date.now() + 100 * DAY, createdAt: Date.now() });
+  const tokenId = await b.ctx.db.insert('tokens', { hash: await sha256('phone-token'), name: 'iphone', kind: 'phone', expiresAt: Date.now() + 100 * DAY, createdAt: Date.now() });
   for (let i = 0; i < phones; i++) await b.ctx.db.insert('devices', { apnsToken: `${'a'.repeat(63)}${i}`, environment: 'production', tokenName: 'iphone', tokenId, updatedAt: Date.now() });
   // An action's runQuery and runMutation, one at a time, as Convex runs
   // mutations serializably (the fake's handlers would otherwise interleave).
@@ -304,28 +306,76 @@ test("the Machines page never shows the install's key", () => {
   assert.deepEqual(withoutSecrets({ doc: { installState: { kind: 'registered', attempt: 'a', installId: 'i', installKey: 'k', at: 1 } } }), { doc: { installState: { kind: 'registered', attempt: 'a', installId: 'i', at: 1 } } });
 });
 
-// Codex review of Daybreak 169 (22 Nov 2026): a clear the relay answers
-// "gone" (a phone uninstalled or a dead token) charges the relay's bad-token
-// allowance, as it should, so the backend drops that phone as a send does,
-// rather than clearing it again with every thread that stops needing Mike.
-test('a phone the relay says is gone after a clear is dropped, so the next clear skips it', async () => {
-  const relay = fakeRelay();
-  const w = await world(2);
-  assert.deepEqual(await w.send(), { sent: 2, failed: 0 });
-  const dead = `${'a'.repeat(63)}0`;
-  const cleared: string[] = [];
-  const send = globalThis.fetch;
-  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-    if (String(input) !== `${RELAY}/clear`) return send(input, init);
-    const { deviceToken } = JSON.parse(String(init?.body)) as { deviceToken: string };
-    cleared.push(deviceToken);
-    return deviceToken === dead ? json(input, { status: 200, body: { ok: false, status: 410, reason: 'Unregistered', gone: true } }) : json(input, { status: 200, body: { ok: true, status: 200 } });
+for (const operation of ['send', 'clear'] as const) {
+  test(`a relay reporting a phone gone on ${operation} cannot remove it or keep it from recovering`, async () => {
+    fakeRelay();
+    const w = await world(2);
+    const first = w.rows('devices')[0];
+    const before = structuredClone(w.rows('devices'));
+    const baseFetch = globalThis.fetch;
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/register')) return baseFetch(input, init);
+      const { deviceToken } = JSON.parse(String(init?.body)) as { deviceToken: string };
+      seen.push(deviceToken);
+      const gone = seen.length === 1 && String(input).endsWith('/' + operation);
+      return json(input, { status: 200, body: gone ? { ok: false, status: 410, reason: 'Unregistered', gone: true } : { ok: true, status: 200 } });
+    }) as typeof fetch;
+    const clear = () => call(w.actionCtx, push.clear, { threadId: 'T' });
+    assert.deepEqual(await (operation === 'send' ? w.send() : clear()), { sent: 1, failed: 1 });
+    assert.deepEqual(w.rows('devices'), before);
+    await w.send();
+    await clear();
+    assert.equal(seen.filter((token) => token === first.apnsToken).length, 1, 'protect the shared bad-token allowance');
+    assert.deepEqual(await later(16 * 60_000, w.send), { sent: 2, failed: 0 });
+    assert.deepEqual(await later(16 * 60_000, clear), { sent: 2, failed: 0 });
+    assert.deepEqual(w.rows('devices'), before);
+  });
+}
+
+test('a relay pause follows neither a new registration nor a different relay', async () => {
+  fakeRelay();
+  const w = await world(0);
+  const registration = { token: 'phone-token', apnsToken: 'fXyZ1234567890abcdef:APA91bHexample_token-with-dashes_0123456789abcdefghij', platform: 'android', environment: 'production' };
+  await call(w.ctx, phone.registerDevice, registration);
+  const { _id: deviceId, updatedAt } = w.rows('devices')[0];
+  globalThis.fetch = (async (input: string | URL) => {
+    if (String(input).endsWith('/register')) return json(input, { status: 200, body: { installId: 'i_one', installKey: 'k_one' } });
+    if (String(input).startsWith(RELAY)) return json(input, { status: 200, body: { ok: false, status: 404, reason: 'UNREGISTERED', gone: true } });
+    return json(input, { status: 200, body: { ok: true, status: 200 } });
   }) as typeof fetch;
-  assert.deepEqual(await call(w.actionCtx, push.clear, { threadId: 'T' }), { sent: 1, failed: 1 });
+  assert.deepEqual(await w.send(), { sent: 0, failed: 1 });
+  assert.deepEqual(await w.send(), { sent: 0, failed: 0, skipped: 'relayBackoff' });
+  process.env.PUSH_RELAY_URL = 'https://other.example';
+  assert.deepEqual(await w.send(), { sent: 1, failed: 0 });
   assert.deepEqual(await call(w.actionCtx, push.clear, { threadId: 'T' }), { sent: 1, failed: 0 });
-  assert.deepEqual(cleared.filter((t) => t === dead).length, 1, 'cleared once, then dropped');
-  assert.equal(w.rows('devices').some((d) => d.apnsToken === dead), false);
-  assert.equal(relay.registers, 1);
+  process.env.PUSH_RELAY_URL = RELAY;
+  await later(1000, () => call(w.ctx, phone.registerDevice, registration));
+  assert.deepEqual(await w.send(), { sent: 0, failed: 1 });
+  await call(w.ctx, devices.pauseRelayRetries, { url: RELAY, deviceId, updatedAt });
+  assert.deepEqual(await w.send(), { sent: 0, failed: 0, skipped: 'relayBackoff' }, 'a late reply leaves the newer pause intact');
+});
+
+test('several stale phones leave the relay room to deliver to a healthy one', async () => {
+  fakeRelay();
+  const w = await world(6);
+  const healthy = w.rows('devices')[5].apnsToken;
+  const baseFetch = globalThis.fetch;
+  let bad = 0;
+  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/register')) return baseFetch(input, init);
+    const ok = JSON.parse(String(init?.body)).deviceToken === healthy;
+    if (!ok) bad++;
+    return json(input, { status: 200, body: ok ? { ok: true, status: 200 } : { ok: false, status: 410, gone: true } });
+  }) as typeof fetch;
+  const nextHourMs = 3_600_000 - Date.now() % 3_600_000;
+  const clear = () => call(w.actionCtx, push.clear, { threadId: 'T' });
+  for (const minutes of [1, 17, 33, 49]) {
+    const result = await later(nextHourMs + minutes * 60_000, minutes === 17 ? clear : w.send);
+    assert.deepEqual(result, { sent: 1, failed: minutes < 30 ? 5 : 0 });
+  }
+  assert.equal(bad, 10);
+  assert.deepEqual(await later(nextHourMs + 61 * 60_000, w.send), { sent: 1, failed: 5 });
 });
 
 // Daybreak 169's reviews: only an alert some phone really got makes the
@@ -356,7 +406,7 @@ test('a relay status 0 or invalid response on one phone does not stop pushes or 
   const first = `${'a'.repeat(63)}0`;
   const second = `${'a'.repeat(63)}1`;
   const baseFetch = globalThis.fetch;
-  for (const mode of ['status0', 'invalid'] as const) {
+  for (const mode of ['status0', 'invalid', 'unrelated'] as const) {
     const seenSend: string[] = [];
     const seenClear: string[] = [];
     globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
@@ -365,6 +415,7 @@ test('a relay status 0 or invalid response on one phone does not stop pushes or 
       const { deviceToken } = JSON.parse(String(init?.body)) as { deviceToken: string };
       (url.endsWith('/send') ? seenSend : seenClear).push(deviceToken);
       if (deviceToken === first) {
+        if (mode === 'unrelated') return json(input, { status: 200, body: { ok: false, status: 503, gone: true } });
         return mode === 'status0'
           ? json(input, { status: 200, body: { ok: false, status: 0, reason: 'timeout', gone: true } })
           : json(input, { status: 200, body: { ok: true, gone: 'bad' } });

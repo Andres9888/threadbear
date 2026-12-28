@@ -2007,6 +2007,14 @@ export const appSchema = defineSchema({
     url: v.string(),
     installState: installStateV,
     installStateTimers: machineTimers,
+    // Local retry times for this relay only. No tokens, and a fresh phone
+    // registration with the same id has a different updatedAt.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- A phone can be waiting to retry in any install state, including during key rotation.
+    relayBackoff: v.optional(v.object({
+      hourStart: v.number(),
+      failures: v.number(),
+      retries: v.array(v.object({ deviceId: v.id('devices'), updatedAt: v.number(), retryAt: v.number() })),
+    })),
   }).index('by_url', ['url']),
 
   // Whether pushes are getting through (pushHealth.ts): one row, written

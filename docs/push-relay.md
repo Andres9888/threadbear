@@ -118,13 +118,12 @@ The same, through Firebase Cloud Messaging (API 66):
    relay keeps no tokens, so a send tries each key in turn until one sends it
    or the token's own project gives a verdict on it (`fcmSettled`, `fcmPick`
    in `fcmMessage.ts`): another project's token is a `SENDER_ID_MISMATCH`, so
-   a 404 UNREGISTERED still drops the phone, and a key failing on its own
+   a 404 UNREGISTERED ends the search, and a key failing on its own
    (401, a timeout) just moves on to the next. Unpairing the app deletes its
-   Firebase token, so the backend's next send drops the phone.
+   Firebase token.
 4. The Android app's `FirebaseMessagingService` opens `e` with
    its key and posts the notification; if it can't, it posts "A thread needs
-   you". A token Firebase says is unregistered (404) is dropped like an Apple
-   one.
+   you".
 
 ### Taking a notification down
 
@@ -139,10 +138,18 @@ including giving back its bad-token charge unless the token was to blame
 (Daybreak, 22 Nov: before that, 20 clears that went through stopped every
 push for the rest of the hour). A clear goes only for an alert a phone
 really got, and at most once for it (one held while Mike's at the Mac
-counts once it goes out), and a phone a clear finds gone is dropped, as
-after a send, so a runner flipping a thread back and forth can't use the
-allowance up with silent clears. Apps
-from before it ignore it, as there's no alert and no `threadId`, and a
+counts once it goes out).
+
+A relay can report a phone as gone on a send or a clear. The backend
+keeps the phone registered and pauses both operations through that relay
+for 15 minutes. If ten such failures use half the install's hourly
+allowance, active pauses from that hour last until the later of the
+15 minutes or the next UTC hour. This leaves room for other phones.
+The next alert after the pause tries again. A fresh phone registration
+or a different relay can be used right
+away. Only a direct provider response can remove a stale registration.
+
+Older apps ignore a clear because it has no alert or `threadId`. A
 relay from before it answers 404, which the backend takes as "can't clear"
 and stops there. iOS may hold background pushes back, so the iPhone app
 also tidies up whenever its inbox updates. UnifiedPush phones (the F-Droid

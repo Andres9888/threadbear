@@ -49,8 +49,8 @@ dashboard panel.
   Mac has seen it meanwhile, and sends `pushText`'s title and body
   (`convex/pushText.ts`: the question, the approval and its input line,
   "Failed: …", or the reply) to every registered phone, sandbox and
-  production installs each to their APNs host. A token Apple reports gone
-  is dropped. Only phones whose token is still good get one: each
+  production installs each to their APNs host. A direct response from Apple can retire a token.
+  A relay report only pauses retries for that phone on that relay (docs/push-relay.md). Only phones whose token is still good get one: each
   `devices` row keeps the token it registered with (`tokenId`, since
   5 Nov 2026), revoking a token deletes its phones' rows, and
   `devices:targets` skips an expired or revoked token's
