@@ -244,6 +244,16 @@ Feature: The open card in the composer
     Then the "Archived" section lists "Tidy the imports in the uploader"
     And the runner was told I archived "Tidy the imports in the uploader" as ""
 
+  # Its row is the only one, so nothing opens next.
+  @card.done @toast.archived @linux-pending @windows-pending
+  Scenario: ⌘Z brings back a hibernating thread archived from its done card
+    When I hibernate the thread "Tidy the imports in the uploader" for 2 hours
+    And I open the thread "Tidy the imports in the uploader"
+    And I press "archive" on the card
+    Then the "Archived" section lists "Tidy the imports in the uploader"
+    When I press ⌘Z
+    Then the "Hibernating" section lists "Tidy the imports in the uploader"
+
   # 26 Nov: an archived thread's done card still offered Archive.
   @card.done
   Scenario: An archived thread's done card offers Back to Inbox

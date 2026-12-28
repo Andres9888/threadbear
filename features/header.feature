@@ -210,6 +210,28 @@ Feature: The thread's bar, banners and notes
     Then the "Inbox" section lists "Morning brief"
     And the open thread is "Morning brief"
 
+  # A hibernating thread has no row to open next, so archiving it leaves the
+  # new thread page, and the key still has to reach the archive.
+  @toast.archived @linux-pending @windows-pending
+  Scenario: ⌘Z brings back a hibernating thread archived while it was open
+    When I hibernate the thread "Morning brief" for 2 hours
+    And I open the thread "Morning brief"
+    And I archive the open thread
+    Then the "Archived" section lists "Morning brief"
+    When I press ⌘Z
+    Then the "Hibernating" section lists "Morning brief"
+    And the open thread is "Morning brief"
+
+  @toast.archived @linux-pending @windows-pending
+  Scenario: ⌘Z brings it back with a new thread half written too
+    When I start a new thread
+    And I type "half a thought" in the composer, replacing what's there
+    And I hibernate the thread "Morning brief" for 2 hours
+    And I open the thread "Morning brief"
+    And I archive the open thread
+    And I press ⌘Z
+    Then the "Hibernating" section lists "Morning brief"
+
   @toast.archived @linux-pending @windows-pending
   Scenario: ⌘Z brings archived threads back newest first
     When I open the thread "Morning brief"
