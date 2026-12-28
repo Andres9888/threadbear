@@ -1921,6 +1921,13 @@ async function dispatch(client, method, p) {
       }
       return readFile(client, p);
     case 'files.list':
+      // Another machine's folder asked of this one, as the relay passes it on
+      // (listFolder in runner/src/relay.ts): only mac-mini has any.
+      if (!client.as && typeof p.runnerId === 'string') {
+        await sleep(400);
+        if (p.runnerId !== BRUCE) throw rpcError(-32602, `No such folder: ${p.path}`);
+        return listFolder({ as: BRUCE }, p);
+      }
       if (client.as) await sleep(400);
       return listFolder(client, p);
     case 'pools.list':
@@ -5081,6 +5088,7 @@ function listFolder(client, p) {
   if (client.as === BRUCE) {
     const files = Object.values(BRUCE_FILES);
     const within = files.filter((f) => f.startsWith(`${p.path.replace(/\/$/, '')}/`)).map((f) => f.slice(p.path.replace(/\/$/, '').length + 1));
+    if (files.includes(p.path)) throw rpcError(-32602, `Not a folder: ${p.path}`);
     if (!within.length) throw rpcError(-32602, `No such folder: ${p.path}`);
     const names = [...new Set(within.map((f) => f.split('/')[0]))];
     return {

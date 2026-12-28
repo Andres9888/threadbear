@@ -395,7 +395,13 @@ impl Threadbear {
     /// `runnerName(of:)`: "bruce" for another runner's thread.
     pub(crate) fn runner_name_of(&self, runner_id: &str) -> String {
         let Some(r) = self.remote.runners.iter().find(|r| r.id == runner_id) else {
-            return "another Mac".to_owned();
+            // One with no threads to list still has its name.
+            return self
+                .remote
+                .all_runners
+                .iter()
+                .find(|r| r.id == runner_id)
+                .map_or_else(|| "another Mac".to_owned(), |r| r.name.clone());
         };
         r.name.clone()
     }

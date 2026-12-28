@@ -121,6 +121,7 @@ pub(crate) fn remembered_open(p: &PanePreview) -> Option<crate::pane_store::Open
         title: p.title.clone(),
         from: p.from.clone(),
         back,
+        machine: None,
     })
 }
 

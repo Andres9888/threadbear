@@ -736,24 +736,59 @@ pub const FILE_PANEL_PREFIX: &str = "threadbear.file:";
 /// Dock panel id prefix for an opened folder preview (`threadbear.folder:<path>`).
 pub const FOLDER_PANEL_PREFIX: &str = "threadbear.folder:";
 
+/// Before the path, the runner a file or folder panel's is on when that isn't
+/// this machine: `threadbear.folder:on=<runner>:<path>`. In the id, so a tab
+/// that's hidden, dragged out or put back at launch still knows, and the same
+/// path here and there are two tabs.
+const PANEL_ON: &str = "on=";
+
+fn preview_panel(prefix: &str, path: &str, runner_id: Option<&str>) -> String {
+    match runner_id {
+        Some(runner) => format!("{prefix}{PANEL_ON}{runner}:{path}"),
+        None => format!("{prefix}{path}"),
+    }
+}
+
+/// A preview panel's runner and path, from what's after its prefix.
+fn placed_path(rest: &str) -> (Option<&str>, &str) {
+    rest.strip_prefix(PANEL_ON)
+        .and_then(|r| r.split_once(':'))
+        .map_or((None, rest), |(runner, path)| (Some(runner), path))
+}
+
+/// A file on this machine's panel; `file_panel_on` for another's.
 pub fn file_panel(path: &str) -> String {
-    format!("{FILE_PANEL_PREFIX}{path}")
+    file_panel_on(path, None)
+}
+
+pub fn file_panel_on(path: &str, runner_id: Option<&str>) -> String {
+    preview_panel(FILE_PANEL_PREFIX, path, runner_id)
 }
 
 pub fn file_panel_path(panel: &str) -> Option<&str> {
     panel
         .strip_prefix(FILE_PANEL_PREFIX)
+        .map(|rest| placed_path(rest).1)
         .filter(|p| !p.is_empty())
 }
 
-pub fn folder_panel(path: &str) -> String {
-    format!("{FOLDER_PANEL_PREFIX}{path}")
+pub fn folder_panel_on(path: &str, runner_id: Option<&str>) -> String {
+    preview_panel(FOLDER_PANEL_PREFIX, path, runner_id)
 }
 
 pub fn folder_panel_path(panel: &str) -> Option<&str> {
     panel
         .strip_prefix(FOLDER_PANEL_PREFIX)
+        .map(|rest| placed_path(rest).1)
         .filter(|p| !p.is_empty())
+}
+
+/// The runner a file or folder panel's id says it's on, if it says one.
+pub fn preview_panel_runner(panel: &str) -> Option<&str> {
+    panel
+        .strip_prefix(FILE_PANEL_PREFIX)
+        .or_else(|| panel.strip_prefix(FOLDER_PANEL_PREFIX))
+        .and_then(|rest| placed_path(rest).0)
 }
 
 pub fn is_preview_panel(panel: &str) -> bool {
@@ -2550,7 +2585,16 @@ mod tests {
         assert!(is_preview_panel(&f));
         assert_eq!(preview_panel_path(&f), Some("/tmp/docs/copy-review.md"));
 
-        let d = folder_panel("/tmp/docs");
+        let there = folder_panel_on("/tmp/docs", Some("runner_mini"));
+        assert_ne!(there, folder_panel_on("/tmp/docs", None));
+        assert_eq!(folder_panel_path(&there), Some("/tmp/docs"));
+        assert_eq!(preview_panel_runner(&there), Some("runner_mini"));
+        let drive = file_panel_on("C:/work/a.ts", Some("r"));
+        assert_eq!(file_panel_path(&drive), Some("C:/work/a.ts"));
+        assert_eq!(preview_panel_runner(&drive), Some("r"));
+        assert_eq!(preview_panel_runner(&file_panel("C:/work/a.ts")), None);
+
+        let d = folder_panel_on("/tmp/docs", None);
         assert_eq!(d, "threadbear.folder:/tmp/docs");
         assert_eq!(folder_panel_path(&d), Some("/tmp/docs"));
         assert_eq!(file_panel_path(&d), None);

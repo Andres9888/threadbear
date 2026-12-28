@@ -43,6 +43,10 @@ pub(crate) struct Open {
     /// The folders and files Mike came through to it in the browser, which
     /// Back goes through first, last one nearest.
     pub back: Vec<Open>,
+    /// The machine it's on: a runner's id, or "" for this one. None from
+    /// before this was kept (28 Dec 2026), when it was always the thread's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 fn path() -> PathBuf {
@@ -96,6 +100,7 @@ mod tests {
                 title: "post.md".into(),
                 from: "threadbear.highlights".into(),
                 back: vec![],
+                machine: None,
             }),
             at,
             ..Default::default()
@@ -113,6 +118,7 @@ mod tests {
             title: "drafts".into(),
             from: "threadbear.files".into(),
             back: vec![],
+            machine: None,
         };
         deep.open.as_mut().unwrap().back = vec![folder];
         let places = HashMap::from([

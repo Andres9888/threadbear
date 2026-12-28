@@ -65,6 +65,7 @@ mod ding;
 mod draft_boxes;
 mod drafts;
 mod due_calendar;
+mod elsewhere;
 mod emoji_palette;
 mod explain_pane;
 mod far_rows;

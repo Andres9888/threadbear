@@ -666,6 +666,11 @@ you click. Right-click the empty space under the list to open the folder in
 Finder or copy its path. It works for folders on your other Macs too, though only this
 Mac's pictures have thumbnails.
 
+When a reply names a file or folder that isn't on this Mac, clicking it looks on your
+other computers. If one has it, the folder opens with that computer's name on its tab
+("YouTube on bruce"). A file there opens its folder with the file picked, as its
+contents stay on that computer. If none has it, the thread says where it looked.
+
 A file open in the pane has the same path along its bottom, ending with the file's
 folder. Click a folder in it and the tab shows that folder with the file picked, and the
 file in faint grey at the end of the path; the back arrow takes you back to the file. If

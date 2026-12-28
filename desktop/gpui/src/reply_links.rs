@@ -498,7 +498,7 @@ impl ThreadPane {
     /// Whether the pane beside the transcript is this thread's: it is for
     /// the selected thread, but a sub-agent's transcript or a thread in a
     /// panel of its own has none showing.
-    fn owns_pane(&self, cx: &App) -> bool {
+    pub(crate) fn owns_pane(&self, cx: &App) -> bool {
         let Some(app) = self.composer.read(cx).app.upgrade() else {
             return false;
         };
@@ -524,6 +524,9 @@ impl ThreadPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let written =
+            crate::rows::markdown::percent_decode(url.strip_prefix("tbpath:?p=").unwrap_or(url));
+        self.stop_looking_unless(&written);
         // A button: link is its pill's to press, so it goes on as any other.
         match rules::thread_link(url) {
             Some(rules::ThreadLink::Step(words)) => return self.open_work_link(&words, row_id, cx),
@@ -534,6 +537,9 @@ impl ThreadPane {
         match self.link_target(url) {
             Some(LinkTarget::File(Some(file))) => self.open_file_link(file, None, command, cx),
             Some(LinkTarget::File(None)) => {
+                if self.look_elsewhere(&written, cx) {
+                    return;
+                }
                 let name =
                     hl::last_component(&file_refs::strip_line(url).replace("tbpath:?p=", ""))
                         .to_owned();
@@ -595,6 +601,9 @@ impl ThreadPane {
         let meta = match policy::local_metadata(Path::new(&path)) {
             Ok(meta) => meta,
             Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotFound && self.look_elsewhere(&path, cx) {
+                    return;
+                }
                 self.show_error(format!("Couldn't open that file: {error}"), cx);
                 return;
             }

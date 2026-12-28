@@ -101,6 +101,43 @@ Feature: Links in a reply
     Then the pane is showing that file
     And the pane tints lines "2-3" of the file
 
+  # 28 Dec 2026: an agent on the M5 put videos on bruce's drive over ssh and
+  # named the folder. Its click only looked on the M5: "Couldn't find YouTube."
+  @rich.filerefs @remote-threads
+  Scenario: A folder that's on another machine opens from that machine
+    When I open the thread "Morning brief"
+    And a reply naming "/Volumes/Media" in code streams in
+    And I click the link "/Volumes/Media"
+    Then the folder "/Volumes/Media" is open as a normal panel beside Highlights
+    And the folder panel is titled "Media on mac-mini"
+    And the folder lists "duplicates.txt" first
+    When I open the thread "Rebuild the three landing pages"
+    Then no file or folder panel is open
+    When I open the thread "Morning brief"
+    Then the folder panel is titled "Media on mac-mini"
+    And the folder lists "duplicates.txt" first
+    When the app is quit and opened again
+    And I open the thread "Morning brief"
+    Then the folder panel is titled "Media on mac-mini"
+    And the folder lists "duplicates.txt" first
+
+  @rich.filerefs @remote-threads
+  Scenario: A file that's on another machine opens its folder there, with it picked
+    When I open the thread "Morning brief"
+    And a reply linking "the list" to "/Volumes/Media/duplicates.txt" streams in
+    And I click the link "the list"
+    Then the folder "/Volumes/Media" is open as a normal panel beside Highlights
+    And the folder panel is titled "Media on mac-mini"
+    And the folder has "duplicates.txt" picked
+
+  @rich.filerefs @remote-threads
+  Scenario: A path no machine has says where it looked
+    When I open the thread "Morning brief"
+    And a reply naming "/Volumes/Nowhere/clips" in code streams in
+    And I click the link "/Volumes/Nowhere/clips"
+    Then the thread says it "Couldn't find clips on this computer or on mac-mini"
+    And no file or folder panel is open
+
   @rich.cmdclick
   Scenario: A ⌘-click on a document opens it in its app, not the pane
     Given a file "notes.md" saying "# Notes" in a folder of its own

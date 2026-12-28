@@ -380,7 +380,7 @@ enum SendStep {
 }
 
 pub struct ThreadPane {
-    client: Arc<Client>,
+    pub(crate) client: Arc<Client>,
     /// Its transcript and box on their way in as it opens (open_motion.rs).
     pub(crate) entering: crate::open_motion::Entering,
     /// The app, from the composer as the pane's made: never read from the
@@ -390,7 +390,9 @@ pub struct ThreadPane {
     pub(crate) feed: ThreadFeed,
     /// How far its read has got (thread_load.rs): moved only by `move_load`.
     load: ThreadLoad,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
+    /// A path a click is asking the other machines about (elsewhere.rs).
+    pub(crate) looking: Option<crate::elsewhere::Looking>,
     /// The wait before a message still queued on an idle thread is let go
     /// (`check_queued`).
     queued_check: Option<Task<()>>,
@@ -456,6 +458,7 @@ impl ThreadPane {
             feed: ThreadFeed::new(TranscriptModel::new(None)),
             load: ThreadLoad::opening(),
             error: None,
+            looking: None,
             queued_check: None,
             subagent_id: None,
             refreshing: false,
@@ -506,6 +509,7 @@ impl ThreadPane {
             feed: ThreadFeed::new(TranscriptModel::new(None)),
             load: ThreadLoad::opening(),
             error: None,
+            looking: None,
             queued_check: None,
             subagent_id: Some(subagent_id),
             refreshing: false,
@@ -2752,7 +2756,7 @@ impl ThreadPane {
             c.map(|c| json!({ "seq": c.seq, "count": c.ends.len() }))
         };
         let loose_ends = json!({ "summary": ends(self.summary.loose_ends_check().as_ref()), "transcript": ends(self.feed.model().loose_ends()) });
-        json!({ "threadId": self.summary.id, "state": self.load_state(), "error": self.error, "atBottom": scroller.at_bottom(), "hasMoreAbove": self.has_more_above(), "spinner": self.load.view() == View::Spinner, "timing": self.timing_json(), "looseEnds": loose_ends, "threadFind": self.find_dump(), "lit": self.rows.lit_row, "seek": self.seek_state(), "rows": rows })
+        json!({ "threadId": self.summary.id, "state": self.load_state(), "error": self.error, "looking": self.looking_words(), "atBottom": scroller.at_bottom(), "hasMoreAbove": self.has_more_above(), "spinner": self.load.view() == View::Spinner, "timing": self.timing_json(), "looseEnds": loose_ends, "threadFind": self.find_dump(), "lit": self.rows.lit_row, "seek": self.seek_state(), "rows": rows })
     }
 
     /// The Swift dump's names, a failure with its message.
@@ -3110,6 +3114,7 @@ impl Render for ThreadPane {
             .when_some(self.error.clone(), |s, e| {
                 s.child(self.render_error_line(e, danger, muted, cx))
             })
+            .children(self.looking_line(muted))
             // Which thread started it (nested threads), then the find bar
             // while it's up (find.rs), above the transcript.
             .children(self.above_transcript(cx))
