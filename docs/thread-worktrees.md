@@ -25,7 +25,8 @@ All are optional, and `{}` is enough for a worktree per thread.
 - `setup` runs in the new worktree before the first turn. One script in the
   repo and plain words, as it runs by itself (docs/protocol/trust.md,
   "Trusting a repo's patches").
-- `check` is run by `tb land` before main moves; a failure stops it.
+- `check` is run by `tb land` before main moves; a failure stops it. A branch that
+  names none, when main does, lands through main's.
 - `teardown` runs in the worktree's root when the thread is archived or
   deleted, before the cleanup. Held to the same trust rules as `setup`.
 - `keep` lists build caches a reused worktree keeps (below, "Reusing

@@ -160,6 +160,25 @@ test('land ignores commits with no Important: line and ones already on main', as
   assert.equal(await land(t, c.opts), 0, c.err.join('\n'));
 });
 
+test("a branch that drops the repo's worktree.json is still landed through main's check", async () => {
+  const { root, main } = makeRepo();
+  commit(main, { '.threadbear/worktree.json': '{ "check": "./check.sh" }', 'check.sh': `#!/bin/sh\necho checked >> '${root}/checks'\n! test -f bad.txt\n` }, 'Add check');
+  sh(main, 'chmod +x check.sh && git add check.sh && git commit -qm executable');
+  const env = { THREADBEAR_HOME: path.join(root, 'no-runner'), THREADBEAR_THREAD_ID: undefined };
+  const bad = makeBranch(main, 'bad');
+  sh(bad.path, 'git rm -q .threadbear/worktree.json');
+  commit(bad.path, { 'bad.txt': 'bad\n' }, 'Drop it, and break something');
+  const before = sh(main, 'git rev-parse main');
+  const refused = await runTb(['land'], bad.path, env);
+  assert.equal(refused.code, 1, refused.out);
+  assert.equal(sh(main, 'git rev-parse main'), before);
+  const good = makeBranch(main, 'good');
+  sh(good.path, 'git rm -q .threadbear/worktree.json && git commit -qm "Drop it"');
+  const landed = await runTb(['land'], good.path, env);
+  assert.equal(landed.code, 0, landed.out);
+  assert.equal(fs.readFileSync(path.join(root, 'checks'), 'utf8'), 'checked\nchecked\n');
+});
+
 test('tb land refuses a check patch that cannot load after rebasing', async () => {
   const { root, main } = makeRepo(PATCH(`{ check: "true" }`));
   const t = makeBranch(main);

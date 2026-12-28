@@ -640,6 +640,7 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     : undefined;
   const checkFrom = safeEnvCheckFrom ?? path.relative(realpath(target.path), realpath(from));
   const checkSource = expectCommit ? (checkFrom ? path.join(target.mainCheckout, checkFrom) : target.mainCheckout) : from;
+  const checkAt = async (dir: string) => (await findWorktreePatch(dir, undefined, undefined, undefined, TRUST_ALL, true))?.check;
   const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true) : undefined;
   const sealedRoot = expectCommit ? path.join(cfg.home, 'runner', 'land-check') : undefined;
   const mainAt = async () => {
@@ -656,8 +657,9 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     // read the patch's check command string from mainCheckout (preserving any
     // subfolder `checkFrom`), while executing that command inside a fresh
     // fsck-verified clone under `sealedRoot` (inside cfg.home, write-denied by
-    // Seatbelt) on the branch's tree.
-    readCheck: async () => (await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true))?.check,
+    // Seatbelt) on the branch's tree. A branch that names no check (it
+    // dropped worktree.json, say) lands through main's: silence isn't a pass.
+    readCheck: async () => (await checkAt(checkSource)) ?? (expectCommit ? undefined : await checkAt(path.join(target.mainCheckout, checkFrom))),
     ...(allowFormat ? { allowFormat } : {}),
     ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
     // The whole check, no step skipped for having passed before.
