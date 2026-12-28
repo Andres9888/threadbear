@@ -630,9 +630,6 @@ export type Runtime = {
   // Retries a queue whose start failed (retryQueueSoon) so a transient write
   // failure like ENOSPC recovers on its own without manual resends.
   queueRetry?: TimerHandle;
-  // A restored worktree's setup running (setUpRestored): a writer a
-  // stopping save waits for.
-  restoreSetup?: Promise<void>;
   session?: AgentSession;
   // Silent-wake nudges sent since the last non-runner message (capped at
   // SILENT_WAKE_MAX, separate from stoppedWorkWakes), and whether the last

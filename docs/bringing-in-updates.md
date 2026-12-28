@@ -256,6 +256,13 @@ them that diff and ask before passing `--allow-format <id>` (see
 `docs/thread-worktrees.md`). The runner, the backend and the app
 then update themselves from main, as they do for any change.
 
+If they ever ran threads on virtual runners (a Fly machine per thread,
+taken out on 28 Dec 2026), first archive those threads and delete the
+machines in Fly on their old version: nothing here puts a leftover one to
+sleep any more. The backend's deploy is refused while a `runners` row still
+has `box`, an `uploadTickets` row `boxId` or a `commands` row the kind
+`save`: delete those rows in the Convex dashboard and it goes through.
+
 If something goes wrong afterwards, `git revert -m 1 <merge commit>` on
 main takes the whole release back out in one go.
 
