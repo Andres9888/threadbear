@@ -271,9 +271,9 @@ History: "Red on GitHub", 10 to 25 Nov.
   step fails; if it passes then, the times log says `secondRun`. A runner
   unit-test run that fails without saying which file failed gets one more
   run of that step before the check fails.
-- Every wait has a limit: an active check 45 minutes (`checkMaxMs`), the
-  wait for the lock 3 hours of awake time (`waitMaxMs`), and 12 rounds of
-  checks (`maxRounds`).
+- Every wait has a limit: an active check 45 minutes (`checkMaxMs`), or 90
+  with no check host set (`checkHereMaxMs`), the wait for the lock 3 hours
+  of awake time (`waitMaxMs`), and 12 rounds of checks (`maxRounds`).
 
 The runner's self-update builds a commit without running its own checks
 again only when a landing's check of that exact commit passed on a check

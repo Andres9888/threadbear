@@ -18,6 +18,7 @@ import { realPath } from './platform.ts';
 import { plainShell } from './system-tools.ts';
 import type { WorktreePatch } from './patches.ts';
 import { inBackground } from './background.ts';
+import { peekRunnerJson } from './config.ts';
 import { mainCheckoutOf as linkedMainCheckout } from './patch-trust.ts';
 import { dotDirOf } from './worktree-json.ts';
 import { untrustedGit, verifyGitObjects } from './safe-git.ts';
@@ -27,6 +28,7 @@ import { fingerprintFromFiles, folderEntries } from './patch-repos.ts';
 import { EXPOSURE_SLACK_MS, exposure } from './patch-exposure.ts';
 import { LAND_TIMES_FILE, failedBefore, isCarried, isPidAlive, joinQueue, leaveQueue, newQueueEntryId, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
 import {
+  CHECK_HERE_MAX_MS,
   CHECK_MAX_MS,
   CHECK_WALL_MAX_MS,
   MAX_CHECK_ROUNDS,
@@ -1210,7 +1212,7 @@ async function landPinned(
       const problem = await findUnusedExportsProblem(sealedTarget, ready, check);
       if (problem) return fail(rewriteMsg(problem));
       if (opts.setup) {
-        const setupRes = await runCheck(opts.setup, runDir, opts.shell, {}, landLimits.checkMaxMs, landLimits.checkWallMaxMs);
+        const setupRes = await runCheck(opts.setup, runDir, opts.shell, {}, checkLimitMs(opts.checkHere), landLimits.checkWallMaxMs);
         if (!setupRes.ok) {
           return fail(
             `Worktree setup failed in sealed checkout${setupRes.code !== undefined ? ` (exit ${setupRes.code})` : ''}, so ${MAIN} wasn't touched. The last lines of its output:`,
@@ -1221,7 +1223,7 @@ async function landPinned(
       }
       out(`Running the check: ${check}`);
       setRunning(common, { startedAt: Date.now(), branches: [t.branch], pid: process.pid, entries: [] });
-      const r = await runCheck(check, runDir, opts.shell, { ...(opts.full ? { THREADBEAR_CHECK_FRESH: '1' } : {}) }, landLimits.checkMaxMs, landLimits.checkWallMaxMs);
+      const r = await runCheck(check, runDir, opts.shell, { ...(opts.full ? { THREADBEAR_CHECK_FRESH: '1' } : {}) }, checkLimitMs(opts.checkHere), landLimits.checkWallMaxMs);
       setRunning(common, undefined);
       const intact = r.ok &&
         (await gitOut(runDir, ['rev-parse', 'HEAD'])) === checked &&
@@ -1338,7 +1340,7 @@ async function landPinned(
     out(ready.commits);
     if (opts.push) {
       try {
-        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile, out, home: opts.home });
+        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile, out, home: opts.home, checkHere: opts.checkHere });
       } catch (e) {
         out(`Landed, but ${MAIN} wasn't pushed to GitHub: ${(e as Error).message}`);
       }
@@ -2300,6 +2302,7 @@ export const landLimits: {
   aloneGraceMs: number;
   longWaitMs: number;
   checkMaxMs: number;
+  checkHereMaxMs: number;
   checkWallMaxMs: number;
   waitMaxMs: number;
   waitWallMaxMs: number;
@@ -2313,6 +2316,7 @@ export const landLimits: {
   aloneGraceMs: 30_000,
   longWaitMs: 90 * 60_000,
   checkMaxMs: CHECK_MAX_MS,
+  checkHereMaxMs: CHECK_HERE_MAX_MS,
   checkWallMaxMs: CHECK_WALL_MAX_MS,
   waitMaxMs: WAIT_LOCK_MAX_MS,
   waitWallMaxMs: WAIT_LOCK_WALL_MAX_MS,
@@ -2320,6 +2324,8 @@ export const landLimits: {
   offlineRetryDelaysMs: OFFLINE_RETRY_DELAYS_MS,
   maxRounds: MAX_CHECK_ROUNDS,
 };
+// How long a check may take: longer with no check host set (LandOptions.checkHere).
+const checkLimitMs = (here: boolean | undefined): number => (here ? landLimits.checkHereMaxMs : landLimits.checkMaxMs);
 
 // A passing check prints nothing of its own, so on 9 Nov finding out where
 // landings spent their time meant scraping transcripts and running timed
@@ -3452,7 +3458,7 @@ async function landLocked(
   // failure was (setAside).
   let lastFailed: QueueEntry[] | undefined;
   const runLimits = (): LandRunLimits => ({
-    checkMaxMs: landLimits.checkMaxMs,
+    checkMaxMs: checkLimitMs(opts.checkHere),
     offlineMaxMs: landLimits.offlineMaxMs,
     offlineRetryDelaysMs: landLimits.offlineRetryDelaysMs,
     maxRounds: landLimits.maxRounds,
@@ -3622,7 +3628,7 @@ async function landLocked(
         t.path,
         opts.shell,
         { ...groupEnv, ...(opts.full ? { THREADBEAR_CHECK_FRESH: '1' } : {}) },
-        runState.kind === 'checking' ? runState.timeoutMs : landLimits.checkMaxMs,
+        runState.kind === 'checking' ? runState.timeoutMs : checkLimitMs(opts.checkHere),
         landLimits.checkWallMaxMs,
       );
       setRunning(common, undefined);
@@ -3666,7 +3672,7 @@ async function landLocked(
         if (!(await back())) return fail(`The check timed out, so nothing landed. ${stuck}`);
         if (carried) return fail(committedMeanwhile);
         return fail(
-          `The check timed out after ${Math.round(landLimits.checkMaxMs / 60_000)} min${group.length ? ` (checking ${group.length + 1} landings together)` : ''}, so ${MAIN} wasn't touched. The last lines of its output:`,
+          `The check timed out after ${Math.round(checkLimitMs(opts.checkHere) / 60_000)} min${group.length ? ` (checking ${group.length + 1} landings together)` : ''}, so ${MAIN} wasn't touched. The last lines of its output:`,
           '',
           ...r.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES),
           '',
@@ -4063,7 +4069,7 @@ async function landLocked(
     // Never a reason to fail the landing, which is done.
     if (opts.push) {
       try {
-        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile: times.file, out, ...(opts.home ? { home: opts.home } : {}) });
+        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile: times.file, out, ...(opts.home ? { home: opts.home } : {}), checkHere: opts.checkHere });
       } catch (e) {
         out(`Landed, but ${MAIN} wasn't pushed to GitHub: ${(e as Error).message}`);
       }
@@ -4099,6 +4105,7 @@ async function pushMain(a: {
   timesFile: string;
   out: (line: string) => void;
   home?: string;
+  checkHere?: boolean;
 }): Promise<void> {
   const { mainCheckout: mc, out } = a;
   // Nobody's there to answer a password or host key prompt.
@@ -4181,10 +4188,11 @@ async function pushMain(a: {
     out(`Running the check on the merge: ${a.check}`);
     setRunning(a.common, { startedAt: Date.now(), branches: [`GitHub's ${MAIN}`], pid: process.pid, entries: [] });
     // To the check hosts as a group's goes, never this Mac for one person's
-    // THREADBEAR_CHECK_HOST.
+    // THREADBEAR_CHECK_HOST: here only with none in runner.json either.
+    const onThisMac = a.checkHere && !(a.home && checkHostSet({}, peekRunnerJson(a.home)));
     // From the root, as a landing's own check runs (checkFrom is only where
     // the patch was read from).
-    const r = await runCheck(a.check, dir, a.shell, { THREADBEAR_CHECK_GROUP: '1' }, landLimits.checkMaxMs, landLimits.checkWallMaxMs);
+    const r = await runCheck(a.check, dir, a.shell, { THREADBEAR_CHECK_GROUP: '1' }, checkLimitMs(onThisMac), landLimits.checkWallMaxMs);
     // A check that changed files or moved HEAD didn't check `fold` itself,
     // as for a landing (Codex, 17 Nov).
     const intact = (await gitOut(dir, ['rev-parse', 'HEAD'])) === fold &&
