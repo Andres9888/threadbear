@@ -94,6 +94,47 @@ final class InsideThreadsTests: XCTestCase {
         XCTAssertEqual(step.frame.minY, was.minY, accuracy: 1)
     }
 
+    /// A thread opened from the inbox, with the reply box tapped, and
+    /// messages to come in.
+    @MainActor private func openToReply() -> XCUIElement {
+        open("-ThreadbearLong", "-ThreadbearOpen", "long", "-ThreadbearPileUp", "30")
+        let box = app.textViews.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
+        box.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        return box
+    }
+
+    @MainActor private func putKeyboardAway() {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    /// A tap in the thread that opens nothing doesn't stop it following when
+    /// the keyboard next comes up.
+    @MainActor func testMessagesAreFollowedWithTheKeyboardUp() {
+        let box = openToReply()
+        putKeyboardAway()
+        box.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(text("New message 100").exists)
+        XCTAssertTrue(text("New message 100").waitForExistence(timeout: 40))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(text("New message 100").isHittable)
+    }
+
+    /// Scrolled up a little with the keyboard up, the end shows again once
+    /// it's put away.
+    @MainActor func testPuttingTheKeyboardAwayAtTheEndFollows() {
+        _ = openToReply()
+        drag(from: 0.25, to: 0.35)
+        putKeyboardAway()
+        XCTAssertFalse(text("New message 100").exists)
+        XCTAssertTrue(text("New message 100").waitForExistence(timeout: 40))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(text("New message 100").isHittable)
+    }
+
     @MainActor private func openAtWork() {
         open("-ThreadbearLong", "-ThreadbearLongAtWork", "-ThreadbearOpen", "long", "-ThreadbearPileUp", "30")
         XCTAssertTrue(line("Check 30:").waitForExistence(timeout: 20))
