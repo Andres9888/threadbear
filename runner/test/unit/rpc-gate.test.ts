@@ -187,6 +187,8 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['threads.carryOn', { threadId: THEM.full, index: 0, text: 'Ship it' }, /new thread is the user's/],
   ['threads.carryOn', { threadId: ME.full, index: 0, text: 'Ship it' }, /new thread is the user's/],
   // Saying a stranger's message isn't what a thread waits for is his too.
+  ['threads.regenerateTitle', { threadId: THEM.full }, /is the user's to do/],
+  ['threads.regenerateTitle', { threadId: ME.full }, /is the user's to do/],
   ['threads.keepWaiting', { threadId: THEM.full, id: 'm1' }, /back to waiting is the user's/],
   ['threads.keepWaiting', { threadId: ME.full, id: 'm1' }, /back to waiting is the user's/],
   ['runner.reinstall', {}, /Reinstall now/],

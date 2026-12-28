@@ -184,6 +184,8 @@ export class CallerGate {
     // "Not it, keep waiting" says a stranger's message isn't what the user
     // waits for: theirs to judge, Full access or not. An agent snoozes itself.
     if (method === 'threads.keepWaiting') throw new RpcError(ErrorCode.notAllowed, "Putting a thread back to waiting is the user's to do, from the message that woke it. To go back to sleep yourself, end your turn with snooze.");
+    // It replaces a title the user typed, and counts as theirs after.
+    if (method === 'threads.regenerateTitle') throw new RpcError(ErrorCode.notAllowed, "Regenerating a title is the user's to do, from the thread's menu. To rename a thread, use the update_thread tool.");
     // His pick in a design review is his writing in that thread: it lifts
     // outside content's hold there and reads as his latest word, on this
     // runner or another (runner/reviews.ts, byOwner). Never a thread's,

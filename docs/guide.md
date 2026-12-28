@@ -1415,6 +1415,12 @@ from its ... menu or by right-clicking its row: that asks for the new name
 in a small box and leaves you on whatever you were reading. Return saves
 and Escape cancels; the new name shows straight away.
 
+**Regenerate title**, under Rename in the same menus, has a small model
+write a new title from the thread's first and latest messages, which takes
+a few seconds. It replaces a title you typed too, and then counts as yours,
+so nothing else renames the thread. It's only there for threads on this
+computer.
+
 A thread another thread's agent started archives itself when it finishes
 with nothing left for you: nothing asked, no follow-ups suggested, nothing
 uncommitted, unlanded or unmerged, no background job running and no

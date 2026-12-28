@@ -647,6 +647,40 @@ impl Threadbear {
         self.update_thread(id, move |t| t.title = local, json!({ "title": title }), cx);
     }
 
+    /// Regenerate title: a small model names the thread from what's in it
+    /// now, which takes a few seconds, so its row shows a spinner meanwhile.
+    /// When it can't, the title stays and the app says why.
+    pub(crate) fn regenerate_title(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.title_busy.insert(id.clone()) {
+            return;
+        }
+        // Not `call_for_thread`: a rename typed meanwhile would wait for it.
+        let going = crate::call(
+            self.client.clone(),
+            "threads.regenerateTitle",
+            json!({ "threadId": id }),
+        );
+        cx.spawn(async move |this, cx| {
+            let res = going.await;
+            this.update(cx, |this, cx| {
+                this.title_busy.remove(&id);
+                // The new title comes with the runner's next summary.
+                match res {
+                    Ok(_) => {}
+                    Err(e) if e.code == -32601 => this.show_error(
+                        "The runner can't regenerate titles yet. It will once it updates.".into(),
+                        cx,
+                    ),
+                    Err(e) => this.show_error(e.message, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     // The bar's buttons: back, forward, share, the ... menu.
 
     pub(crate) fn render_header_buttons(

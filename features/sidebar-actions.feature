@@ -54,7 +54,7 @@ Feature: Acting on a thread from its sidebar row
   @sidebar.row.menu
   Scenario: Right-clicking a row offers what can be done to it
     When I right-click the row "Morning brief"
-    Then the row's menu offers "Rename | Star | Hibernate | Archive | Copy thread id"
+    Then the row's menu offers "Rename | Regenerate title | Star | Hibernate | Archive | Copy thread id"
 
   # The Swift app's is AppKit's own menu, which takes Escape by itself; its
   # script can't press a key into one.
@@ -78,6 +78,14 @@ Feature: Acting on a thread from its sidebar row
     And I press Return
     Then the rename box is closed
     And the sidebar lists "Evening brief"
+    And the open thread is "Rename the Settings tabs"
+
+  @sidebar.row.menu
+  Scenario: Regenerate title in a row's menu gives that thread a new title
+    When I open the thread "Rename the Settings tabs"
+    And I right-click the row "Morning brief" and leave its menu open
+    And I choose "Regenerate title" in the menu
+    Then the sidebar lists "Plan the morning"
     And the open thread is "Rename the Settings tabs"
 
   @sidebar.row.menu

@@ -122,6 +122,7 @@ export const THREAD_METHODS = new Set([
   'threads.commands',
   'threads.contextUsage',
   'threads.explain',
+  'threads.regenerateTitle',
   'threads.hibernateWhen',
   'threads.keepWaiting',
   'threads.removeHighlight',
@@ -1144,6 +1145,8 @@ export class RpcServer {
         return r.markSeen(reqString(p, 'threadId'), reqNumber(p, 'seq'));
       case 'threads.highlights':
         return r.highlights(reqString(p, 'threadId'));
+      case 'threads.regenerateTitle':
+        return r.regenerateTitle(reqString(p, 'threadId'));
       case 'threads.explain': {
         const selection = reqString(p, 'selection');
         if (!selection.trim()) throw bad('selection is empty');

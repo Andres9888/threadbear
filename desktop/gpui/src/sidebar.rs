@@ -535,6 +535,7 @@ pub(crate) enum MenuAction {
     WakeWhen,
     Delete,
     Rename,
+    RegenerateTitle,
     CopyId,
     Sort(InboxOrder),
     Group(InboxGroup),
@@ -1745,6 +1746,7 @@ impl Threadbear {
             // A box over the window, so the thread isn't opened to rename it
             // (header.rs). Clicking the bar's title still edits it in place.
             MenuAction::Rename => self.rename_in_box(id, window, cx),
+            MenuAction::RegenerateTitle => self.regenerate_title(id, cx),
             MenuAction::TrackAsTask => self.track_thread_as_task(&id, window, cx),
             MenuAction::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
             // BearDock isn't in this app yet, so a thread opens in the main pane.
@@ -1829,12 +1831,25 @@ impl Threadbear {
         rows.extend([
             MenuRow::separator(),
             MenuRow::item("Rename", "pencil", MenuAction::Rename),
-            if t.is_starred() {
-                MenuRow::item("Remove Star", "star.slash", MenuAction::Star(false))
-            } else {
-                MenuRow::item("Star", "star", MenuAction::Star(true))
-            },
         ]);
+        // Another runner's thread can't be asked for one (runner/src/parity.ts).
+        if !t.is_remote() {
+            let row = MenuRow::item(
+                "Regenerate title",
+                "arrow.clockwise",
+                MenuAction::RegenerateTitle,
+            );
+            rows.push(if self.title_busy.contains(&t.id) {
+                row.disabled()
+            } else {
+                row
+            });
+        }
+        rows.push(if t.is_starred() {
+            MenuRow::item("Remove Star", "star.slash", MenuAction::Star(false))
+        } else {
+            MenuRow::item("Star", "star", MenuAction::Star(true))
+        });
         rows.extend(self.thread_task_menu_row(t));
         rows.push(MenuRow::submenu(
             "Hibernate",
@@ -4248,9 +4263,25 @@ impl Threadbear {
                     .flex_1()
                     .min_w_0()
                     .gap(px(if style::compact() { 1. } else { 3. }))
-                    .child(h_flex().child(title_el).when(show_buttons, |s| {
-                        s.child(div().flex_none().w(px(actions_room)).h(px(1.)))
-                    }))
+                    .child(
+                        h_flex()
+                            .child(title_el)
+                            .when(self.title_busy.contains(&t.id), |s| {
+                                s.child(
+                                    div()
+                                        .id("title-busy")
+                                        .flex_none()
+                                        .ml(px(4.))
+                                        .tip("Writing a new title")
+                                        .child(
+                                            crate::spinner::TurningArc::new(10., p.faint).layered(),
+                                        ),
+                                )
+                            })
+                            .when(show_buttons, |s| {
+                                s.child(div().flex_none().w(px(actions_room)).h(px(1.)))
+                            }),
+                    )
                     .child(second_line),
             )
             .when_some(buttons, |s, b| {

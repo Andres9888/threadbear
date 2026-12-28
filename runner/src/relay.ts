@@ -3249,6 +3249,8 @@ function describe(method: string): string {
       return 'Its highlights';
     case 'threads.explain':
       return 'Explain';
+    case 'threads.regenerateTitle':
+      return 'Regenerating its title';
     case 'threads.tickAsk':
       return 'Ticking an ask';
     case 'threads.delete':

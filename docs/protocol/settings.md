@@ -295,7 +295,9 @@ older runner's `openRouterKey`, `dailyBudgetUsd`, `spentTodayUsd` and
   it, unless someone has set one meanwhile. Threads from before any
   model could be reached keep their first line until `threads.retitle`
   names them too. Later, the librarian renames a thread whose title no
-  longer says what it's about (see Projects).
+  longer says what it's about (see Projects). Regenerate title in a
+  thread's menu (`threads.regenerateTitle`) asks for a new one whoever set
+  the last, and it counts as the user's own.
 - **Failures.** A call never throws: it says why it didn't answer
   (`no-pool`: no pool, or none of its logins can run small jobs under
   `models.providers`; `no-room`: every login is out of room; `off`: this
