@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { denyWaitLoop, isWaitCommand, outputFiles, OWN_JOB_REASON, STAYS_UP_MARK, shellCode, sleepSeconds, SHORT_WAIT_MARK, WAIT_LOOP_REASON } from '../../src/wait-loops.ts';
+import { assertLinear } from '../helpers/linear.ts';
 
 test('sleep arguments read as seconds', () => {
   assert.equal(sleepSeconds('30'), 30);
@@ -73,31 +74,6 @@ test('the reason keeps a job the turn started apart from a wait on something out
   assert.doesNotMatch(ownPart, /schedule_message/);
   assert.doesNotMatch(WAIT_LOOP_REASON.slice(outside), /landing/);
 });
-
-// CPU time of fn: the clock alone fails on a busy machine (a Linux follower's
-// update build took 78 ms, 18 Nov; Ville's Mac at a load of 37, 169 ms, 20 Nov).
-function cpuMs(fn: () => void): number {
-  const t = process.cpuUsage();
-  fn();
-  const d = process.cpuUsage(t);
-  return (d.user + d.system) / 1000;
-}
-
-// Fails unless fn's time grows in line with n. Under `limit` passes at once;
-// over it, a slow core (an update build at background priority on an M1's
-// efficiency cores took over 250 ms, 27 Dec) is told from a slow read by a
-// quarter of the input: about 4 times the time when linear, 16 when quadratic.
-function assertLinear(fn: (n: number) => void, n: number, what: string, limit = 250): void {
-  let big = Infinity;
-  let small = Infinity;
-  for (let i = 0; i < 5; i++) {
-    big = Math.min(big, cpuMs(() => fn(n)));
-    if (big < limit) return;
-    small = Math.min(small, cpuMs(() => fn(n / 4)));
-    if (big < small * 8) return;
-  }
-  assert.fail(`${what}: ${big} ms of CPU, ${small} ms for a quarter of it`);
-}
 
 test('a long command is read in linear time', () => {
   // 10 KB of unclosed loops took 300 ms with the first regex (Codex's review).
