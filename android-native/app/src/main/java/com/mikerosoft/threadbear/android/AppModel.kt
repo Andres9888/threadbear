@@ -89,7 +89,8 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
     private val appContext = context.applicationContext
     private val store = PairingStore(context)
     private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
-    private var transport: ConvexFfiTransport? = null
+    /** The client this pairing uses, for a command waiting for a connection to go out on the newest; another pairing has its own. */
+    private var client = MutableStateFlow<ConvexFfiTransport?>(null)
 
     private val _backend = MutableStateFlow<PhoneBackend?>(null)
     val backend: StateFlow<PhoneBackend?> = _backend
@@ -676,13 +677,14 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
             clearLocalSyncedPrefs()
         }
         prefs.edit().putString("syncedPrefsDeploymentURL", pairing.deploymentUrl).apply()
-        closeLater(transport)
+        closeLater(client.value)
         val t = ConvexFfiTransport(pairing.deploymentUrl)
-        transport = t
+        if (_pairing.value != pairing) client = MutableStateFlow(null)
+        client.value = t
         val newPairing = _pairing.value != pairing || !shell.hasStartStore
         if (newPairing) deliveredTargets = null
         _pairing.value = pairing
-        val b = PhoneBackend(t, pairing.token, httpQuery = PhoneBackend.httpQueryFor(pairing.deploymentUrl))
+        val b = PhoneBackend(t, pairing.token, httpQuery = PhoneBackend.httpQueryFor(pairing.deploymentUrl), current = client)
         _backend.value = b
         if (newPairing) shell.restoreStarts(pairing.deploymentUrl, pairing.token)
         _connection.value += 1
@@ -1182,8 +1184,8 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         clearLocalSyncedPrefs()
         prefs.edit().remove("syncedPrefsDeploymentURL").apply()
         watchdog.reset()
-        closeLater(transport)
-        transport = null
+        closeLater(client.value)
+        client.value = null
         _backend.value = null
         _pairing.value = null
         identityJob?.cancel()

@@ -287,7 +287,10 @@ Rows swipe left
 to archive and right to hibernate (wake, a starred one that's asleep), and
 a long press has Star, Hibernate, Archive, Mark as read and Copy Thread ID.
 Archive and hibernate hide the row at once and wait for the runner
-(ShellModel), as the iPhone's do.
+(ShellModel), as the iPhone's do. A command waits up to five seconds for a
+connection, on whichever client the app has by then, and then fails for good:
+it's never handed to a client without one, as that says it failed, keeps it and
+sends it later (`PhoneBackend.command`).
 
 ## Slices
 

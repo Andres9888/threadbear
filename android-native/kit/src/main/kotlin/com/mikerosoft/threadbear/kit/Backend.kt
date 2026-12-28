@@ -4,13 +4,20 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -29,6 +36,8 @@ import kotlinx.serialization.json.put
 class PhoneBackend(
     private val transport: ConvexTransport,
     private val token: String,
+    /** The transport this pairing uses now: [transport], until the connection's made afresh. */
+    private val current: Flow<ConvexTransport?> = flowOf(transport),
     private val httpQuery: (suspend (String, Map<String, JsonElement>) -> String)? = null,
 ) {
     val connected: StateFlow<Boolean> get() = transport.connected
@@ -60,8 +69,18 @@ class PhoneBackend(
             }
         }
 
+    /**
+     * Sends a command, if there's a connection or one comes in a few seconds.
+     * Without one the Convex client says a mutation failed but keeps it, and
+     * sends it later: so it's never given one, and what's said to have failed
+     * hasn't gone and won't.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun command(name: String, args: Map<String, JsonElement>): String {
-        val answer = parseJson(transport.mutation(name, args))
+        val up = withTimeoutOrNull(BLIP_MS) {
+            current.flatMapLatest { t -> t?.connected?.filter { it }?.map { t } ?: emptyFlow() }.first()
+        } ?: throw TransportError.Network("no connection", says = PendingCommand.OUT_OF_REACH)
+        val answer = parseJson(up.mutation(name, args))
         return (answer as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: throw TransportError.Server("Couldn't read the server's answer")
     }
@@ -498,6 +517,9 @@ class PhoneBackend(
     }
 
     companion object {
+        /** How long a command waits for a connection: a blip, or the app just back on screen. */
+        private const val BLIP_MS = 5_000L
+
         /**
          * Uncached HTTP `POST <deploymentUrl>/api/query` directly to Convex,
          * bypassing `MobileConvexClient`'s local subscription cache so liveness
