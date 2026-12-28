@@ -168,6 +168,18 @@ test('a file whose process freezes as it exits is killed and fails by name, and 
   assert.doesNotMatch(r.out, /^test at test\/b\.test\.mjs/m);
 });
 
+test('a file whose process takes too much memory is killed and fails by name, saying why, and the rest still run', NO_SIGNALS_ON_WINDOWS, (t) => {
+  // Outside the JS heap, as node's own failed comparisons take it (issue 201).
+  const f = files(t, { a: 'globalThis.held = Buffer.alloc(700 * 1024 * 1024, 1); return new Promise((r) => setTimeout(r, 50_000));', b: '' });
+  const report = path.join(f.dir, 'stopped.json');
+  const r = f.run('--test-force-exit', '--memory-limit=500', 'test/*.test.mjs');
+  assert.equal(r.status, 1, r.out);
+  assert.deepEqual(r.log, ['a', 'b']);
+  assert.match(r.out, /test\/a\.test\.mjs was using \d+ MB of memory \(the limit is 500 MB; .*\), so its process was killed/);
+  f.run('--test-force-exit', '--memory-limit=500', `--fail-fast=${report}`, 'test/*.test.mjs');
+  assert.match(fs.readFileSync(report, 'utf8'), /test\/a\.test\.mjs \(the file, naming no test: killed for using \d+ MB of memory/);
+});
+
 test('--import is loaded in each file\'s process, and not in the one that runs them', (t) => {
   const f = files(t, { a: '', b: '' });
   const seen = path.join(f.dir, 'imported');
