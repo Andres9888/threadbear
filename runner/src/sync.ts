@@ -3602,7 +3602,7 @@ export class ConvexSync {
   // nothing to try again for, and the next start looks again.
   private async fillProfile(): Promise<void> {
     const { findProfile, key } = this.deps;
-    if (this.profileLooked || !findProfile || !key || !this.ownerKey() || this.deps.box) return;
+    if (this.profileLooked || !findProfile || !key || !this.ownerKey()) return;
     this.profileLooked = true;
     try {
       const missing = (await this.backend('query', 'sync:profileMissing', { key })) as { name: boolean; picture: boolean };
