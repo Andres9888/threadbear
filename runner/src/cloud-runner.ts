@@ -15,13 +15,16 @@ import { CONVEX_BIN } from './convex-keys.ts';
 import { convexScratchDir } from './runner-keys.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 
-type Cloud = { runnerId: string; name: string; org: string; region: string; createdAt: number; keyExpiresAt: number; app: string; state: string; error?: string; refused?: true };
-/** `logins`: this Mac's Claude logins it would get; `sharing`: whether it does (login-share.ts). */
-export type CloudRunnerState = { fly: FlyState; runner?: Cloud; logins: string[]; sharing: boolean; github?: { code: string; url: string } };
+type Cloud = { runnerId: string; name: string; org: string; region: string; createdAt: number; keyExpiresAt: number; app: string; size?: string; state: string; error?: string; refused?: true };
+const SIZES: readonly unknown[] = ['small', 'medium', 'large'];
+/** `sizes`: how big it is can be chosen. `logins`: this Mac's Claude logins it would get; `sharing`: whether it does (login-share.ts). */
+export type CloudRunnerState = { fly: FlyState; runner?: Cloud; sizes?: true; logins: string[]; sharing: boolean; github?: { code: string; url: string } };
 
 export type CloudRunnerDeps = {
   // The experiment on, the owner key and a backend that has cloudHost.ts.
   on(): boolean;
+  // The backend takes a size.
+  sizes(): boolean;
   call(kind: 'action' | 'query' | 'mutation', fn: string, args: Record<string, unknown>): Promise<unknown>;
   fly: FlyConnect;
   runnerId: string;
@@ -99,7 +102,7 @@ export class CloudRunner {
     // It never got as far as having logins to keep: the next one is asked about them again.
     if (runner?.state === 'failed' && logins.on(runner.runnerId)) logins.forget(runner.runnerId);
     const github = this.deps.code();
-    const state = { fly: this.deps.fly.state(), ...(runner ? { runner } : {}), logins: logins.emails(), sharing: Boolean(runner && logins.on(runner.runnerId)), ...(github ? { github } : {}) };
+    const state = { fly: this.deps.fly.state(), ...(runner ? { runner } : {}), ...(this.deps.sizes() ? { sizes: true as const } : {}), logins: logins.emails(), sharing: Boolean(runner && logins.on(runner.runnerId)), ...(github ? { github } : {}) };
     // Being made or deleted, which the backend does by itself.
     if (runner && runner.state !== 'ready' && runner.state !== 'failed') this.again();
     const said = JSON.stringify(state);
@@ -142,8 +145,11 @@ export class CloudRunner {
   }
 
   /** Makes it, paid for by that organization. `flySignedOut` false: Fly still has the sign-in used, to remove there. */
-  async create(orgId: string, shareLogins = false): Promise<{ flySignedOut: boolean }> {
+  async create(orgId: string, shareLogins = false, size: unknown = 'small'): Promise<{ flySignedOut: boolean }> {
     this.mustBeOn();
+    if (!SIZES.includes(size)) throw bad('A cloud runner is small, medium or large.');
+    // An older backend would turn it down only after the Fly sign-in was spent.
+    if (size !== 'small' && !this.deps.sizes()) throw bad('Your backend can only make a small one until it updates. Choose Small, or try again later.');
     if (this.making) throw bad('It is being set up already.');
     this.making = true;
     try {
@@ -161,7 +167,7 @@ export class CloudRunner {
       if (runner) this.deps.logins.forget(runner.runnerId);
       if (shareLogins) this.deps.logins.want(runnerId);
       const asked = this.deps.call('action', 'cloudHost:setUpCloud', {
-        flyKey: made.key, keyExpiresAt: made.keyExpiresAt, app: made.app, org: made.org.name, region: made.region, commit,
+        flyKey: made.key, keyExpiresAt: made.keyExpiresAt, app: made.app, org: made.org.name, region: made.region, commit, ...(size === 'small' ? {} : { size }),
         runnerId, name: 'Cloud', ownerRunnerId: this.deps.runnerId,
       });
       await asked.catch((e: unknown) => {

@@ -16,6 +16,9 @@ export const HOST_BOOT_MS = 15 * 60_000;
 // up to an hour apart.
 export const REMOVE_MAX_MS = 60 * 60_000;
 
+/** How big its machine is: cloudFly.ts GUESTS has what each is on Fly. */
+export const hostSizeV = v.union(v.literal('small'), v.literal('medium'), v.literal('large'));
+
 export const hostStateV = v.union(
   // `retryAt`: when the next try starts if this one hasn't answered.
   v.object({ kind: v.literal('creating'), retryAt: v.number(), giveUpAt: v.number() }),

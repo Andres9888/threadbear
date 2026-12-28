@@ -2521,6 +2521,7 @@ async function main(): Promise<void> {
   // The owner's cloud runner on Fly (cloud-runner.ts, docs/cloud-runner.md).
   const cloudRunner = new CloudRunner({
     on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),
+    sizes: () => sync.cloudSizesReady(),
     call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
     fly: new FlyConnect({ changed: () => cloudRunner.look() }),
     runnerId: syncRunnerId,
@@ -2579,7 +2580,7 @@ async function main(): Promise<void> {
   methods['cloudRunner.state'] = () => cloudRunner.state();
   methods['cloudRunner.connect'] = () => cloudRunner.connect();
   methods['cloudRunner.cancel'] = () => cloudRunner.cancel();
-  methods['cloudRunner.create'] = (p) => cloudRunner.create(String(p.orgId ?? ''), p.shareLogins === true);
+  methods['cloudRunner.create'] = (p) => cloudRunner.create(String(p.orgId ?? ''), p.shareLogins === true, p.size);
   methods['cloudRunner.remove'] = (p) => cloudRunner.remove(String(p.runnerId ?? ''), p.gone === true);
   // Starting threads on other runners, and a runner key's requests for
   // that (docs/protocol/runners.md, "Asking another runner").

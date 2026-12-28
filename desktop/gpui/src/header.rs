@@ -2730,7 +2730,7 @@ impl Threadbear {
     /// (`ownCheckout`): the one the runner follows main in, or a fork's
     /// release checkout, or for a debug build the one it was compiled from,
     /// when the file is there. None when there's nowhere to work.
-    fn own_checkout(&self) -> Option<String> {
+    pub(crate) fn own_checkout(&self) -> Option<String> {
         if let Some(checkout) = self
             .runner_checkout
             .clone()

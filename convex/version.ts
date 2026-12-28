@@ -999,4 +999,8 @@
 //    take the picture away. sync:profileMissing and sync:fillProfile, the
 //    owner's alone: the main Mac fills what has never been set. An app shows
 //    Change picture only from 193.
-export const API_VERSION = 193;
+// 194: how big the owner's cloud runner is. cloudHost:setUpCloud takes `size`
+//    (small, medium or large; none is small, as every one before was), and
+//    cloudHost:cloud says its `size`. A runner offers the choice, and sends
+//    it, only to 194 or later (CLOUD_SIZE_API_VERSION).
+export const API_VERSION = 194;

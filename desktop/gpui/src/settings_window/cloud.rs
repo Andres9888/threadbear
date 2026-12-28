@@ -122,10 +122,10 @@ impl SettingsWindow {
                     .tip("How Cloud is now")
                     .child(cloud::state_words(&runner)),
             )
-            .child(div().text_color(secondary).child(format!(
-                "{} It sleeps when nothing is running.",
-                cloud::COST
-            )))
+            .child(div().text_color(secondary).child(match runner.size {
+                Some(size) => format!("{} It sleeps when nothing is running.", size.cost()),
+                None => "It sleeps when nothing is running.".to_owned(),
+            }))
             .when_some(error, |s, e| {
                 s.child(
                     div()

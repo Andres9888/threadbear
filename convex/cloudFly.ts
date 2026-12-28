@@ -31,7 +31,15 @@ fi
 exec bash "$release/runner/scripts/fly-runner.sh"
 `;
 
-export type HostSpec = { app: string; region: string; runnerId: string; url: string; commit: string; disk: string };
+/** The machine sizes offered, and what each is on Fly: shared CPUs take up to 2 GB each. The app says what they cost (desktop/core/src/cloud.rs). */
+export const GUESTS = {
+  small: { cpu_kind: 'shared', cpus: 2, memory_mb: 2048 },
+  medium: { cpu_kind: 'shared', cpus: 4, memory_mb: 4096 },
+  large: { cpu_kind: 'shared', cpus: 8, memory_mb: 8192 },
+} as const;
+export type HostSize = keyof typeof GUESTS;
+// No size: one asked for before there was a choice, which was small.
+export type HostSpec = { app: string; region: string; runnerId: string; url: string; commit: string; disk: string; size?: HostSize };
 type Volume = { id: string; name: string; state: string; encrypted: boolean };
 type Machine = { id: string; state: string; config?: { metadata?: Record<string, string>; mounts?: { volume: string }[] } };
 
@@ -90,7 +98,7 @@ export async function provision(s: HostSpec, token: string, bootToken: string, r
   const made = await ask<Machine>(s, token, 'POST', '/machines', request, {
     name: s.runnerId, region: s.region,
     config: {
-      image, guest: { cpu_kind: 'shared', cpus: 2, memory_mb: 2048 },
+      image, guest: GUESTS[s.size ?? 'small'],
       metadata: { tb_runner: s.disk },
       mounts: [{ volume: volume.id, path: '/data' }],
       files: [{ guest_path: '/boot-runner.sh', raw_value: btoa(boot) }],

@@ -112,6 +112,36 @@ impl Pokes {
     }
 }
 
+/// A picture of the bear, `width` by `height`. Poked, it squashes and sways
+/// from its feet and settles (HomePage's keyframes). GPUI can't turn a
+/// picture, so the Swift app's tilt is a sway: the picture's middle moving as
+/// far as the tilt would take it.
+pub(crate) fn wobbling(
+    image: Arc<Image>,
+    (width, height): (f32, f32),
+    poked: Option<std::time::Instant>,
+) -> AnyElement {
+    let length = threadbear_core::juice::WOBBLE;
+    let picture = img(image).size_full().object_fit(ObjectFit::Contain);
+    let Some(at) = poked.filter(|at| at.elapsed() < length) else {
+        return picture.into_any_element();
+    };
+    div()
+        .relative()
+        .size_full()
+        .child(div().absolute().bottom_0().child(picture).with_animation(
+            SharedString::from(format!("home-wobble-{at:?}")),
+            Animation::new(length),
+            move |el, t| {
+                let (squash, sway) =
+                    threadbear_core::juice::wobble(t * length.as_secs_f32(), height);
+                let (w, h) = (width * squash, height * (2. - squash));
+                el.w(px(w)).h(px(h)).left(px((width - w) / 2. + sway))
+            },
+        ))
+        .into_any_element()
+}
+
 impl Threadbear {
     fn pokes_mut(&mut self, art: Art) -> &mut Pokes {
         match art {
@@ -133,46 +163,10 @@ impl Threadbear {
     ) -> AnyElement {
         let secondary = style::secondary_text(cx);
         let line = self.pokes_mut(art).line;
-        let poked = self
-            .pokes_mut(art)
-            .poked
-            .filter(|at| at.elapsed() < threadbear_core::juice::WOBBLE);
+        let poked = self.pokes_mut(art).poked;
         let (width, height) = art.size();
         let (width, height) = (width * scale, height * scale);
-        // Poked, it squashes and sways from its feet and settles (HomePage's
-        // keyframes). GPUI can't turn a picture, so the Swift app's tilt is a
-        // sway: the picture's middle moving as far as the tilt would take it.
-        let picture_el = match poked {
-            None => img(art.image())
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            Some(at) => {
-                let length = threadbear_core::juice::WOBBLE;
-                div()
-                    .relative()
-                    .size_full()
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .child(img(art.image()).size_full().object_fit(ObjectFit::Contain))
-                            .with_animation(
-                                SharedString::from(format!("home-wobble-{at:?}")),
-                                Animation::new(length),
-                                move |el, t| {
-                                    let (squash, sway) = threadbear_core::juice::wobble(
-                                        t * length.as_secs_f32(),
-                                        height,
-                                    );
-                                    let (w, h) = (width * squash, height * (2. - squash));
-                                    el.w(px(w)).h(px(h)).left(px((width - w) / 2. + sway))
-                                },
-                            ),
-                    )
-                    .into_any_element()
-            }
-        };
+        let picture_el = wobbling(art.image(), (width, height), poked);
         div()
             .relative()
             .flex_none()

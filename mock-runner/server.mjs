@@ -540,7 +540,7 @@ const CLOUD_ORGS = [
 ];
 const cloud = {
   on: Boolean(process.env.MOCK_CLOUD),
-  state: { fly: { step: 'idle' }, logins: ['sam@example.com', 'sam@work.example'], sharing: false },
+  state: { fly: { step: 'idle' }, sizes: true, logins: ['sam@example.com', 'sam@work.example'], sharing: false },
   calls: [],
   hold: undefined,
 };
@@ -3760,7 +3760,7 @@ async function dispatch(client, method, p) {
       await cloudAsk(method, p);
       const org = CLOUD_ORGS.find((o) => o.id === p.orgId);
       if (cloud.state.fly.step !== 'choose' || !org?.canPay) throw rpcError(-32602, 'Choose who pays first.');
-      setCloud({ fly: { step: 'idle' }, runner: cloudRunner({ org: org.name }), sharing: p.shareLogins === true });
+      setCloud({ fly: { step: 'idle' }, runner: cloudRunner({ org: org.name, size: p.size ?? 'small' }), sharing: p.shareLogins === true });
       return { flySignedOut: true };
     }
     case 'cloudRunner.remove': {
@@ -3793,6 +3793,7 @@ async function dispatch(client, method, p) {
       const next = {};
       if (p.fly) next.fly = p.fly.step === 'choose' ? { email: 'sam@example.com', orgs: CLOUD_ORGS, ...p.fly } : p.fly;
       if (p.logins) next.logins = p.logins;
+      if (p.sizes !== undefined) next.sizes = p.sizes;
       if (p.runner === null) next.runner = undefined;
       else if (p.runner) next.runner = { ...(cloud.state.runner ?? cloudRunner({})), ...p.runner };
       setCloud(next);
@@ -5007,7 +5008,7 @@ function broadcastRemote() {
 function cloudRunner(over) {
   return {
     runnerId: 'cloud-0a1b2c3d', name: 'Cloud', org: 'Personal', region: 'lhr', createdAt: Date.now(), keyExpiresAt: Date.now() + 365 * 86_400_000,
-    app: 'threadbear-5f0c2a9b71de4c3aa812', state: 'creating', ...over,
+    app: 'threadbear-5f0c2a9b71de4c3aa812', size: 'small', state: 'creating', ...over,
   };
 }
 

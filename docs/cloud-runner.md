@@ -17,6 +17,22 @@ The main Mac's runner does this for the person at the app
 (`cloudRunner.*` in [the protocol](protocol/connection.md)). A thread's key
 is refused, as someone pays for it.
 
+The window says what a cloud runner is, then where it runs, before any of
+this. Fly is the only provider. Request a provider opens a GitHub issue for
+the person to post, and Have an agent add one opens a new thread in their
+copy of Threadbear with the words for it. It also asks how big the machine is:
+
+| Size | On Fly | About, while awake |
+|---|---|---|
+| Small | 2 shared CPUs, 2 GB | 2¢ an hour |
+| Medium | 4 shared CPUs, 4 GB | 5¢ an hour |
+| Large | 8 shared CPUs, 8 GB | 10¢ an hour |
+
+What each is on Fly is in [cloudFly.ts](../convex/cloudFly.ts) and the prices,
+from Fly's dearest region, in [cloud.rs](../desktop/core/src/cloud.rs). The
+size is kept for the machine's life: to change it, delete Cloud and make
+another.
+
 1. **Sign in to Fly.** [fly-connect.ts](../runner/src/fly-connect.ts) opens
    the same browser sign-in as `flyctl`, with PKCE and a listener on
    127.0.0.1 for 15 minutes.
@@ -30,7 +46,8 @@ is refused, as someone pays for it.
    it leaves the Mac. A key it can't limit isn't used. Then it ends the Fly sign-in, which was only ever in
    memory. If Fly won't end it, `create` says so.
 4. **The machine.** The key goes to your Convex deployment, which makes the
-   disk and machine in the Fly region nearest your Mac.
+   disk and machine in the Fly region nearest your Mac, or where Fly is moving
+   that region to, as it closes 11 of them by the end of March 2027.
 
 Setup gives your deployment `BOX_SEAL_KEY` if it has none: 32 random bytes in
 base64, which seal the app's Fly key there. Change it and the sealed key can't be

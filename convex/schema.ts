@@ -11,7 +11,7 @@ import { moveStateV } from './moveStates';
 import { requestStateV } from './requestStates';
 import { clearStateV } from './clearStates';
 import { requiredUnlessStepping, steppingFor } from './stepping';
-import { hostStateV } from './cloudHostStates';
+import { hostSizeV, hostStateV } from './cloudHostStates';
 import { installStateV } from './relayInstallStates';
 import { accessRequestStateV } from './artifactAccessRequestStates';
 
@@ -538,6 +538,9 @@ export const appSchema = defineSchema({
     region: v.string(),
     url: v.string(),
     disk: v.string(),
+    // How big its machine is (cloudFly.ts GUESTS). None on one from before there was a choice: small.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- set once when it's made, whatever its state; rows from before API 194 have none
+    size: v.optional(hostSizeV),
     // The release its first boot installs.
     commit: v.string(),
     // The app's Fly key and the machine's boot token, under BOX_SEAL_KEY

@@ -2652,15 +2652,23 @@ machine in your own Fly account, the
 A message you send to that runner starts it even when your Mac is off.
 It stops when the last thread finishes and the runner has been idle for
 five minutes. An active schedule can keep it running. Fly charges about
-2 cents an hour while it works and about US$1.50 a month for its disk.
+2 cents an hour for a small one while it's awake and about US$1.50 a month
+for its disk.
 
 To set it up, start a new thread and pick Cloud under Runs on (it says "Set
-up…" until it's ready). A window takes you through it:
+up…" until it's ready). A window takes you through it, with the bear:
 
-1. Connect Fly opens fly.io in your browser, to sign in or make an account.
-2. Pick which of your Fly organizations pays. One with no card on file
+1. What it is says how Cloud differs from running threads on this Mac.
+2. Where it runs is Fly, the only provider for now, and how big a machine:
+   small (2 CPUs, 2 GB), medium (4 CPUs, 4 GB, about 5 cents an hour) or
+   large (8 CPUs, 8 GB, about 10 cents). To change the size later, delete
+   Cloud and make another. For somewhere other than Fly, Request a provider
+   opens a GitHub issue for you to post, and Have an agent add one opens a new
+   thread in your copy of Threadbear, ready to send.
+3. Connect Fly opens fly.io in your browser, to sign in or make an account.
+4. Pick which of your Fly organizations pays. One with no card on file
    can't be picked.
-3. Say whether Cloud may use this Mac's Claude logins. Without them, add a
+5. Say whether Cloud may use this Mac's Claude logins. Without them, add a
    login for it in Settings > Runners.
 
 Making the machine takes about 2 minutes. You can close the window and carry

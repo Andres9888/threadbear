@@ -293,7 +293,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 191: sharing a thread without its pictures (SHARE_PICTURES_API_VERSION).
 // API 192: only the archive marks changed since a time (ARCHIVE_MARKS_SINCE_API_VERSION).
 // API 193: the name and picture the phones show (PROFILE_API_VERSION).
-export const BACKEND_API_VERSION = 193;
+// API 194: how big the owner's cloud runner is (CLOUD_SIZE_API_VERSION).
+export const BACKEND_API_VERSION = 194;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
@@ -759,6 +760,7 @@ export function validStarredModelKey(key: unknown): key is string {
   return sep > 0 && sep < key.length - 1;
 }
 const CLOUD_HOST_API_VERSION = 176;
+const CLOUD_SIZE_API_VERSION = 194;
 // Moving a thread to another runner (convex/moves.ts).
 const MOVES_API_VERSION = 64;
 // sync:takeCommand takes `attempt`, and relay:decideRequest `claim`, so a take
@@ -3872,6 +3874,11 @@ export class ConvexSync {
   /** Setting up the owner's cloud runner (cloud-runner.ts): the main Mac's key, and a backend that can make one. */
   cloudHostReady(): boolean {
     return !this.off && this.ownerKey() && (this.backendApiVersion ?? 0) >= CLOUD_HOST_API_VERSION;
+  }
+
+  /** The backend can make a cloud runner of another size than small. */
+  cloudSizesReady(): boolean {
+    return this.cloudHostReady() && (this.backendApiVersion ?? 0) >= CLOUD_SIZE_API_VERSION;
   }
 
   /** A call on this runner's own key, its args as given (a secret must reach it whole). */

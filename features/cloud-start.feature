@@ -14,8 +14,10 @@ Feature: Starting a thread on Cloud
     Then Runs on lists "[ ] Cloud - Set up…"
     And Cloud's setup is closed
     When I pick "Cloud" in Runs on
-    Then Cloud's setup is at "Connect Fly" saying "Run threads while your Mac is off" with "Connect Fly"
-    And Cloud's setup lists "Cost: About 2¢ an hour while it works and US$1.50 a month for its disk."
+    Then Cloud's setup is at "What it is" saying "What's a cloud runner?" with "Choose where it runs"
+    When I go on to Connect Fly in Cloud's setup
+    Then Cloud's setup is at "Connect Fly" saying "Connect your Fly account" with "Back, Connect Fly"
+    And Cloud's setup lists "Machine: Small, about 2¢ an hour while it's awake, and US$1.50 a month for its disk."
     When I close Cloud's setup
     Then Cloud's setup is closed
     And Runs on lists "[x] This Mac *"
@@ -26,6 +28,7 @@ Feature: Starting a thread on Cloud
     When I start a new thread
     Then Runs on lists "[ ] Cloud - Set up…"
     When I pick "Cloud" in Runs on
+    And I go on to Connect Fly in Cloud's setup
     And the runner holds Cloud's answers
     And I press "Connect Fly" in Cloud's setup
     Then Cloud's setup is busy with "Connect Fly"
@@ -53,6 +56,56 @@ Feature: Starting a thread on Cloud
     And Runs on lists "[x] Cloud"
     And the note under the box says "Starts in misc on Cloud."
     And I'm still on the new-thread page
+
+  @cloud.setup @cloud-start
+  Scenario: I pick how big its machine is, and it opens again where I left it
+    When I start a new thread
+    Then Runs on lists "[ ] Cloud - Set up…"
+    When I pick "Cloud" in Runs on
+    And I press "Choose where it runs" in Cloud's setup
+    Then Cloud's setup is at "Where it runs" saying "Where should it run?" with "Back, Continue with Fly"
+    When I pick the size "Medium" in Cloud's setup
+    And I close Cloud's setup
+    And I pick "Cloud" in Runs on
+    Then Cloud's setup is at "Where it runs" saying "Where should it run?" with "Back, Continue with Fly"
+    When I press "Continue with Fly" in Cloud's setup
+    Then Cloud's setup lists "Machine: Medium, about 5¢ an hour while it's awake, and US$1.50 a month for its disk."
+    When Fly says who can pay
+    And I press "Use Personal" in Cloud's setup
+    And I press "Allow and create Cloud" in Cloud's setup
+    Then Cloud's setup is at "Create" saying "Creating Cloud" with "Cancel and delete it"
+    And the runner was asked to make a "medium" Cloud
+
+  @cloud.setup @cloud-start
+  Scenario: With a backend that only makes small ones there's no size to pick
+    Given the backend can't take a size for Cloud
+    When I start a new thread
+    Then Runs on lists "[ ] Cloud - Set up…"
+    When I pick "Cloud" in Runs on
+    And I press "Choose where it runs" in Cloud's setup
+    Then Cloud's setup has no sizes to pick
+
+  @cloud.setup @cloud-start
+  Scenario: Another provider can be asked for, or added by an agent
+    When I start a new thread
+    And I type "Fix the flaky move test" in the composer
+    Then Runs on lists "[ ] Cloud - Set up…"
+    When I pick "Cloud" in Runs on
+    And I press "Choose where it runs" in Cloud's setup
+    And I press "Request a provider" in Cloud's setup
+    Then Cloud's setup is at "Where it runs" saying "Request a provider" with "Back, Open on GitHub"
+    When I name the provider "Hetzner & co" in Cloud's setup
+    Then Cloud's setup would send "Let Cloud run on Hetzner & co"
+    When I press "Open on GitHub" in Cloud's setup
+    Then the browser is sent to "https://github.com/mikecann/threadbear/issues/new?title=Let%20Cloud%20run%20on%20Hetzner%20%26%20co&body=I%27d%20like%20to%20run%20Threadbear%27s%20cloud%20runner%20on%20Hetzner%20%26%20co%20instead%20of%20Fly."
+    When I press "Back" in Cloud's setup
+    And I press "Have an agent add one" in Cloud's setup
+    Then Cloud's setup would send "Add Hetzner & co as a place Cloud can run"
+    When I press "Open the thread" in Cloud's setup
+    Then Cloud's setup is closed
+    And I'm still on the new-thread page
+    And the composer has both "Fix the flaky move test" and "Add Hetzner & co as a place Cloud can run"
+    And Runs on lists "[x] This Mac *"
 
   @cloud.setup @cloud-start
   Scenario: I can close it while Cloud's made, send, and look in on it again
@@ -97,7 +150,7 @@ Feature: Starting a thread on Cloud
     And the thread is waiting with "Fix the flaky move test"
     And the cloud card says "Cloud isn't set up yet" with "Finish setup, Run on this Mac"
     When I press "Finish setup" on the cloud card
-    Then Cloud's setup is at "Connect Fly" saying "Run threads while your Mac is off" with "Connect Fly"
+    Then Cloud's setup is at "What it is" saying "What's a cloud runner?" with "Choose where it runs"
 
   @cloud.setup @cloud-start
   Scenario: With no Claude login here it says where to add one
@@ -111,13 +164,14 @@ Feature: Starting a thread on Cloud
     And Cloud's setup mentions "Settings > Runners"
     When I press "Back" in Cloud's setup
     And I press "Back" in Cloud's setup
-    Then Cloud's setup is at "Connect Fly" saying "Run threads while your Mac is off" with "Connect Fly"
+    Then Cloud's setup is at "What it is" saying "What's a cloud runner?" with "Choose where it runs"
 
   @cloud.setup @cloud-start
   Scenario: What went wrong is said in the setup, and can be tried again
     When I start a new thread
     Then Runs on lists "[ ] Cloud - Set up…"
     When I pick "Cloud" in Runs on
+    And I go on to Connect Fly in Cloud's setup
     And the runner will refuse Cloud with "Couldn't reach Fly."
     And I press "Connect Fly" in Cloud's setup
     Then the error in Cloud's setup is "Couldn't reach Fly."
