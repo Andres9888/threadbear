@@ -170,3 +170,20 @@ Feature: Searching inside threads from the sidebar
     Then the app is connected again
     And nothing older has been read
     And the work around call "c230" is open and it's marked and on screen
+
+  # Before the long reply's text is ready the whole thread fits in the view.
+  @sidebar.search.inside @said
+  Scenario: A page over a message still being put in place leaves the view alone after
+    When I search the threads for "hinges"
+    And I click "Count the stock" inside threads and open the Projects page as soon as it's there
+    And the older pages have had time to come in
+    And I come back from the page to the thread
+    Then the view is still at the top once the reply is ready
+
+  # The newest page starts at call c178's result, so the page before it takes
+  # that row away: the list is built again, not only added to.
+  @sidebar.search.inside @long-thread
+  Scenario: An older page coming in doesn't stop a message being put in place
+    When the thread "A very long thread" is opened at the result of call "c182"
+    Then the work around call "c182" is open and it's marked and on screen
+    And the message is part way down, with what came before it over it

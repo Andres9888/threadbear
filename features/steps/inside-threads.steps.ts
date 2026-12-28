@@ -150,20 +150,47 @@ When('I go to {string} in it while it\'s being read', async function (this: Thre
   await this.app.do({ cmd: 'open', ...readAt.get(this), words });
 });
 
-When('I click {string} inside threads and scroll to the top straight away', async function (this: ThreadbearWorld, title: string) {
-  await this.until(`"${title}" inside threads`, (d) => hit(d, title), 10_000);
-  await this.app.do({ cmd: 'click', title });
-  // Its row is there, and the text in it isn't yet.
+/** Clicks it, and waits till its row is there and the text in it isn't yet. */
+async function clickAndCatch(world: ThreadbearWorld, title: string): Promise<void> {
+  await world.until(`"${title}" inside threads`, (d) => hit(d, title), 10_000);
+  await world.app.do({ cmd: 'click', title });
   const deadline = Date.now() + 10_000;
-  while (!(await this.app.dump()).transcript.found) assert.ok(Date.now() < deadline, 'the message never came');
+  while (!(await world.app.dump()).transcript.found) assert.ok(Date.now() < deadline, 'the message never came');
+}
+
+When('I click {string} inside threads and scroll to the top straight away', async function (this: ThreadbearWorld, title: string) {
+  await clickAndCatch(this, title);
   await this.app.do({ cmd: 'scroll', to: 'top' });
+});
+
+const covered = new WeakMap<object, string>();
+
+When('I click {string} inside threads and open the Projects page as soon as it\'s there', async function (this: ThreadbearWorld, title: string) {
+  await clickAndCatch(this, title);
+  covered.set(this, (await this.app.dump()).transcript.threadId ?? '');
+  await this.app.do({ cmd: 'mode', mode: 'projects' });
+});
+
+// By its id: it's not in the list, which the search still filters.
+When('I come back from the page to the thread', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'open', id: covered.get(this) });
+});
+
+Then('the message is part way down, with what came before it over it', async function (this: ThreadbearWorld) {
+  await this.until('the message on screen under two rows or more', ({ transcript: { found, rows } }) => {
+    const at = rows.findIndex((r) => r.id === found?.row);
+    return rows[at]?.onScreen && rows.slice(0, at).filter((r) => r.onScreen).length >= 2;
+  });
 });
 
 Then('the view is still at the top once the reply is ready', async function (this: ThreadbearWorld) {
   await this.until('the words marked', (d) => Boolean(d.transcript.found?.marked.length));
-  await new Promise((done) => setTimeout(done, 1500));
-  const { rows } = (await this.app.dump()).transcript;
-  assert.equal(rows[0]?.onScreen, true, 'the first row on screen');
+  // Each look draws a frame, and it takes a few to put a message in place.
+  for (let i = 0; i < 8; i += 1) {
+    const { rows } = (await this.app.dump()).transcript;
+    assert.equal(rows[0]?.onScreen, true, `the first row on screen, look ${i}`);
+    await new Promise((done) => setTimeout(done, 250));
+  }
 });
 
 When('I open {string} at the end of what was said', async function (this: ThreadbearWorld, title: string) {

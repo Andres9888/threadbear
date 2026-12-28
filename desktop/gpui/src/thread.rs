@@ -2230,6 +2230,11 @@ impl ThreadPane {
         if !self.load.is_shown() || self.older.fetching() || !self.has_more_above() {
             return;
         }
+        // Not under a message being put in place: letting go of the list
+        // once it is comes back here (`after_list_change`).
+        if self.arriving() {
+            return;
+        }
         // While it follows the tail the list reports no top row: it's at the
         // bottom, as far from older rows as it gets.
         let near = self

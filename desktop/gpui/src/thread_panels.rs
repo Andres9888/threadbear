@@ -623,12 +623,14 @@ impl Threadbear {
     }
 
     /// A page in the main panel in place of the thread (Projects, Tasks, one
-    /// of its sub-agents) drops the message the thread was on its way to.
+    /// of its sub-agents) drops the message the thread was on its way to, or
+    /// was still putting in place: it isn't drawn till it's back.
     pub(crate) fn drop_covered_seek(&self, cx: &mut Context<Self>) {
         let covered =
             self.home_page().is_some() || self.projects.open.is_some() || self.subagent.is_some();
         if let Some(pane) = self.pane.as_ref().filter(|_| covered) {
-            if pane.read(cx).seek_state().is_some() {
+            let rows = &pane.read(cx).rows;
+            if rows.arrival.is_some() || rows.stopped.is_some() {
                 pane.update(cx, |p, cx| p.drop_seek(cx));
             }
         }

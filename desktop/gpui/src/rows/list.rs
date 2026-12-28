@@ -54,7 +54,11 @@ impl TranscriptList {
 
     pub fn reset(&mut self, count: usize, cx: &mut Context<Self>) {
         self.list.reset(count);
-        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.set_follow_mode(if self.held {
+            FollowMode::Normal
+        } else {
+            FollowMode::Tail
+        });
         cx.notify();
     }
 
