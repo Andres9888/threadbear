@@ -95,6 +95,11 @@ function getIdeaReviewDate(nowMs: number): string {
   return localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 8 * 7)).iso;
 }
 
+// The date a task gets by default when it always has one (tasks.alwaysDue).
+export function getDefaultDue(list: string | null | undefined, nowMs: number): string {
+  return list === 'Ideas' ? getIdeaReviewDate(nowMs) : weekendDue(nowMs);
+}
+
 // One line per tag, with up to TAG_EXAMPLES titles of tasks that have it.
 const TAG_EXAMPLES = 3;
 export function tagLines(tags: string[], examples: Record<string, string[]>): string[] {
@@ -249,7 +254,7 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
   }
   // Use the final list, including any change made while the model was working.
   if (alwaysDue && edit.due === undefined && same('due') && now.state !== 'done' && now.state !== 'dropped') {
-    edit.due = (edit.list ?? now.list) === 'Ideas' ? getIdeaReviewDate(d.now()) : weekendDue(d.now());
+    edit.due = getDefaultDue(edit.list ?? now.list, d.now());
     filled.push('due');
     d.log.info('task due by default', { taskId: task.id, due: edit.due });
   }

@@ -5,7 +5,7 @@
 //! and the website have copies (InboxTasks.swift, InboxTasks.kt,
 //! web/src/inbox-tasks.ts), all held to
 //! shared/cases/inbox-tasks.json.
-use crate::inbox_priority::{due_day, rank, tier, ThreadTask};
+use crate::inbox_priority::{rank, tier, ThreadTask};
 use crate::project_tasks::{ProjectTask, Standing};
 use crate::task_views::{Clock, TaskView};
 use chrono::NaiveDate;
@@ -54,7 +54,7 @@ pub fn inbox_tasks<'a, 'b>(
     }
     let today = clock.today();
     out.sort_by_key(|t| {
-        let due = due_day(t.due.as_deref());
+        let due = clock.due_day(t.due.as_deref());
         (
             tier(t.priority, due, today),
             due.unwrap_or(NaiveDate::MAX),
@@ -114,7 +114,7 @@ mod tests {
                 })
                 .collect();
             let inbox = list(&case["inbox"]);
-            let row_tasks = thread_tasks(&tasks, clock.today());
+            let row_tasks = thread_tasks(&tasks, &clock);
             let got: Vec<&str> = inbox_tasks(
                 &views,
                 tasks.iter().map(|t| (t, t.standing(|_| None))),

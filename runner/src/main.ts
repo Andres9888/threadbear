@@ -731,6 +731,13 @@ async function main(): Promise<void> {
     },
     source: () => tasksSource(),
     projectExists: (id) => Boolean(projects.find(id)),
+    closingThread: (id) => {
+      // One finishing its turn on the runner before this one counts too.
+      const t = runner.has(id) ? runner.peek(id) : peers.find(id);
+      // Not listed is also one still coming across from that runner.
+      if (!t) return fs.existsSync(store.threadDir(id)) ? undefined : 'gone';
+      return t.archivedAt && t.archivedBy === 'mike' ? 'shelved' : undefined;
+    },
   });
   // A saved view's sentence, read by the model (task-views.ts): for the
   // Mac's tasks.parseView and the website's parseView command alike. A

@@ -15,9 +15,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from './log.ts';
 import type { GenerateParams, ModelFailure, ModelResult } from './models/index.ts';
 import { findTaskChangesProblem, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
-import { readTaskFields, type NewTask, type ProjectTask, type TaskChange, type TaskFields } from './project-tasks-store.ts';
+import { getFieldsDigest, readTaskFields, type NewTask, type ProjectTask, type TaskChange, type TaskFields } from './project-tasks-store.ts';
 import { listMemberships } from './task-activity.ts';
-import { localDay } from './task-autofill.ts';
+import { getDefaultDue, localDay } from './task-autofill.ts';
 import { askWords } from './thread-ask.ts';
 
 const SAY_MAX = 1200;
@@ -370,7 +370,8 @@ export function mergeChanges(keep: ProjectTask, drop: ProjectTask, tasks: Readon
     ...(Object.keys(set).length ? [change(keep, set)] : []),
     ...children.map((t) => change(t, { parentId: keep.id })),
     // Last, so its subtasks have left before it goes.
-    change(drop, { state: 'dropped' }, `Merged into #${keep.number}: ${keep.title}`),
+    // Held to what was read of it here, as it's all that went to the kept one.
+    { ...change(drop, { state: 'dropped' }, `Merged into #${keep.number}: ${keep.title}`), same: getFieldsDigest(drop), alone: true, into: keep.id },
   ];
 }
 
@@ -473,7 +474,9 @@ function readOffers(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>
 const nameDropped = (tasks: readonly ProjectTask[], open: ProjectTask): string => (tasks.length > 1 ? `${tasks.length} tasks` : tasks[0]!.id === open.id ? 'this one' : chip(tasks[0]!));
 
 // The new tasks it was told to add. Each is read as a change to a blank one.
-function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>): { adds: NewTask[]; bad: string[] } {
+// alwaysDueNowMs: the time now, when a task always gets a date: one it gave
+// none has the date automatic ones fall back to.
+function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>, alwaysDueNowMs: number | undefined): { adds: NewTask[]; bad: string[] } {
   const adds: NewTask[] = [];
   const bad = new Set<string>();
   const given = listGiven(v);
@@ -493,6 +496,7 @@ function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>):
     const projects = isObject(a) && a.projects !== undefined ? named : listMemberships(open).filter((id) => ctx.projects.has(id));
     adds.push({
       ...rest,
+      ...(alwaysDueNowMs === undefined || rest.due ? {} : { due: getDefaultDue(rest.list, alwaysDueNowMs) }),
       title,
       by: 'you',
       ...(state ? { state } : {}),
@@ -558,7 +562,7 @@ async function readAnswer(d: TaskAskDeps, asked: ProjectTask, prompt: string, ti
   const ctx = { projects: new Set(d.projects().map((p) => p.id).filter((id) => !d.isPrivate(id))), tasks, all: new Map(all.map((t) => [t.id, t])) };
   const others = listGiven(got.others).filter(isObject).map((o) => ({ tasks: o.tasks, set: o.set }));
   const { changes, bad, gave } = readGroups([{ tasks: taskId, set: got.set }, ...others], ctx);
-  const { adds, bad: badAdds } = readAdds(got.add, task, ctx);
+  const { adds, bad: badAdds } = readAdds(got.add, task, ctx, d.alwaysDue() ? d.now() : undefined);
   return { raw: res.value.trim(), said, changes, adds, bad: [...new Set([...bad, ...badAdds])], gave, offers: readOffers(got.offers, task, ctx), task, tasks, all: ctx.all };
 }
 

@@ -63,6 +63,7 @@ test('priority and due sorts put the unset ones last', () => {
   const soon = task({ title: 'soon', due: '2026-12-20' });
   assert.deepEqual(titles(view([none, later, soon], SHOW_DEFAULT, 'due')), ['soon', 'later', 'none']);
   assert.equal(when(soon, 'due', NOW), '20 Dec');
+  assert.equal(when(task({ due: new Date(2026, 11, 20, 1).toISOString() }), 'due', NOW), '20 Dec');
   assert.equal(when(none, 'added', NOW), 'now');
   assert.equal(when(task({ createdAt: iso(15 * 86_400_000) }), 'added', NOW), '2w');
 });

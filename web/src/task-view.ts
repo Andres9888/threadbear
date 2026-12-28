@@ -2,6 +2,7 @@
 // which tasks show, in what order, under which headings, and how subtasks
 // fold under their parent. Newest added first with no headings until the
 // sort or group menu says otherwise. No React here, so the tests run it bare.
+import { DAY_MS, findDueDay, getViewClock } from './days.ts';
 import { columnOf, isReversed, isTaskSort, type TaskSort } from './task-table.ts';
 import { HEADED_GROUPS, isClosed, isToDo, type ProjectTask, type Shown } from './project-tasks.ts';
 
@@ -258,11 +259,12 @@ export function counts(matching: Pair[], now: number): Counts {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-// "21 Dec" from an ISO date.
-function dueDay(due: string): string | undefined {
-  const month = Number(due.slice(5, 7));
-  const day = Number(due.slice(8, 10));
-  return month >= 1 && month <= 12 && day ? `${day} ${MONTHS[month - 1]}` : undefined;
+// "21 Dec", the day it's due in this browser.
+function sayDueDay(due: string, now: number): string | undefined {
+  const day = findDueDay(due.trim(), getViewClock(now));
+  if (day === undefined) return undefined;
+  const at = new Date(day * DAY_MS);
+  return `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]}`;
 }
 
 // "now", "5m", "3h", "2d", "3w", as the Mac's rows have it.
@@ -280,6 +282,6 @@ function since(then: number, now: number): string {
 // when it was added.
 export function when(t: ProjectTask, sort: TaskSort, now: number): string {
   if (columnOf(sort) === 'changed') return since(changedMs(t), now);
-  if (columnOf(sort) === 'due' && t.due) return dueDay(t.due) ?? since(addedMs(t), now);
+  if (columnOf(sort) === 'due' && t.due) return sayDueDay(t.due, now) ?? since(addedMs(t), now);
   return since(addedMs(t), now);
 }

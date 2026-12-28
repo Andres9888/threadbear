@@ -429,8 +429,22 @@ too"), without a thread. It can change and add tasks and nothing else.
 A change is `{ taskId, set, was, comment? }`. `was` is what each field in
 `set` held when it was offered, and a change is refused with "changed
 meanwhile" when one of them no longer does. Other edits to the task in
-between don't matter. Nothing is kept between calls, so buttons still work
-after a runner handover. The three answer -32601 while the Tasks experiment
+between don't matter, unless the change drops the task: then what's been
+written there since would go with it, so a change can also carry, each
+optional and sent back as it came:
+
+- `same`: a digest of the whole task, refused once any field differs. On a
+  merge's drop, and an Undo that drops a task it added.
+- `alone: true`: refused when an open task is under it that the same changes
+  don't move or close. On those two, and an Undo that drops again.
+- `into`: the task it's being merged into, refused unless that's open.
+- `closing`: an Undo's, the note that the task was waiting for the user's
+  tick on a thread's done card, put back with it. Shelved if they've archived
+  that thread since, left out if it's deleted.
+
+Nothing is kept between calls, so buttons still work after a runner handover.
+A refused group leaves those notes as they were too. An Undo that drops a
+task opened again leaves what was already open under it open. The three answer -32601 while the Tasks experiment
 is off.
 
 Merging gives the kept task the other's details, tags, projects, links,
@@ -440,7 +454,9 @@ none. The other is dropped with a comment saying where it went.
 Changes made this way are the librarian's in Activity, ending "Asked by
 you"; an Undo is yours. Questions and answers aren't kept in Activity or
 anywhere else. A task in a project with a private folder isn't asked about,
-and other private tasks aren't shown to the model or named.
+and other private tasks aren't shown to the model or named. With
+`tasks.alwaysDue` in runner.json, a task it adds without a date gets the one
+automatic dates fall back to: the coming weekend, or eight weeks out on Ideas.
 
 The box closes with its ✕, Esc or its button again, and by itself after a
 minute with nothing happening in it. It stays while an answer is coming,
@@ -740,7 +756,9 @@ the most pressing open task of a thread in the Inbox isn't listed, as that
 thread's row stands for it (and says its number and due date), unless an agent says it finished it there. The most
 pressing come first: urgent, overdue or due today, then high, then due within
 three days, then medium, then the rest, and within each the sooner due, the
-higher priority and the lower number. A copy of a view has none. The four
+higher priority and the lower number. A copy of a view has none. A due
+time counts as the day it falls on where the app is, as in the views' date
+filters. The four
 copies of these rules (`desktop/core/src/inbox_tasks.rs`, the phone kits'
 `InboxTasks.swift` and `InboxTasks.kt`, `web/src/inbox-tasks.ts`) run
 `shared/cases/inbox-tasks.json`. The phones and the website show the tasks of the runner their Tasks page opens

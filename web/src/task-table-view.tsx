@@ -2,7 +2,7 @@
 // table.rs): headings that sort when clicked, and each row's cells lined up
 // under them. Which columns there are, and which fit, is task-table.ts.
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import { getToday, sayDay } from './days';
+import { findDueDay, getToday, getViewClock, sayDay, writeDay } from './days';
 import { memberships, projectLabel, STATUS_LABELS, type ProjectTask } from './project-tasks';
 import { NeedsYou } from './task-mark';
 import { clickHeading, columnOf, describeSort, getColumnWidth, HEADINGS, LIST_COLUMNS, pointsUp, type TaskColumn, type TaskSort } from './task-table';
@@ -75,7 +75,8 @@ export function Priority({ priority }: { priority: ProjectTask['priority'] }) {
 
 function Due({ task, now }: { task: ProjectTask; now: number }) {
   const today = getToday(now);
-  const day = task.due?.slice(0, 10);
+  const at = task.due === undefined ? undefined : findDueDay(task.due.trim(), getViewClock(now));
+  const day = at === undefined ? undefined : writeDay(at);
   const said = day === undefined ? undefined : sayDay(day, today);
   if (day === undefined || said === undefined) return null;
   const open = task.state !== 'done' && task.state !== 'dropped';

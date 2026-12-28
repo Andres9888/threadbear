@@ -18,7 +18,7 @@ import type { Notification } from './runner.ts';
 import type { Post, Subscribe } from './sync.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
-import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_ASK_SAID_MAX, TASK_ASK_TEXT_MAX, TASK_ASK_TURNS_MAX, TASK_AUTO_FIELDS, TASK_CHANGES_MAX, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
+import { badProjectTask, findTaskChangesProblem, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_ASK_SAID_MAX, TASK_ASK_TEXT_MAX, TASK_ASK_TURNS_MAX, TASK_AUTO_FIELDS, TASK_CHANGES_MAX, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_REF_MAX, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
 import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_SINCE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
@@ -191,6 +191,9 @@ export type TaskEdit = WorkspaceFields & {
   userAsked?: boolean;
   // The whole list, for merging two tasks and undoing it (applyChanges).
   threadIds?: string[];
+  // An Undo's drop (applyChanges): what's open under it stays, as it did
+  // before the task was opened again.
+  leavesUnder?: true;
 };
 
 // The fields a change can set (tasks.apply), null for unset; a list is always
@@ -198,7 +201,13 @@ export type TaskEdit = WorkspaceFields & {
 // other fields can have changed since, and undoing it is the same the other
 // way round.
 export type TaskFields = Pick<TaskEdit, 'title' | 'state' | 'owner' | 'parentId' | 'details' | 'due' | 'list' | 'priority' | 'kind' | 'links' | 'projectIds' | 'tags' | 'threadIds'>;
-export type TaskChange = { taskId: string; set: TaskFields; was: TaskFields; comment?: string };
+// The rest is more to hold it to, for a change that drops a task, so what's
+// been written there since isn't dropped with it:
+// `same`: the whole task as it was (getFieldsDigest), not only `was`.
+// `alone`: nothing open is under it that these changes don't move or close.
+// `into`: the task it's being merged into, which has to be open still.
+// `closing`, an Undo's: the note to put back that the task waits for a tick.
+export type TaskChange = { taskId: string; set: TaskFields; was: TaskFields; comment?: string; same?: string; alone?: true; into?: string; closing?: TaskClosing };
 const TASK_FIELDS = ['title', 'state', 'owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'threadIds'] as const satisfies readonly (keyof TaskFields)[];
 const isTaskField = (k: string): k is (typeof TASK_FIELDS)[number] => (TASK_FIELDS as readonly string[]).includes(k);
 
@@ -210,6 +219,13 @@ export function readTaskFields(t: ProjectTask, fields: readonly string[]): TaskF
   };
   return Object.fromEntries(TASK_FIELDS.filter((f) => fields.includes(f)).map((f) => [f, now[f]]));
 }
+
+/** Equal while no field a change can set differs, whatever order an app or Convex hands an object's keys back in. */
+export function getFieldsDigest(t: ProjectTask): string {
+  const text = JSON.stringify(readTaskFields(t, TASK_FIELDS), (_, v: unknown) => (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+  return crypto.createHash('sha256').update(text).digest('hex').slice(0, 24);
+}
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 // Longer than a model call can take (models/index.ts waits 60 s for one).
 const AUTO_FILL_GIVE_UP_MS = 90_000;
@@ -246,6 +262,9 @@ export type ProjectTaskDeps = {
   // The link to Convex, when the backend keeps tasks (Sync.tasksSource).
   source: () => TasksSource | undefined;
   projectExists: (projectId: string) => boolean;
+  // Whether a thread a task waited on has since been archived by the user or
+  // deleted, for an Undo that puts the wait back.
+  closingThread?: (threadId: string) => 'shelved' | 'gone' | undefined;
 };
 
 // What putProjectTasks answers for each task. `full`: this runner key has
@@ -260,6 +279,8 @@ export function getTaskSnapshot(task: ProjectTask): string {
 }
 
 export class ProjectTaskStore {
+  // While applyChanges is part way: the projects to save and show at its end.
+  private batch?: Set<string>;
   private closing = new Map<string, TaskClosing>();
   private autoFilled = new Map<string, AutoField[]>();
   // The fields the model is filling in right now (task-autofill.ts): the
@@ -827,7 +848,7 @@ export class ProjectTaskStore {
       if (isClosed(task)) task.closedAt = now;
       else delete task.closedAt;
       // Dropping a task drops what's under it that's still open.
-      if (e.state === 'dropped') {
+      if (e.state === 'dropped' && !e.leavesUnder) {
         for (const child of this.descendants(task.id)) {
           if (isClosed(child)) continue;
           changes.push({ ...child, state: 'dropped', closedAt: now, updatedAt: now, rev: child.rev + 1 });
@@ -887,18 +908,30 @@ export class ProjectTaskStore {
   }
 
   // Several changes together, all or none (tasks.apply, task-ask.ts): checked
-  // first, and one refused part way puts back those before it. Answers what
+  // first, and with one refused part way nothing is saved or shown. Answers what
   // undoes it, a dropped task's subtasks included. `adds` are made with
   // them, and undoing one drops it.
-  applyChanges(changes: readonly TaskChange[], by: 'you' | 'librarian', adds: readonly NewTask[] = []): { tasks: ProjectTask[]; undo: TaskChange[]; added: ProjectTask[] } {
+  applyChanges(asked: readonly TaskChange[], by: 'you' | 'librarian', adds: readonly NewTask[] = []): { tasks: ProjectTask[]; undo: TaskChange[]; added: ProjectTask[] } {
     this.writable();
-    for (const c of changes) {
+    for (const c of asked) {
       const t = this.items.get(c.taskId);
       if (!t) throw bad("One of those tasks isn't here any more.");
       // Not by its JSON: an app may hand an object's keys back in another order.
       if (!isDeepStrictEqual(readTaskFields(t, Object.keys(c.set)), { ...c.was })) throw new RpcError(ErrorCode.other, `Task #${t.number} has changed since, so it was left alone.`);
+      if (c.same !== undefined && c.same !== getFieldsDigest(t)) throw new RpcError(ErrorCode.other, `Task #${t.number} has changed since, so it was left alone.`);
+      if (c.alone && this.findOpenUnder(t.id, asked)) throw new RpcError(ErrorCode.other, `Task #${t.number} has something new under it, so it was left alone.`);
+      const into = c.into === undefined ? undefined : this.items.get(c.into);
+      if (c.into !== undefined && (!into || isClosed(into))) throw new RpcError(ErrorCode.other, `The task #${t.number} was to go into isn't open any more, so it was left alone.`);
     }
+    // Moves before drops, so a drop never takes along what's on its way out.
+    // An Undo's takes nothing along, and its order is what keeps it out of loops.
+    const changes = by === 'you' ? asked : [...asked.filter((c) => c.set.state !== 'dropped'), ...asked.filter((c) => c.set.state === 'dropped')];
     const before = new Map(this.items);
+    // All that a create or an update writes.
+    const kept = {
+      items: before, pending: new Map(this.pending), activityQueue: new Map([...this.activityQueue].map(([id, entries]) => [id, [...entries]])),
+      closing: new Map(this.closing), autoFilled: new Map(this.autoFilled), autoFilling: new Map(this.autoFilling), dueRequests: new Map(this.dueRequests), resumeFills: new Map(this.resumeFills),
+    };
     const undoing = (): TaskChange[] => {
       const out: TaskChange[] = [];
       for (const [id, now] of this.items) {
@@ -913,21 +946,55 @@ export class ProjectTaskStore {
       const order = new Map(changes.map((c, i) => [c.taskId, i]));
       return out.sort((a, b) => (order.get(b.taskId) ?? -1) - (order.get(a.taskId) ?? -1));
     };
-    const write = (c: TaskChange) => this.update(c.taskId, { ...c.set, by, ...(c.comment ? { comment: c.comment } : {}), ...(by === 'librarian' ? { userAsked: true } : {}) });
+    const write = (c: TaskChange) => this.update(c.taskId, { ...c.set, by, ...(c.comment ? { comment: c.comment } : {}), ...(by === 'librarian' ? { userAsked: true } : { leavesUnder: true }) }, by === 'you' ? this.readClosingBack(c) : undefined);
     const added: ProjectTask[] = [];
+    let undo: TaskChange[];
+    const touched = new Set<string>();
+    this.batch = touched;
     try {
       for (const c of changes) write(c);
       for (const a of adds) added.push(this.create(a));
+      const unadd = added.map((t): TaskChange => ({ taskId: t.id, set: { state: 'dropped' }, was: { state: t.state }, same: getFieldsDigest(t), alone: true }));
+      const back = undoing();
+      undo = [...unadd, ...back.map((c): TaskChange => {
+        const note = c.set.state === undefined ? undefined : kept.closing.get(c.taskId);
+        // One opened again with something open under it already is dropped
+        // again without it.
+        const alone = c.set.state === 'dropped' && !this.findOpenUnder(c.taskId, [...unadd, ...back]);
+        return { ...c, ...(alone ? { alone } : {}), ...(note && note !== this.closing.get(c.taskId) ? { closing: note } : {}) };
+      })];
+      // A phone couldn't send it back (phone:applyTaskChanges).
+      if (by === 'librarian' && undo.length && findTaskChangesProblem(undo)) throw bad("That's too much to change in one go. Try it in smaller groups.");
     } catch (e) {
-      for (const c of undoing()) write(c);
-      // Dropping one it had reopened takes along what was open under it.
-      for (const c of undoing()) write(c);
-      // Last, as an old backend refuses deletes.
-      for (const t of added) this.remove(t.id);
+      Object.assign(this, kept);
       throw e;
+    } finally {
+      this.batch = undefined;
     }
-    const unadd = added.map((t): TaskChange => ({ taskId: t.id, set: { state: 'dropped' }, was: { state: t.state } }));
-    return { tasks: changes.map((c) => this.items.get(c.taskId)!), undo: [...unadd, ...undoing()], added };
+    if (touched.size) this.changed([...touched]);
+    return { tasks: asked.map((c) => this.items.get(c.taskId)!), undo, added };
+  }
+
+  // An open task that would be under this one once `changes` are made.
+  private findOpenUnder(id: string, changes: readonly TaskChange[]): ProjectTask | undefined {
+    const next = new Map(this.items);
+    for (const { taskId, set } of changes) {
+      const t = next.get(taskId);
+      if (t) next.set(taskId, { ...t, state: set.state ?? t.state, parentId: set.parentId === undefined ? t.parentId : (set.parentId ?? undefined) });
+    }
+    return listUnder(id, next.values()).find((t) => !isClosed(t));
+  }
+
+  // The note an Undo puts back, as it would be by now: shelved when they've
+  // archived its thread since, none when that's deleted.
+  // One an agent has left since on the open task stands.
+  private readClosingBack({ taskId, closing, set }: TaskChange): TaskClosing | undefined {
+    const since = this.closing.get(taskId);
+    if (since && !since.on && isOpenState(set.state)) return since;
+    if (!closing || !set.state || (closing.on ? set.state !== 'done' : !isOpenState(set.state))) return undefined;
+    const now = this.deps.closingThread?.(closing.threadId);
+    if (now === 'gone' || (now === 'shelved' && closing.on)) return undefined;
+    return now === 'shelved' ? { ...closing, shelved: true } : closing;
   }
 
   // Gone for good, with everything under it and their history: only the
@@ -1534,17 +1601,7 @@ export class ProjectTaskStore {
   }
 
   private descendants(id: string): ProjectTask[] {
-    const out: ProjectTask[] = [];
-    const seen = new Set<string>([id]);
-    const walk = (pid: string) => {
-      for (const t of this.items.values()) if (t.parentId === pid && !seen.has(t.id)) {
-        seen.add(t.id);
-        out.push(t);
-        walk(t.id);
-      }
-    };
-    walk(id);
-    return out;
+    return listUnder(id, this.items.values());
   }
 
   private orderBefore(task: ProjectTask, beforeId: string | undefined): number {
@@ -1565,6 +1622,10 @@ export class ProjectTaskStore {
   }
 
   private publish(projectIds: string[]): void {
+    if (this.batch) {
+      for (const id of projectIds) this.batch.add(id);
+      return;
+    }
     for (const projectId of new Set(projectIds)) {
       this.deps.publish({ method: 'tasks.updated', params: { projectId, tasks: this.list().filter(t=>t.projectId===projectId).map(t => this.forDisplay(t)) } });
     }
@@ -1581,7 +1642,7 @@ export class ProjectTaskStore {
   private save(): void {
     // Handed over: tasks.json is the new runner's, and an answer here later
     // than freeze waits for mustn't write over its tasks.
-    if (this.sealed) return;
+    if (this.sealed || this.batch) return;
     try {
       atomicWriteFileSync(this.file, JSON.stringify({ ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), ...(this.runningPhoneFills().length ? { autoFillRunning: this.runningPhoneFills() } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
@@ -1592,6 +1653,22 @@ export class ProjectTaskStore {
   private iso(): string {
     return new Date(this.deps.clock.now()).toISOString();
   }
+}
+
+// Every task under this one, however deep, a parent before its own.
+function listUnder(id: string, tasks: Iterable<ProjectTask>): ProjectTask[] {
+  const all = [...tasks];
+  const out: ProjectTask[] = [];
+  const seen = new Set<string>([id]);
+  const walk = (pid: string) => {
+    for (const t of all) if (t.parentId === pid && !seen.has(t.id)) {
+      seen.add(t.id);
+      out.push(t);
+      walk(t.id);
+    }
+  };
+  walk(id);
+  return out;
 }
 
 function newTaskId(): string {
@@ -1777,8 +1854,15 @@ function taskChanges(v: unknown): TaskChange[] {
     const [set, was] = [fields(o.set, 'set'), fields(o.was, 'was')];
     if (Object.keys(set).sort().join() !== Object.keys(was).sort().join()) throw bad('set and was must have the same fields.');
     const comment = str(o.comment, 'comment');
-    return { taskId, set, was, ...(comment ? { comment } : {}) };
+    const [same, into] = [str(o.same, 'same'), str(o.into, 'into')];
+    const closing = readClosing(o.closing);
+    return { taskId, set, was, ...(comment ? { comment } : {}), ...(same === undefined ? {} : { same }), ...(o.alone === true ? { alone: true as const } : {}), ...(into === undefined ? {} : { into }), ...(closing ? { closing } : {}) };
   });
+}
+
+function readClosing(v: unknown): TaskClosing | undefined {
+  if (!isObject(v) || typeof v.threadId !== 'string' || !v.threadId || v.threadId.length > TASK_REF_MAX) return undefined;
+  return { threadId: v.threadId, on: v.on === true, ...(isOpenState(v.was) ? { was: v.was } : {}), ...(v.shelved === true ? { shelved: true } : {}) };
 }
 
 // What was said before in the box, for a follow-up (tasks.ask).

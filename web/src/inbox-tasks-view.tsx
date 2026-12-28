@@ -15,7 +15,8 @@ import { useTicks } from './project-tasks-view';
 import { go, viewPath } from './route';
 import { build, wakesOf } from './sections';
 import { Mark } from './task-mark';
-import { getViewClock, readTaskViews } from './task-views';
+import { getViewClock } from './days';
+import { readTaskViews } from './task-views';
 
 type InboxTasks = {
   tasks: ProjectTask[];
