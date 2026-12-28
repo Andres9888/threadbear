@@ -89,6 +89,26 @@ Then('the work around call {string} is open and it\'s marked and on screen', asy
   assert.equal(group?.expanded, true, 'the group over it is open');
 });
 
+When('I open the work around call {string} and read from there', async function (this: ThreadbearWorld, call: string) {
+  const row = `t:${call}`;
+  const { rows } = await this.until('the thread read', (d) => d.transcript.state === 'loaded' && d.transcript);
+  const group = rows.slice(0, rows.findIndex((r) => r.id === `a:m${call.slice(1)}`)).findLast((r) => r.kind === 'group');
+  assert.ok(group, 'a group before its answer');
+  await this.app.do({ cmd: 'expand', row: group.id });
+  await this.until(`${row} in the list`, (d) => d.transcript.rows.some((r) => r.id === row));
+  await this.app.do({ cmd: 'scroll', row, offset: 0 });
+  await this.until(`${row} on screen`, (d) => d.transcript.rows.find((r) => r.id === row)?.onScreen);
+  reading.set(this, [row]);
+});
+
+// The newest page is 500 events, so 72 of the long thread's questions.
+Then('nothing older has been read', async function (this: ThreadbearWorld) {
+  await new Promise((done) => setTimeout(done, 2000));
+  const { rows } = (await this.app.dump()).transcript;
+  const questions = rows.filter((r) => r.kind === 'user').length;
+  assert.ok(questions > 0 && questions <= 72, `${questions} questions loaded`);
+});
+
 When('the older pages have had time to come in', async function (this: ThreadbearWorld) {
   await new Promise((done) => setTimeout(done, 4000));
 });

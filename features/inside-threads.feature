@@ -161,3 +161,12 @@ Feature: Searching inside threads from the sidebar
     When the runner restarts
     Then the app is connected again
     And the thread is at its newest rows, with nothing marked
+
+  @sidebar.search.inside @long-thread
+  Scenario: A message found in folded work is still there after the runner restarts
+    When the thread "A very long thread" is opened at the result of call "c230"
+    Then the work around call "c230" is open and it's marked and on screen
+    When the runner restarts
+    Then the app is connected again
+    And nothing older has been read
+    And the work around call "c230" is open and it's marked and on screen

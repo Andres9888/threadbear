@@ -2133,6 +2133,10 @@ fn an_event_is_found_in_its_row_and_the_group_it_is_folded_into() {
     assert_eq!(from_events(vec![]).row_at(1), None);
     // Every group it names is a row in the list.
     assert!(model.row("g:t:c1").is_some());
+    // The same by the row's id, for a place remembered inside one.
+    assert_eq!(model.group_over("t:c2").as_deref(), Some("g:t:c1"));
+    assert_eq!(model.group_over("a:a1"), None);
+    assert_eq!(model.group_over("t:older"), None);
 }
 
 /// A message a search found that an edit has cut since isn't there to go to.

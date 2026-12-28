@@ -182,12 +182,21 @@ impl ThreadPane {
         arrival.is_some_and(|a| a.phase == Phase::Seeking)
     }
 
+    /// Whether it still has the view to move: not once the user has.
+    pub(super) fn arriving(&self) -> bool {
+        let arrival = self.rows.arrival.as_ref();
+        arrival.is_some_and(|a| !matches!(a.phase, Phase::Left(_)))
+    }
+
     /// The only place a read of the newest page ends, worked or failed: the
     /// message being gone to is looked for afresh, and one it got to is let
     /// go if it isn't in what the pane has now.
     pub(super) fn load_ended(&mut self, cx: &mut Context<Self>) {
         if self.load.is_shown() && self.highlighted_row().is_none() {
             self.drop_highlight(cx);
+        }
+        if !self.arriving() {
+            return;
         }
         if let Some(arrival) = &mut self.rows.arrival {
             arrival.seek = Seek::new(arrival.seek.seq);

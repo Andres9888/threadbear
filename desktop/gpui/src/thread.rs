@@ -906,6 +906,10 @@ impl ThreadPane {
                 // done card.
                 let _ = model.set_background(this.background_tasks());
                 let _ = model.set_loose_ends(this.summary.loose_ends_check());
+                // What was open stays open.
+                for key in this.feed.model().expanded() {
+                    let _ = model.set_expanded(key, true);
+                }
                 this.feed = ThreadFeed::new(model);
                 // What's still on its way stays at the end, less what this
                 // page shows arrived (a reload after a restart brings them).
@@ -922,7 +926,7 @@ impl ThreadPane {
                 this.older.newest_read();
                 this.reset_rows(cx);
                 // Unless it's on its way to a message.
-                if this.rows.arrival.is_none() {
+                if !this.arriving() {
                     this.restore_memory(place, cx);
                 }
                 this.load_ended(cx);
@@ -2184,8 +2188,8 @@ impl ThreadPane {
         }
     }
 
-    /// Back to a remembered place: a row still in the loaded rows, or the
-    /// bottom if it's gone with an older page.
+    /// Back to a remembered place: a row still in the loaded rows, its group
+    /// opened if it's in one, or the bottom if it's gone with an older page.
     pub(crate) fn restore_memory(
         &mut self,
         memory: Option<crate::rows::ScrollMemory>,
@@ -2196,11 +2200,12 @@ impl ThreadPane {
         if memory.pinned {
             return;
         }
-        if let Some(index) = memory
-            .anchor_id
-            .as_deref()
-            .and_then(|id| self.feed.model().index_of(id))
-        {
+        let anchor = memory.anchor_id.as_deref();
+        if anchor.is_some_and(|id| self.feed.model().index_of(id).is_none()) {
+            let group = anchor.and_then(|id| self.feed.model().group_over(id));
+            self.open_group(group, cx);
+        }
+        if let Some(index) = anchor.and_then(|id| self.feed.model().index_of(id)) {
             self.scroller
                 .update(cx, |s, cx| s.scroll_to_row(index, px(memory.offset), cx));
         } else if memory.anchor_id.is_some() && self.has_more_above() {

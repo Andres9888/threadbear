@@ -3109,6 +3109,13 @@ impl TranscriptModel {
         Some((row.id.clone(), self.folded_into(i)))
     }
 
+    /// The group in the list that the row called `id` is part of, open or
+    /// not. None when it's shown as itself, or isn't among those held.
+    pub fn group_over(&self, id: &str) -> Option<String> {
+        let group = self.folded_into(*self.item_index.get(id)?)?;
+        self.index.contains_key(&group).then_some(group)
+    }
+
     /// The group row item `i` is folded into, None when it's shown as itself.
     fn folded_into(&self, i: usize) -> Option<String> {
         if let Some(turn) = self.done_turn(i as isize) {
