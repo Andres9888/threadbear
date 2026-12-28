@@ -1,4 +1,4 @@
-// Personal Fly runner, independent of the single-thread boxes: what its
+// Personal Fly runner: what its
 // machine must look like, and waking it. Its Fly key is sealed on its
 // cloudHosts row, and only an action opens it (cloudHost.ts).
 import type { QueryCtx } from './_generated/server';

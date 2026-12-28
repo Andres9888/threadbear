@@ -192,7 +192,7 @@ function isCodexLogin(dir: string, onScanError?: () => void): boolean {
 }
 
 export type DiscoveryConfig = Pick<Config, 'claudeMainDir' | 'claudeMainJson' | 'tokenStatsAccountsDir' | 'userHome' | 'pathEnv'> &
-  Partial<Pick<Config, 'codexMainDir' | 'accountNotes' | 'hiddenLogins' | 'claudeLogins' | 'accountsDir' | 'home' | 'cursorPath' | 'opencodePath' | 'grokPath' | 'antigravityPath' | 'claudeMainEmail'>>;
+  Partial<Pick<Config, 'codexMainDir' | 'accountNotes' | 'hiddenLogins' | 'claudeLogins' | 'accountsDir' | 'home' | 'cursorPath' | 'opencodePath' | 'grokPath' | 'antigravityPath'>>;
 
 // claude-main is ~/.claude (its .claude.json sits at ~/.claude.json);
 // codex-main is ~/.codex. Token Stats' Accounts folder holds claude-N and
@@ -201,8 +201,7 @@ export type DiscoveryConfig = Pick<Config, 'claudeMainDir' | 'claudeMainJson' | 
 export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void): Account[] {
   const out: Account[] = [];
   if (isDirectoryChecked(cfg.claudeMainDir, onScanError)) {
-    // A box's login is given (box-mode.ts), not read: a token login has no oauthAccount.
-    const own = cfg.claudeMainEmail ? { email: cfg.claudeMainEmail } : readLoginProfile(cfg.claudeMainJson);
+    const own = readLoginProfile(cfg.claudeMainJson);
     out.push(claudeAccount('claude-main', cfg.claudeMainDir, own?.email ? own : readLoginProfile(path.join(cfg.claudeMainDir, '.claude.json'))));
   }
   // Token Stats' folder (Mike's app), then the data dir's own accounts

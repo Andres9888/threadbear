@@ -82,7 +82,7 @@ pub(crate) struct RunnersPanelState {
     pub(crate) share_going: HashMap<String, bool>,
     /// Get this Mac's memory (memory_access.rs): each runner's switch as
     /// this Mac's runner last said, by runner id. A runner not in it (this
-    /// one, a box, one with no key of its own) has no switch.
+    /// one, or one with no key of its own) has no switch.
     pub(crate) memory_access: HashMap<String, Access>,
     /// This Mac's runner has memory switches to show (it answered, and
     /// isn't blocked): until then there are none.
@@ -170,7 +170,6 @@ impl Threadbear {
                 match res {
                     Ok(v) => {
                         t.remote.all_runners = remote::decode_runners(&v);
-                        t.remote.keep_machines();
                     }
                     Err(e) if shown => t.show_error(e.message, cx),
                     Err(_) => {}
@@ -522,7 +521,7 @@ impl Threadbear {
     /// this Mac out (`canOrderRunners`).
     pub(crate) fn can_order_runners(&self) -> bool {
         self.runners_panel.order.is_some()
-            && !self.remote.machines().is_empty()
+            && !self.remote.runners.is_empty()
             && self.remote.all_runners.iter().any(|r| r.is_self)
     }
 
@@ -559,7 +558,7 @@ impl Threadbear {
             .iter()
             .find(|r| r.is_self)
             .map(|r| r.id.clone());
-        let others: Vec<String> = self.remote.machines().into_iter().map(|r| r.id).collect();
+        let others: Vec<String> = self.remote.runners.iter().map(|r| r.id.clone()).collect();
         let order = rules::order_after_drop(
             &part,
             self_id.as_deref(),

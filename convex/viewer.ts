@@ -38,11 +38,10 @@ export const row = query({
   handler: async (ctx, { token, ...args }) => ((await signedIn(ctx, token)) ? withoutSecrets(await viewer.row(ctx, args)) : null),
 });
 
-// What a row may hold that no page shows: a box's boot token and key
-// hashes and its sealed thread key, a cloud token's sealed value
-// (boxes.ts), and the push relay install's key (relayInstallStates.ts). Taken out wherever they are in what the viewer returns (a
+// What a row may hold that no page shows: key and boot token hashes, the
+// cloud runner's sealed Fly token (cloudHost.ts), and the push relay install's key (relayInstallStates.ts). Taken out wherever they are in what the viewer returns (a
 // row's doc, its fields, its parent's and children's), whatever the table.
-export const SECRET_FIELDS: readonly string[] = ['bootTokenHash', 'boxKeyHash', 'issuerOwnerHash', 'keyHash', 'sealedThreadKey', 'sealedToken', 'sealed', 'exchanged', 'installKey', 'sourceHash', 'globalSourceHash'];
+export const SECRET_FIELDS: readonly string[] = ['bootTokenHash', 'issuerOwnerHash', 'keyHash', 'sealed', 'installKey', 'sourceHash', 'globalSourceHash'];
 export function withoutSecrets<T>(value: T): T {
   if (Array.isArray(value)) return value.map(withoutSecrets) as T;
   // Only plain objects: bytes (an ArrayBuffer) stay as they are.

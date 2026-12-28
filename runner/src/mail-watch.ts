@@ -339,7 +339,7 @@ export class MailWatch {
   }
 
   // Whether new emails and messages are really being looked at here: not on
-  // a second runner, in a box or on a copy of real data (never started),
+  // a second runner or on a copy of real data (never started),
   // once this runner is handing over, while it's paused or has no model to
   // sort with, or when its command or the sorting keeps failing.
   watching(): boolean {

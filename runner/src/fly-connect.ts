@@ -17,7 +17,7 @@ import { onlyForApp } from './fly-key.ts';
 const API = 'https://api.fly.io';
 /** How long Fly keeps a sign-in open. */
 const SIGN_IN_MS = 15 * 60_000;
-/** The app's key lasts a year, as the box image's does; a new sign-in makes another. */
+/** The app's key lasts a year; a new sign-in makes another. */
 const APP_KEY_HOURS = 8760;
 
 type FlyOrg = { id: string; name: string; slug: string; personal: boolean; canPay: boolean };

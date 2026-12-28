@@ -1173,28 +1173,28 @@ export type CommandHost = {
   // The phone's slash command palette (API 62): threads.commands.
   threadCommands?: (threadId: string) => unknown;
   // The website's saved view sentences (API 159): tasks.parseView's params
-  // and answer (project-tasks-store.ts answerParseView). Never on a box.
+  // and answer (project-tasks-store.ts answerParseView).
   parseView?: (p: Record<string, unknown>) => Promise<unknown>;
   // A task's Ask librarian box on the phones and the website (API 177):
   // tasks.ask's params and answer, and tasks.apply's for its buttons and Undo
-  // (project-tasks-store.ts). Never on a box.
+  // (project-tasks-store.ts).
   askTask?: (p: Record<string, unknown>) => Promise<unknown>;
   applyTaskChanges?: (p: Record<string, unknown>) => { undo: unknown };
   // The title and state of PRs a thread links to, for the phones and website
-  // (API 175): github.prStates' answer. Never on a box.
+  // (API 175): github.prStates' answer.
   prStates?: (urls: string[]) => Promise<{ states: Record<string, string>; titles: Record<string, string> }>;
   // The Mac's Move sheet (`moves.describe` and `moves.preview` calls).
   moveDescribe?: (threadId: string) => Promise<MoveInfo>;
   movePreview?: (p: { info: MoveInfo; cwd?: string; accountId?: string }) => Promise<MovePreview>;
   // The Mac's Settings > Runners: Year-long token… for a login here (an
-  // `accounts.yearToken` call, year-token-maker.ts). Never on a box.
+  // `accounts.yearToken` call, year-token-maker.ts).
   yearToken?: (accountId: string, p: { code?: string; check?: boolean; cancel?: boolean }) => Promise<unknown>;
   // `accounts.useReset` from the main Mac (rpc.ts useResetElsewhere).
   useReset?: (accountId: string) => Promise<unknown>;
   // The Mac's Settings > Runners' Use this Mac's Claude logins (login-share.ts):
   // this runner's public sealing key, and the main Mac's logins sealed to it,
   // with when the backend queued them (an older one than the newest applied
-  // is refused). Never on a box.
+  // is refused).
   loginsSealKey?: () => string;
   loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>;
   // On the owner's cloud runner only (docs/protocol/cloud-start.md): a repo
@@ -1211,10 +1211,6 @@ export type CommandHost = {
   listReviews?: (threadId: string) => unknown;
   getReview?: (threadId: string, reviewId: string) => unknown;
   respondReview?: (threadId: string, reviewId: string, revision: number, draft: ReviewDraft) => unknown;
-  // Box mode only (src/box-save.ts): the backend's `save` command, the
-  // thread packed, sealed and uploaded, then boxSaved. Absent elsewhere,
-  // where a `save` is refused.
-  save?: (threadId: string) => Promise<unknown>;
 };
 
 export type SyncDeps = {
@@ -1325,18 +1321,6 @@ export type SyncDeps = {
   // A thread moved from here to another runner (moves.ts gone): its row is
   // that runner's now, so it's only ever forgotten here, never removed.
   movedAway?: (threadId: string) => boolean;
-  // Box mode (src/box-mode.ts): the key is a box key, the heartbeat names
-  // the provider's machine, and a key the backend turns down means a newer
-  // box has the thread, so `superseded` is called once and nothing more is
-  // tried (docs/protocol/boxes.md, "Box mode").
-  // `taken`: a command of this kind was taken; `heard`: a heartbeat sent at
-  // `sentAt` (performance.now()) found the box in this state. A box stopped
-  // by its save runs again only on one of those (box-save.ts SaveHold).
-  // `held`: a save holds the box (box-save.ts), so its heartbeats and its
-  // save's finish say `held` and don't mark it as working (convex/lib.ts).
-  // `saving`: a save under way or its outcome unknown, when a finish of any
-  // other command waits (it would mark the box as working before the save).
-  box?: { machineId?: string; superseded: () => void; taken?: (kind: string) => void; heard?: (state: string, sentAt: number) => void; held?: () => boolean; saving?: () => boolean };
 };
 
 // How long a row whose thread isn't here (and that wasn't deleted here) waits
@@ -2131,8 +2115,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
   // The runner's own words, a line or two: a move to another provider
   // also says which model takes over.
   if (e.type === 'system.note') {
-    // A move to or from Hibernating or the archive too (place-notes.ts), a
-    // recreated box thread's loss warning (boxLost), and a gone folder's move
+    // A move to or from Hibernating or the archive too (place-notes.ts), a gone folder's move
     // to the default one (folder), and careful mode's start and end after an
     // email (outside, runner/outside.ts), so the phone and other Macs show it.
     // And that an ask was ticked off the card as handled in another thread
@@ -2140,7 +2123,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // And that a follow-up was started in a new thread (threads.carryOn).
     // And that it woke with nothing after it to say so (woke, hibernation.ts).
     // And that a Codex thread's reply came in (reply, runner/mail.ts).
-    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || e.startedThreadId || e.woke || e.reply || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
+    const text = e.login || e.folder || e.savedMessage || e.outside || e.elsewhere || e.startedThreadId || e.woke || e.reply || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
     return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...(e.startedThreadId ? { startedThreadId: e.startedThreadId } : {}), ...(e.reply ? { reply: scrubbedReply(e.reply, scrub) } : {}), ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {
@@ -2602,9 +2585,6 @@ export class ConvexSync {
   private heartbeatRefused?: string;
   private keyRejected = false;
   private restartAsked = false;
-  // Box mode: the backend turned the box key down, so a newer box has the
-  // thread. Said once; nothing is sent after it.
-  private superseded = false;
   private picturesPausedUntil?: number;
   private ownerKeyRotating = false;
   private pushOff = false;
@@ -2641,14 +2621,7 @@ export class ConvexSync {
     // the Free plan (convex-use.ts): a runner can't read its team's usage.
     // Counted once it's taken: a failed try and its retry aren't twice the use.
     const send: typeof post = async (kind, fn, args) => {
-      if (this.superseded) throw new Error('this box has been superseded: a newer box has the thread');
-      let out: unknown;
-      try {
-        out = await post(kind, fn, args);
-      } catch (e) {
-        if (this.deps.box && keyRejected(e)) this.boxSuperseded();
-        throw e;
-      }
+      const out = await post(kind, fn, args);
       if (kind === 'mutation' && deps.use) deps.use.record(Buffer.byteLength(JSON.stringify(args)), fn === 'sync:appendBodies');
       return out;
     };
@@ -3407,7 +3380,7 @@ export class ConvexSync {
   }
 
   private watchStarredModels(): void {
-    if (this.unsubStarredModels || !this.running || !this.subscriber || this.deps.box) return;
+    if (this.unsubStarredModels || !this.running || !this.subscriber) return;
     if ((this.backendApiVersion ?? 0) < STARRED_MODELS_API_VERSION) return;
     this.unsubStarredModels = this.subscriber.subscribe(
       'sync:starredModels',
@@ -3445,7 +3418,7 @@ export class ConvexSync {
   // to be heard (docs/protocol/connection.md), so the Mac knows to wait for a
   // synced saved views list before it makes the starters.
   private userPrefsEnvelope<P extends UserPrefsSnapshot | null>(prefs: P, synced: boolean): UserPrefsEnvelope<P> {
-    const can = !this.off && !this.deps.box && Boolean(this.subscriber);
+    const can = !this.off && Boolean(this.subscriber);
     const v = this.backendApiVersion ?? 0;
     const tooOld = this.backendHeard && v < USER_PREFS_API_VERSION;
     const fields: string[] = can && this.backendHeard && !tooOld ? USER_PREF_FIELDS.filter((f) => f !== 'taskViews' || v >= TASK_VIEWS_API_VERSION) : [];
@@ -3644,7 +3617,7 @@ export class ConvexSync {
   }
 
   private watchUserPrefs(): void {
-    if (this.unsubUserPrefs || !this.running || !this.subscriber || this.deps.box) return;
+    if (this.unsubUserPrefs || !this.running || !this.subscriber) return;
     if ((this.backendApiVersion ?? 0) < USER_PREFS_API_VERSION) return;
     this.unsubUserPrefs = this.subscriber.subscribe(
       'sync:userPrefs',
@@ -3695,7 +3668,7 @@ export class ConvexSync {
   }
 
   private watchArtifactAccessRequests(): void {
-    if (this.unsubAccessRequests || !this.running || !this.subscriber || !this.ownerKey() || this.deps.box) return;
+    if (this.unsubAccessRequests || !this.running || !this.subscriber || !this.ownerKey()) return;
     if ((this.backendApiVersion ?? 0) < ARTIFACT_ACCESS_REQUESTS_API_VERSION) return;
     this.unsubAccessRequests = this.subscriber.subscribe(
       'sync:artifactAccessRequests',
@@ -3790,11 +3763,11 @@ export class ConvexSync {
   /**
    * The archive's text in Convex (convex/archive.ts; archive-upload.ts), when
    * sync is running and the backend takes it: 'tooOld' when it's heard and
-   * doesn't. Never a box's (a box's key may not call it either).
+   * doesn't.
    */
   archiveText(): ArchiveTextBackend | 'tooOld' | undefined {
     const key = this.deps.key;
-    if (this.off || !this.running || !key || this.deps.box || this.backendApiVersion === undefined) return undefined;
+    if (this.off || !this.running || !key || this.backendApiVersion === undefined) return undefined;
     if (this.backendApiVersion < ARCHIVE_TEXT_API_VERSION) return 'tooOld';
     const runnerId = this.runnerId;
     const post = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.post(kind, fn, { key, runnerId, ...args });
@@ -3851,7 +3824,7 @@ export class ConvexSync {
    */
   async archiveLimits(text?: number | null): Promise<ArchiveLimits> {
     const key = this.deps.key;
-    if (this.off || !key || this.deps.box) throw new Error('sync is off here, so there is no archive in Convex to set limits on');
+    if (this.off || !key) throw new Error('sync is off here, so there is no archive in Convex to set limits on');
     if (!this.ownerKey()) throw new Error("only the main Mac (the owner key) can see or set the archive's limits");
     if (this.backendApiVersion === undefined) throw new Error('not connected to the Convex backend yet; try again in a moment');
     if (this.backendApiVersion < ARCHIVE_LIMITS_API_VERSION) throw new Error(`the Convex backend (API ${this.backendApiVersion}) has no archive limits yet; it gets them with the next backend deploy`);
@@ -3861,7 +3834,7 @@ export class ConvexSync {
 
   /** The archive searched in Convex (API 178; `tb archive search`): the owner key's alone. */
   archiveFind(): { runnerId: string; search: (args: Record<string, unknown>) => Promise<CloudAnswer> } {
-    if (this.off || !this.deps.key || this.deps.box) throw new Error('sync is off here, so there is no archive in Convex to search');
+    if (this.off || !this.deps.key) throw new Error('sync is off here, so there is no archive in Convex to search');
     if (!this.ownerKey()) throw new Error('only the main Mac (the owner key) can search the archive in Convex');
     if (this.backendApiVersion === undefined) throw new Error('not connected to the Convex backend yet; try again in a moment');
     if (this.backendApiVersion < ARCHIVE_FIND_API_VERSION) throw new Error(`the Convex backend (API ${this.backendApiVersion}) has no search of the archive yet; it gets it with the next backend deploy`);
@@ -3877,7 +3850,7 @@ export class ConvexSync {
    * asked for.
    */
   archiveElsewhere(): FarBackend | Cant {
-    if (this.off || !this.deps.key || this.deps.box || this.deps.key.startsWith('tbb_')) return 'off';
+    if (this.off || !this.deps.key) return 'off';
     if (!this.backendHeard || this.backendApiVersion === undefined) return 'away';
     if (this.backendApiVersion < (this.ownerKey() ? ARCHIVE_ELSEWHERE_API_VERSION : ARCHIVE_KEYED_SEARCH_API_VERSION)) return 'tooOld';
     // Its errors as they come: archive-elsewhere.ts goes by their kind.
@@ -3890,10 +3863,10 @@ export class ConvexSync {
     };
   }
 
-  // A runner key (tbr_) or a box key (tbb_) isn't the owner's: such a runner
+  // A runner key (tbr_) isn't the owner's: such a runner
   // asks the main Mac (create_thread on another runner files a request).
   ownerKey(): boolean {
-    return Boolean(this.deps.key) && !this.deps.key!.startsWith('tbr_') && !this.deps.key!.startsWith('tbb_');
+    return Boolean(this.deps.key) && !this.deps.key!.startsWith('tbr_');
   }
 
   /** Setting up the owner's cloud runner (cloud-runner.ts): the main Mac's key, and a backend that can make one. */
@@ -3901,7 +3874,7 @@ export class ConvexSync {
     return !this.off && this.ownerKey() && (this.backendApiVersion ?? 0) >= CLOUD_HOST_API_VERSION;
   }
 
-  /** A call on this runner's own key, its args as given (boxes:startThread, setCloudToken: a token must reach it whole). */
+  /** A call on this runner's own key, its args as given (a secret must reach it whole). */
   async ownerCall(kind: 'action' | 'query' | 'mutation', fn: string, args: Record<string, unknown>): Promise<unknown> {
     this.mustBeOn();
     return this.backend(kind, fn, { key: this.deps.key, ...args });
@@ -4286,20 +4259,19 @@ export class ConvexSync {
   // Writes whatever is waiting now, however recent the last write; tests
   // and a stop that wants the last state out use it.
   /**
-   * Box mode's save (box-save.ts): everything changed so far up, for sure,
-   * before boxSaved, so no mirror write comes after the save and marks the
-   * box as working again. Waits for a flush already going, runs one of its
+   * Before a Cloud machine sleeps (prepareCloudSleep): everything changed so
+   * far up, for sure. Waits for a flush already going, runs one of its
    * own to the end, and throws if it failed or left anything to send.
    */
   async flushAll(timeoutMs = 60_000): Promise<void> {
-    if (!this.running) throw new Error("The sync isn't running, so the thread's changes can't go up before its save.");
+    if (!this.running) throw new Error("The sync isn't running, so the thread's changes can't go up.");
     const end = Date.now() + timeoutMs;
     for (;;) {
       // Stopped meanwhile (its key refused, a handover): flush() then
       // returns at once without a run, and waiting for one spun for good.
-      if (!this.running) throw new Error("The sync stopped, so the thread's changes didn't all go up before its save.");
+      if (!this.running) throw new Error("The sync stopped, so the thread's changes didn't all go up.");
       while (this.flushing) {
-        if (Date.now() > end) throw new Error("The sync was still busy, so the thread's changes didn't all go up before its save.");
+        if (Date.now() > end) throw new Error("The sync was still busy, so the thread's changes didn't all go up.");
         await new Promise((r) => setTimeout(r, 20));
       }
       const runs = this.flushRuns;
@@ -4307,21 +4279,20 @@ export class ConvexSync {
       await this.flushNow();
       // Another flush got in first: wait for it, then run one of our own.
       if (this.flushRuns === runs) continue;
-      if (this.flushFails !== fails) throw new Error(`The thread's changes didn't all go up before its save: ${this.lastError ?? 'the sync failed'}.`);
+      if (this.flushFails !== fails) throw new Error(`The thread's changes didn't all go up: ${this.lastError ?? 'the sync failed'}.`);
       const pending = this.dirty.size + this.removed.size + this.messages.length + this.dirtyLists.size + this.held.size;
-      if (pending) throw new Error(`The thread's changes didn't all go up before its save (${pending} still to send).`);
+      if (pending) throw new Error(`The thread's changes didn't all go up (${pending} still to send).`);
       // And the sidebar index's own writer (thread-index.ts), which another
       // Mac reads the thread's row from.
       if (this.index) await this.index.flushAll(Math.max(1, end - Date.now()));
-      // And commands' finishes still to send from before the save (those it
-      // held back wait for its outcome).
+      // And commands' finishes still to send from before.
       // First any send already going (a first try, or a heartbeat's retry),
       // then each still waiting, one at a time per command (finishCommand),
       // so the barrier never races another send of the same finish.
       await Promise.all(this.intake.activeFinishPromises());
-      for (const { commandId, args } of this.intake.nonDeferredRetryFinishes()) {
+      for (const { commandId, args } of this.intake.retryableFinishes()) {
         await this.finishCommand(commandId, args, { retry: true });
-        if (this.intake.hasUnfinished(commandId)) throw new Error("A command's finish didn't go up before the thread's save.");
+        if (this.intake.hasUnfinished(commandId)) throw new Error("A command's finish didn't go up.");
       }
       return;
     }
@@ -5521,10 +5492,6 @@ export class ConvexSync {
       for (const name of lists) {
         const list = this.lists[name];
         if (!list) continue;
-        // A box sends no logins, projects or schedules: its key can't
-        // (BOX_CALLS), and a refusal here would hold back its thread's
-        // messages behind it, for ever. The service set its login.
-        if (this.deps.box) continue;
         if (name === 'schedules' && this.deps.schedules?.inBackend()) continue;
         if (name === 'projects') {
           await this.sendProjects(list as Project[], v);
@@ -5548,14 +5515,12 @@ export class ConvexSync {
           this.schedulesRefused = true;
         }
       }
-      // Projects' pictures: a box has no projects, and its key can't read them (BOX_CALLS).
-      if (this.picturesDue && !this.deps.box && (this.backendApiVersion ?? 0) >= ICONS_API_VERSION) await this.sendPictures();
+      // Projects' pictures.
+      if (this.picturesDue && (this.backendApiVersion ?? 0) >= ICONS_API_VERSION) await this.sendPictures();
       if (this.full) {
         // And those finishing on the release before: their rows aren't stale.
         const keep = [...new Set([...this.allIds(), ...(this.deps.elsewhereIds?.() ?? [])])];
-        // Not a box: its key can't prune (BOX_CALLS), and it has one thread,
-        // which the backend keeps to that thread anyway (ownThreadOnly).
-        if (!this.deps.box) await this.prune(key, keep);
+        await this.prune(key, keep);
         prependAll(messages, await this.catchUp());
         this.full = false;
         this.fullAt = this.deps.clock.now();
@@ -6379,7 +6344,7 @@ export class ConvexSync {
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
       // The website offers saved views in words only to a runner that says so.
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
-      ...((this.backendApiVersion ?? 0) >= THREAD_SEARCH_API_VERSION && !this.deps.box && this.deps.threadSearch ? { threadSearch: this.deps.threadSearch() } : {}),
+      ...((this.backendApiVersion ?? 0) >= THREAD_SEARCH_API_VERSION && this.deps.threadSearch ? { threadSearch: this.deps.threadSearch() } : {}),
       ...((this.backendApiVersion ?? 0) >= PR_STATES_API_VERSION && this.deps.commands?.prStates ? { prStates: true } : {}),
       ...((this.backendApiVersion ?? 0) >= ASK_TASK_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.askTask ? { askTask: true } : {}),
       ...(() => {
@@ -6391,15 +6356,9 @@ export class ConvexSync {
       })(),
       ...followProblem,
       ...updateFailed,
-      // A box's machine (boxes.ts exchange's machineId): a box's backend is
-      // always new enough, and only a box sends it.
-      ...(this.deps.box?.machineId ? { machineId: this.deps.box.machineId } : {}),
     };
-    const sentAt = performance.now();
-    void this.post('mutation', 'sync:heartbeat', { key: this.deps.key, runner, ...(this.deps.box?.held?.() ? { held: true } : {}) }).then(
+    void this.post('mutation', 'sync:heartbeat', { key: this.deps.key, runner }).then(
       (r) => {
-        const boxState = (r as { box?: { state?: unknown } } | null)?.box?.state;
-        if (typeof boxState === 'string') this.deps.box?.heard?.(boxState, sentAt);
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
         this.sawBackend(r);
         this.cloudIdleMs = cloudDelay(this.deps.cloudMachineId, (r as { cloudIdle?: unknown } | null)?.cloudIdle);
@@ -6420,8 +6379,6 @@ export class ConvexSync {
         if ((this.backendApiVersion ?? 0) >= RUNNER_STATS_API_VERSION && this.running) this.startStats();
       },
       (e) => {
-        // A box's key turned down: superseded, said once already (boxSuperseded).
-        if (this.superseded) return;
         // A key that isn't this runner's (runner.json's sync.runnerId isn't
         // the one `tb runner add` made it for) fails every heartbeat: said
         // once, loudly, as nothing else here would show it.
@@ -6457,26 +6414,13 @@ export class ConvexSync {
     this.heartbeatTimer = this.deps.clock.setTimeout(() => this.heartbeat(), HEARTBEAT_MS);
   }
 
-  // Box mode: the box key was turned down, which only happens once a newer
-  // box for the thread has traded its boot token (or the box was lost,
-  // failed or archived). This box must stop at once, not try again: the
-  // runner stops its CLI and exits (main.ts), so the provider's machine
-  // stops and the service cleans it up.
-  private boxSuperseded(): void {
-    if (this.superseded) return;
-    this.superseded = true;
-    this.deps.log.warn("convex turned down this box's key (its thread was archived, or a newer box has it), so this one stops", { runnerId: this.runnerId });
-    this.heartbeatTimer?.cancel();
-    this.deps.box?.superseded();
-  }
-
   /**
    * After a pause the process didn't see (clock-jump.ts): a new websocket
    * at once, every live subscription on it, and a heartbeat now rather
    * than at the next minute.
    */
   reconnectNow(reason: string): void {
-    if (!this.running || this.superseded) return;
+    if (!this.running) return;
     this.deps.log.info('convex reconnecting', { reason });
     this.subscriber?.reconnect?.();
     this.heartbeatTimer?.cancel();
@@ -6535,7 +6479,7 @@ export class ConvexSync {
    */
   tasksSource(): { post: Post; subscribe: Subscribe; key: string; runnerId: string; apiVersion: number } | undefined {
     const subscriber = this.subscriber;
-    if (this.off || !this.deps.key || !subscriber || this.deps.box || (this.backendApiVersion ?? 0) < PROJECT_TASKS_API_VERSION) return undefined;
+    if (this.off || !this.deps.key || !subscriber || (this.backendApiVersion ?? 0) < PROJECT_TASKS_API_VERSION) return undefined;
     return {
       post: (kind, fn, args) => this.post(kind, fn, args),
       subscribe: (fn, args, onUpdate, onError) => subscriber.subscribe(fn, args, onUpdate, onError),
@@ -6910,7 +6854,6 @@ export class ConvexSync {
           void this.takeCommands(Array.isArray(value) ? (value as Command[]) : []);
         },
         (error) => {
-          if (this.deps.box && keyRejected(error)) this.boxSuperseded();
           this.commandsState = 'error';
           this.commandError = String(error?.message ?? error);
           this.deps.log.warn('convex command subscription failed', { error: this.commandError });
@@ -6995,7 +6938,6 @@ export class ConvexSync {
     }
     this.intake.takeResolved(c.commandId, taken === true);
     if (taken === true) {
-      this.deps.box?.taken?.(c.kind);
       await this.runTaken(c, this.deps.clock.now() - askedAt);
     }
   }
@@ -7025,15 +6967,7 @@ export class ConvexSync {
     // that can't be written now goes with the next flush, and the
     // command is finished either way.
     if (resultThreadId) await this.writeRowNow(resultThreadId).catch((e) => this.deps.log.debug('could not write the row of a command thread yet', { threadId: resultThreadId, error: String(e) }));
-    const held = c.kind === 'save' && this.deps.box?.held?.() ? { held: true } : {};
-    const args = { key: this.deps.key, commandId: c.commandId, ok, ...(note ? { note } : {}), ...(resultThreadId ? { resultThreadId } : {}), ...(result !== undefined ? { result: JSON.stringify(result) } : {}), ...held };
-    // A box's save under way: any other command's finish waits until its
-    // outcome is known (retryCommands), so it can't mark the box as working
-    // between the save's copy and boxSaved.
-    if (c.kind !== 'save' && this.deps.box?.saving?.()) {
-      this.intake.deferFinishForSave(c.commandId, args);
-      return;
-    }
+    const args = { key: this.deps.key, commandId: c.commandId, ok, ...(note ? { note } : {}), ...(resultThreadId ? { resultThreadId } : {}), ...(result !== undefined ? { result: JSON.stringify(result) } : {}) };
     await this.finishCommand(c.commandId, args);
   }
 
@@ -7052,8 +6986,7 @@ export class ConvexSync {
     return run;
   }
 
-  // One finish of a command at a time: a retry (a heartbeat's, or a save's
-  // barrier) waits for one already going, and doesn't send again if it
+  // One finish of a command at a time: a retry (a heartbeat's, or flushAll's) waits for one already going, and doesn't send again if it
   // went. `retry`: sent only while it's still waiting to go.
   private finishCommand(commandId: string, args: Record<string, unknown>, opts: { retry?: boolean } = {}): Promise<void> {
     return this.intake.runFinish(
@@ -7076,8 +7009,7 @@ export class ConvexSync {
 
   // With each heartbeat that got through: the backend is answering again.
   private retryCommands(): void {
-    const boxSaving = Boolean(this.deps.box?.saving?.());
-    for (const { commandId, args } of this.intake.retryableFinishes(boxSaving)) {
+    for (const { commandId, args } of this.intake.retryableFinishes()) {
       void this.finishCommand(commandId, args, { retry: true });
     }
     this.retryTakes();
@@ -7699,12 +7631,6 @@ export class ConvexSync {
         // What it changed reaches the apps as the tasks do, so not here too.
         if (a.changes !== undefined) return { result: { undo: host.applyTaskChanges({ changes: a.changes, undo: a.undo }).undo } };
         return { result: await host.askTask({ taskId: a.taskId, text: a.text, turns: a.turns }) };
-      }
-      case 'save': {
-        // A box's thread, saved out of the box before it sleeps or is
-        // archived (docs/protocol/boxes.md, "Box mode"). Only the backend sends it.
-        if (!host.save) throw new Error("This runner isn't a box, so it has nothing to save.");
-        return { result: await host.save(needThread()) };
       }
       case 'schedule': {
         if (!host.schedule) throw new Error('this runner can\'t change schedules');

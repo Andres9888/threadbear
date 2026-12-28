@@ -343,8 +343,6 @@ a grant and not a default:
 - A runner key may only after the owner turns it on for that runner, as
   "Get this Mac's memory" works (`memoryAccess`). The grant can be taken
   away and searches are logged.
-- A box key (`tbb_`) never may. One prompt injection in a box would
-  otherwise read every thread through snippets.
 - A runner may publish index entries only for its own threads. Convex
   checks every thread id in an uploaded segment against the caller and
   caps its size and word count.

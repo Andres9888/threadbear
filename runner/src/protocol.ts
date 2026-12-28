@@ -1067,7 +1067,7 @@ export type EventBody =
   // card was started in this new thread (threads.carryOn), for the app to link.
   // reply: on the note a Codex thread gets for the message that woke it.
   // turnedAway: "Back to waiting", with the message as on turn.completed.
-  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string; reply?: MailReply; turnedAway?: string }
+  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string; reply?: MailReply; turnedAway?: string }
   | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.

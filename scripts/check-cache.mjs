@@ -666,8 +666,8 @@ export function makeReader(root, tree) {
   //         that a test reaches: every name in it counts, and the names in
   //         the data it reads
   //   code  the app's own code (runner/src and the like), reached by an
-  //         import or started as a script beside it (patches.ts's
-  //         patch-child.ts): its imports count, and what it names beside
+  //         import or started as a script beside it (archive-search.ts's
+  //         archive-worker.ts): its imports count, and what it names beside
   //         itself or by a whole path, only as files it reads (it names
   //         scripts and docs all over, mostly to tell an agent or a person
   //         about them, and following those made nearly every test read

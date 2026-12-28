@@ -19,17 +19,9 @@ reading the code, unless it says it was tested.
 | `relayInstall` (`push.ts`, `devices.ts`), now `relayRegistrations.installState` | registering, registered, unregistered | **Race:** two sends registered at once; each registration rotates the relay's key, so the key saved last could be the dead one. A 401 then failed that push, sent the send's other phones with the same dead key, and cleared whatever key was saved, even a newer one. | 20 Nov 2026: a state machine (`convex/relayInstallMachine.ts`) on a new table, so no stepping stone (an install saved before it is taken over by its first send, `ADOPT`). One send registers at a time and the rest wait for its key (`LAPSED`, an `at` timer, if it never answers in 40 seconds); a refusal clears only the key it was made with (`attempt`); the send registers again and sends that push once more, once per send. A registration that got no answer keeps the install until its time is up, and `/relay/verify` says yes only while the registering send is still waiting for the answer and holds the install with 8 seconds to spare, so one given up on can't replace the next one's key at the relay (unless the relay itself stalls past that between its check and its write). A registration the relay turns down holds sends off for a minute, and a key refused within two minutes of being given (by any send) for five, so a relay refusing new keys can't use up its 20 a day. `runner/test/unit/relay-install.test.ts`. The relay needed no change |
 
 Commands, moves, runner requests and thread clears are now state machines (below).
-A virtual runner's box (`boxes.boxState`, docs/virtual-runners.md) was
-born one on 18 Nov 2026 (`convex/boxMachine.ts`): a new table, so nothing
-to backfill and no stepping stone. From 20 Nov 2026 an `expired` box is purged
-(`PURGE`, to `purged`, deleted in the same step) once its virtual runner's
-`deleteAfterDays` have passed again and the provider has no box of it, with
-its thread's and runner's rows (`boxService.ts purgeExpiredBoxes`, a cron that hands each box to `purgeBox` and `forgetBox`, in runs of its own):
-before, every virtual-runner thread left its `runners` row for good. A login's cloud token for boxes
-(`cloudTokens.tokenState`: valid, with legacy dead rows)
-became one on 19 Nov 2026 (`convex/cloudTokenMachine.ts`), with a
-`tokenState` backfill (rows set before it are valid), and boxes gained
-`needsToken`, waiting for one. Refusals now belong to `boxTokenGrants.grantState` (`boxTokenGrantMachine.ts`: issued/refused), one per box; an owner SET releases previously refused grants. The catalog’s Machines page includes it. Its approved sealed token stays on the grant row, outside event/state history. Visitor access requests on private hosted HTML pages (`artifactAccessRequests.requestState`, `convex/artifactAccessRequestMachine.ts`: pending/approved/ignored/expired, API 129) were also born as a state machine with a 24-hour expiry timer. So was the owner's cloud runner on Fly (`cloudHosts.hostState`, `convex/cloudHostMachine.ts`: creating/booting/ready/removing/failed, API 172, [cloud-runner.md](cloud-runner.md)): whatever fails before it checks in goes through `removing`, so nothing is left being billed.
+The old virtual runners' boxes and cloud tokens were too, until they were
+deleted on 28 Dec 2026.
+Visitor access requests on private hosted HTML pages (`artifactAccessRequests.requestState`, `convex/artifactAccessRequestMachine.ts`: pending/approved/ignored/expired, API 129) were also born as a state machine with a 24-hour expiry timer. So was the owner's cloud runner on Fly (`cloudHosts.hostState`, `convex/cloudHostMachine.ts`: creating/booting/ready/removing/failed, API 172, [cloud-runner.md](cloud-runner.md)): whatever fails before it checks in goes through `removing`, so nothing is left being billed.
 
 ## Still to do, most worth it first
 
@@ -109,7 +101,7 @@ there (which fixed a refused setting restarting the CLI after it). Drawn in docs
 
 **Borrow reclaim** (`runner/src/borrow-machine.ts`, 30 Nov 2026): `evaluateBorrowEligibility` classifies candidate borrows cleanly, and `moveBorrowReclaim` + `rollbackPlanOf` track every side effect (`detached`, `branchDeleted`, `recordRemoved`) so any abort while the checkout is still exclusively ours restores `threadbear-borrow` and a deleted borrow branch (failing closed if another sweeper/borrower took ownership or moved `HEAD`).
 
-**Sync command intake** (`runner/src/command-intake.ts`, 30 Nov 2026): replaces five parallel collections (`inFlight`, `untaken`, `attempts`, `unfinished`, `finishing`) in `ConvexSync` with one per-command state (`taking`, `retryTake`, `running`, `deferredFinish`, `finishing`, `retryFinish`).
+**Sync command intake** (`runner/src/command-intake.ts`, 30 Nov 2026): replaces five parallel collections (`inFlight`, `untaken`, `attempts`, `unfinished`, `finishing`) in `ConvexSync` with one per-command state (`taking`, `retryTake`, `running`, `finishing`, `retryFinish`).
 
 **Relayed field overrides** (`runner/src/relay-overrides.ts`, 30 Nov 2026): tracks per-`(threadId, field)` overrides in `Relay` (`idle`, `pending`, `settling`) with monotonic `opToken`s and fallback restoration.
 
@@ -252,11 +244,9 @@ Machines page (`/machines`). So far: **commands** (`convex/commandMachine.ts`),
 **moves** (`convex/moveMachine.ts`), **runner requests**
 (`convex/requestMachine.ts`, no timers: a request's card expires on the
 asking runner, which closes it), **thread clears**
-(`convex/clearMachine.ts`) and **boxes** (`convex/boxMachine.ts`, a thread's
-box on a virtual runner, with a boot timeout and a heartbeat lease) and **cloud
-tokens** (`convex/cloudTokenMachine.ts`, no timers) and the **push relay
-install** (`convex/relayInstallMachine.ts`, a new table like boxes). Next,
-one at a time, the table above.
+(`convex/clearMachine.ts`) and the **push relay install**
+(`convex/relayInstallMachine.ts`, a new table). Next, one at a time, the
+table above.
 
 Moves keep each deadline as a time in the state's data (`askBy`,
 `giveUpAt`), not a delay from entering it: the backfill brings a move over

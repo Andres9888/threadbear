@@ -131,13 +131,7 @@ import { SettingsService, modelMethods, settingsMethods } from './settings.ts';
 import { SelfProfiler, profileMethods, watchStalls } from './self-profile.ts';
 import { TrustOffThread } from './trust-off-thread.ts';
 import { InstructionsStore, instructionsMethods } from './instructions.ts';
-import { ConvexSync, convexPoster, convexUploader, defaultRunnerName, ensureRunnerId, keyRejected, readSyncKey, LIVE_REQUEST_API_VERSION, SHARE_LOGINS_API_VERSION, MAX_STARRED_MODELS, validStarredModelKey, validateUserPrefsPatch } from './sync.ts';
-import { BOX_NO_SCHEDULES, BoxFolderBroken, bootBox, readBoxSecrets, enterBoxEnv, markSetUp, prepareBoxFolder, readBoxBoot, repoFolderName, setBaseline, setSaveHold, type ActionPost, type BoxSecrets } from './box-mode.ts';
-import { BoxProcesses } from './box-procs.ts';
-import { asSave, closeSpawns, installSpawnGate, openSpawns } from './spawn-gate.ts';
-import { isolatePatchCode } from './patches.ts';
-import { SaveHold, saveThread } from './box-save.ts';
-import { BoxTokenWatch } from './box-token.ts';
+import { ConvexSync, defaultRunnerName, ensureRunnerId, readSyncKey, LIVE_REQUEST_API_VERSION, SHARE_LOGINS_API_VERSION, MAX_STARRED_MODELS, validStarredModelKey, validateUserPrefsPatch } from './sync.ts';
 import { ClockJumpWatch } from './clock-jump.ts';
 import { pushFailingText } from './push-failing.ts';
 import { Scrubber } from './scrub.ts';
@@ -167,9 +161,6 @@ import { ownFolder } from './secrets.ts';
 // it may stop one that hasn't started listening in time.
 export const REPORTS_LISTENING = true;
 
-// What a process start says while a box's save holds it (spawn-gate.ts).
-const SAVE_HOLDS_SPAWNS = "this box's save holds it, so nothing starts until the backend says it may run again.";
-
 async function main(): Promise<void> {
   patientConnects();
   // Windows: nothing the runner starts (a CLI, a patch's command, a hook,
@@ -185,17 +176,6 @@ async function main(): Promise<void> {
   const bootSteps: Record<string, number> = {};
   const bootImports = Math.round(bootSince);
   const bootStep = (name: string) => (bootSteps[name] = Math.round(performance.now() - bootSince));
-  // Box mode (box-mode.ts): a runner in a virtual runner's machine, for one
-  // thread. Its boot token is read and taken out of the environment before
-  // anything else, so nothing the runner starts inherits it.
-  const boxBoot = readBoxBoot(process.env);
-  if (boxBoot) {
-    enterBoxEnv(process.env);
-    // The one gate on starting processes, closed while a save holds the box (spawn-gate.ts).
-    installSpawnGate();
-    // And no repo's patch code in this process: each is read in a child of its own (patches.ts).
-    isolatePatchCode();
-  }
   const cfg = loadConfig();
   // A dev runner on a copy of the real data dir (real-copy.ts): whatever
   // came with the copy, it never syncs as Mike's runner (nor relays or
@@ -265,7 +245,7 @@ async function main(): Promise<void> {
   // Room to save in when the disk is full, from the lock's file on: one that
   // filled while the runner was down would stop it starting. Not for a dev
   // runner, which would write it into every temp home.
-  const spareRoom: SpareRoom | undefined = cfg.home === defaultHome() && !boxBoot
+  const spareRoom: SpareRoom | undefined = cfg.home === defaultHome()
     ? new SpareRoom({
         dir: paths.spareRoom(cfg.home),
         keeps: () => !draining,
@@ -300,70 +280,9 @@ async function main(): Promise<void> {
 
   useYearTokenHome(cfg, !copyOfReal && !errorEnv.devRunner);
 
-  // Box mode's first step, before anything else talks to the backend: the
-  // boot exchange, then the thread's folder (a clone, or its last save).
-  // A box that has run (not this start's own exchange), or that finds data
-  // where its folder goes, never exits for a folder it can't use: on Fly an
-  // exited entrypoint stops the machine and its disk is reset. It comes up
-  // degraded (`broken`): heartbeating on its key, running nothing, saying
-  // why on the thread, so the billing guard pauses it with its disk and a
-  // person can see to it. Only a fresh box with nothing to lose exits.
-  type Box = { secrets: BoxSecrets; threadKey: Buffer; checkout: string; cwd: string; restored: boolean; again?: true; broken?: string; fresh: boolean };
-  const startBox = async (boot: NonNullable<typeof boxBoot>): Promise<Box> => {
-    const workRoot = process.env.THREADBEAR_BOX_WORK || path.join(os.homedir(), 'work');
-    let secrets: BoxSecrets | undefined;
-    let fresh = true;
-    try {
-      const post = convexPoster(boot.syncUrl) as unknown as ActionPost;
-      ({ secrets, fresh } = await bootBox({ boot, home: cfg.home, claudeDir: cfg.claudeMainDir, post, log }));
-      const folder = await prepareBoxFolder({ secrets, fresh, home: cfg.home, claudeDir: cfg.claudeMainDir, workRoot, log });
-      return { secrets, threadKey: Buffer.from(secrets.threadKey, 'base64'), ...folder, fresh };
-    } catch (e) {
-      const why = String((e as Error)?.message ?? e);
-      if (secrets && (e instanceof BoxFolderBroken || !fresh)) {
-        log.error('box: its folder is unusable; staying up, degraded, running nothing', { error: why });
-        const checkout = secrets.prepared?.checkout ?? path.join(workRoot, repoFolderName(secrets.repo.origin));
-        const cwd = secrets.prepared?.cwd && isDirectory(secrets.prepared.cwd) ? secrets.prepared.cwd : os.homedir();
-        return { secrets, threadKey: Buffer.from(secrets.threadKey, 'base64'), checkout, cwd, restored: false, broken: why.replace(/^\w/, (c) => c.toLowerCase()), fresh };
-      }
-      log.error('box: could not start', { error: why });
-      process.stderr.write(`The box's runner couldn't start: ${why}\n`);
-      process.exit(1);
-    }
-  };
-  const box = boxBoot ? await startBox(boxBoot) : undefined;
   // Thread search here, and whether its threads go to Convex for the user's other computers (archive-share.ts).
   const searchOn = () => experimentOn(cfg.home, ARCHIVE_SEARCH_EXPERIMENT);
-  const shareOn = box || copyOfReal ? () => false : carryShare(cfg.home, (e) => log.warn('the switch for sharing threads for search could not be written down', { error: e instanceof Error ? e.message : String(e) }));
-  // The provider's processes, spared when a stopping save kills everything
-  // else in the box (box-procs.ts): taken once, by the first start after a
-  // fresh exchange, before anything of the thread runs, and kept in
-  // box.json for every start after (an agent's process that outlived a
-  // restart is never in it). Linux's /proc only: a box without it can't
-  // stop its processes, so it can't save.
-  const boxProcs =
-    box && fs.existsSync('/proc/self/stat')
-      ? (() => {
-          let baseline = box.secrets.baseline;
-          if (!baseline && box.fresh) {
-            baseline = new BoxProcesses().capture();
-            setBaseline(cfg.home, baseline);
-            box.secrets.baseline = baseline;
-          }
-          return new BoxProcesses({ baseline: baseline ?? [] });
-        })()
-      : undefined;
-  if (box) {
-    // Decision 1: its sync on the box key, the one login given, no
-    // following main or keep-awake (the rest is boxEnv and the checks below).
-    cfg.sync = { ...cfg.sync, enabled: true, runnerId: box.secrets.runnerId };
-    if (box.secrets.login) cfg.claudeMainEmail = box.secrets.login;
-    cfg.followMain = false;
-    cfg.keepAwake = false;
-    cfg.defaults = { ...cfg.defaults, cwd: box.cwd, accountId: 'claude-main' };
-    log.info('box mode', { runnerId: box.secrets.runnerId, threadId: box.secrets.threadId, machineId: box.secrets.machineId, cwd: box.cwd, restored: box.restored });
-  }
-
+  const shareOn = copyOfReal ? () => false : carryShare(cfg.home, (e) => log.warn('the switch for sharing threads for search could not be written down', { error: e instanceof Error ? e.message : String(e) }));
   if (!fs.existsSync(cfg.claudePath)) log.warn('claude CLI not found', { path: cfg.claudePath });
   // A sync or gateway URL that would send keys in the clear (secure-url.ts):
   // left unused, and said here as well as in tb status and Settings > Connectors.
@@ -470,7 +389,7 @@ async function main(): Promise<void> {
   const acpPaths: Record<AcpProvider, string | undefined> = { cursor: cfg.cursorPath, opencode: cfg.opencodePath, grok: cfg.grokPath, antigravity: cfg.antigravityPath };
   const acpBinary = (p: AcpProvider) => () => ACP_AGENTS[p].findBinary({ explicit: acpPaths[p], home: os.homedir(), pathEnv: process.env.PATH ?? '' });
   // The Fly machine this is, for a personal cloud runner (docs/cloud-runner.md).
-  const cloudMachineId = !box && cfg.sync.runnerId !== undefined && process.env.RUNNER_ID === cfg.sync.runnerId ? process.env.FLY_MACHINE_ID : undefined;
+  const cloudMachineId = cfg.sync.runnerId !== undefined && process.env.RUNNER_ID === cfg.sync.runnerId ? process.env.FLY_MACHINE_ID : undefined;
   const updates = new CliUpdates({
     cfg,
     log,
@@ -567,7 +486,7 @@ async function main(): Promise<void> {
     claudeMainDir: cfg.claudeMainDir,
     codexMainDir: cfg.codexMainDir,
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
-    uiOn: () => !box && experimentOn(cfg.home, 'plugins'),
+    uiOn: () => experimentOn(cfg.home, 'plugins'),
     suggestingFolders: () => runner?.suggestingFolders() ?? [],
     uiChanged: () => runner?.rereadAllPatches(),
     handedOver: () => draining,
@@ -581,7 +500,7 @@ async function main(): Promise<void> {
     home: cfg.home,
     log,
     store: agentPlugins,
-    on: () => !box && experimentOn(cfg.home, 'plugins'),
+    on: () => experimentOn(cfg.home, 'plugins'),
     base: directoryBase(process.env.THREADBEAR_PLUGIN_DIRECTORY),
     now: () => realClock.now(),
     handedOver: () => draining,
@@ -605,7 +524,7 @@ async function main(): Promise<void> {
     home: cfg.home,
     canUse: (id) => {
       const st = runner?.threads.get(id);
-      return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt) || runner?.spare?.id === id || runner?.startingSpareId === id);
+      return !copyOfReal && Boolean((st && !st.rt.deleted && !st.rec.archivedAt) || runner?.spare?.id === id || runner?.startingSpareId === id);
     },
     open: (url) => {
       if (process.platform === 'darwin') return runner.openUrl(url);
@@ -638,7 +557,7 @@ async function main(): Promise<void> {
     registry,
     log,
     mcpServersFor: (threadId) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, archiveToolsFor(threadId), runner.councilToolFor(threadId), !box && experimentOn(cfg.home, 'plugins')),
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => memoryTools, () => taskControl, archiveToolsFor(threadId), runner.councilToolFor(threadId), experimentOn(cfg.home, 'plugins')),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
@@ -660,7 +579,7 @@ async function main(): Promise<void> {
   // What Codex and ACP agents get beside the tools: the rich blocks and
   // live pages.
   const richGuidance = () => `${RICH_BLOCKS_LINE} ${LIVE_PAGES_LINE} ${WEB_PAGES_LINE}`;
-  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl, archive: archiveToolsFor(threadId), council: runner.councilToolFor(threadId) });
+  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: () => memoryTools, tasks: () => taskControl, archive: archiveToolsFor(threadId), council: runner.councilToolFor(threadId) });
   // One app-server per live Codex thread, each starting what E says is
   // current, with the same threadbear tools as dynamic tools.
   const codex = new CodexAdapter({
@@ -723,7 +642,7 @@ async function main(): Promise<void> {
     home: cfg.home,
     clock: realClock,
     log,
-    on: () => !box && (experimentOn(cfg.home, 'projectTasks') || experimentOn(cfg.home, 'taskWorkspace')),
+    on: () => experimentOn(cfg.home, 'projectTasks') || experimentOn(cfg.home, 'taskWorkspace'),
     workspace: () => experimentOn(cfg.home, 'taskWorkspace'),
     publish: (n) => {
       runner.publish(n);
@@ -774,7 +693,6 @@ async function main(): Promise<void> {
   // pages it has shown or opened, with their web copies once sync is made.
   let hostedPages: () => Promise<HostedPage[] | undefined> = () => Promise.resolve(undefined);
   let pageProjects: LivePagesDeps['tellProjects'] = () => Promise.resolve(false);
-  const livePagesOn = () => !box;
   const livePages = new LivePagesStore({
     file: path.join(cfg.home, 'live-pages.json'),
     clock: realClock,
@@ -857,7 +775,7 @@ async function main(): Promise<void> {
     aliases: () => peekRunnerJson(cfg.home).memoryVaultAliases,
     scrub: (text) => redactSecrets(scrubber.known.mask(text)).text,
   });
-  // Whether this runner follows another (a runner key or a box), known once
+  // Whether this runner follows another (a runner key), known once
   // sync is made below. Only the main Mac's runner reconciles Claude's memory
   // folders into the vault, and a follower's thread can't write live memory.
   let vaultFollower: (() => boolean) | undefined;
@@ -874,18 +792,12 @@ async function main(): Promise<void> {
     // Its "Add this rule" card, on the turn's own card (rule-cards.ts).
     proposed: (threadId, note) => runner.noteRuleProposal(threadId, note),
   });
-  // remember and propose_rule, for every session but a box's: what one saved
-  // would wait in the box's own memory-offers/ and go with it, as a box runs
-  // no memory sync (and its key may not offer).
-  const vaultTools = () => (box ? undefined : memoryTools);
   // search_threads and read_thread's ranges, while archiveSearch is on (archive-search.ts).
   const archiveTools = () => (archiveSearch?.on() ? archiveSearch : undefined);
   // For a session being built: a thread started from outside is always
   // refused search_threads, so it isn't offered it.
   const archiveToolsFor = (threadId: string) => (runner.startedOutside(threadId) ? () => undefined : archiveTools);
-  // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
-  // main thread only, and the look runs git.
-  const trustWorker = box ? undefined : new TrustOffThread();
+  const trustWorker = new TrustOffThread();
   // Before the runner, whose first turn may need a handoff note masked.
   const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), ...(answersInUse ? { answersDir: paths.answers(cfg.home) } : {}), log });
   // A login's year-long token, whole and without its fixed prefix.
@@ -899,53 +811,36 @@ async function main(): Promise<void> {
   useScrubForCuts((text) => redactSecrets(scrubber.known.mask(text)).text);
   // Sentry's events lose them too (sentry.ts scrubForSentry).
   useSentryMask((text) => scrubber.known.mask(text));
-  if (box) {
-    scrubber.known.add(box.secrets.boxKey);
-    scrubber.known.add(box.secrets.threadKey);
-  }
   runner = new Runner({
     scrubber,
-    // A box's one thread, and whether its restored worktree's setup must run
-    // before any turn (runner/moves.ts setUpRestored).
-    // A restored worktree's setup runs before any turn, on every start until it has (box.json's setUp).
-    // A save under way or unresolved when it stopped holds it too, before anything loads (box-save.ts SaveHold).
-    ...(box
-      ? {
-          boxThread: box.secrets.threadId,
-          boxHolds: [...(box.broken ? ['broken' as const] : box.restored && !box.secrets.setUp ? ['setup' as const] : []), ...(box.secrets.saveHold ? ['save' as const] : [])],
-        }
-      : {}),
     threadKey: (id) => makeThreadKey(token, id),
     followCheckout: readRelease()?.checkout,
     // The "Add this rule" card's Add and Skip: Librarian's own approve and
     // dismiss (memoryVaultMethods, made below), so it's the same path.
-    // Not in a box, which gets no memory tools, briefs or vault.
-    ...(box ? {} : { ruleProposals: ruleProposalHost({ vault: memoryVault, methods: () => methods }) }),
+    ruleProposals: ruleProposalHost({ vault: memoryVault, methods: () => methods }),
     // His own, then the habits of the recipes that are on (recipes.ts): both
     // are for every thread, and a change to either is news the same way.
     standingInstructions: () => [instructions.given().trim(), recipesHabits?.() ?? ''].filter(Boolean).join('\n\n'),
-    ...(box
-      ? {}
-      : runnerVaultHooks(memoryVault, {
+    ...runnerVaultHooks(memoryVault, {
+      home: os.homedir(),
+      prepare: () =>
+        memoryVault.importLegacyOnce({
           home: os.homedir(),
-          prepare: () =>
-            memoryVault.importLegacyOnce({
-              home: os.homedir(),
-              claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
-              projects: projects.forVault(),
-            }),
-          // The global rules by exactly one route per provider, topics whole for Codex and the injected ones (vault-rules.ts).
-          rules: (rec) =>
-            rulesForThread({
-              vaultRules,
-              vault: memoryVault,
-              home: os.homedir(),
-              provider: rec.provider ?? 'claude',
-              configDir: runner.safeAccounts().find((a) => a.id === rec.accountId)?.configDir,
-              env: rec.provider === 'opencode' ? { ...process.env, ...opencodeEnv() } : process.env,
-              syncedFull: syncedGlobal(),
-            }),
-        })),
+          claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
+          projects: projects.forVault(),
+        }),
+      // The global rules by exactly one route per provider, topics whole for Codex and the injected ones (vault-rules.ts).
+      rules: (rec) =>
+        rulesForThread({
+          vaultRules,
+          vault: memoryVault,
+          home: os.homedir(),
+          provider: rec.provider ?? 'claude',
+          configDir: runner.safeAccounts().find((a) => a.id === rec.accountId)?.configDir,
+          env: rec.provider === 'opencode' ? { ...process.env, ...opencodeEnv() } : process.env,
+          syncedFull: syncedGlobal(),
+        }),
+    }),
     projects,
     taskNews: (threadId, text) => taskStore.workspace() ? taskStore.threadBrief(threadId, text) : undefined,
     taskWaitWhy: (threadId) => taskControl.waitingWhy?.(threadId),
@@ -958,7 +853,7 @@ async function main(): Promise<void> {
         log.warn("couldn't put away an archived thread's task rows", { threadId, error: String(e) });
       }
     },
-    crossThreadOn: () => !box,
+    crossThreadOn: () => true,
     atMac: () => atMac,
     screenLocked,
     config: cfg,
@@ -1143,12 +1038,9 @@ async function main(): Promise<void> {
     moving: (id) => runner.threads.get(id)?.rt.moving?.state,
     self: { id: syncRunnerId, name: cfg.sync.name ?? defaultRunnerName(), icon: runnerIcon, version: RUNNER_VERSION, release: RELEASE.release, startedAt },
     syncOn: Boolean(cfg.sync.enabled && cfg.sync.url && readSyncKey(cfg.home)),
-    // A box keeps none (decision 13): every way to make, change or run one is refused.
-    ...(box ? { refuse: BOX_NO_SCHEDULES } : {}),
   });
   runner.scheduleDeleted = (id) => scheduler.wasDeleted(id);
-  // A box has no schedules (decision 13): they stay on the Mac and send to it.
-  if (!copyOfReal && !box) scheduler.start();
+  if (!copyOfReal) scheduler.start();
   // The done card's loose ends list the check-ins booked for a thread.
   runner.schedulesFor = (id) => scheduler.list(id);
   // The list as it starts, so the first change to it re-sends the threads it moves.
@@ -1157,9 +1049,7 @@ async function main(): Promise<void> {
   runner.pluginFolders = () => agentPlugins.sourceDirs();
   const pluginEngine = new PluginEngine({ log });
   runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
-  // Never in a box, which keeps no vault (vaultTools).
   const ensureVaultImported = () => {
-    if (box) return;
     memoryVault.importLegacyOnce({
       home: os.homedir(),
       claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
@@ -1175,7 +1065,7 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
     home: cfg.home,
-    crossThread: { on: () => !box },
+    crossThread: { on: () => true },
     vault: {
       read: (rel) => memoryVault.read(rel),
       listTopicFiles: (scope) => memoryVault.listTopicFiles(scope),
@@ -1212,7 +1102,7 @@ async function main(): Promise<void> {
     : undefined;
   // The Connectors gateway's /health, for the app's Settings > Connectors
   // (docs/protocol/panels.md, "Connectors"). Off when there's no gateway.
-  if (!copyOfReal && !box) await shared.start();
+  if (!copyOfReal) await shared.start();
   const connectors = new ConnectorsMonitor({
     url: cfg.connectorsUrl,
     ...(cfg.connectorsRefused ? { offReason: cfg.connectorsRefused } : {}),
@@ -1241,109 +1131,6 @@ async function main(): Promise<void> {
     sharedPools.loadCache();
     runner.sharedPools = sharedPools;
   }
-  // A box whose key the backend turns down has been superseded by a newer
-  // box for its thread: it stops its CLI and exits, so the provider's
-  // machine stops (docs/protocol/boxes.md, "Box mode"). `stop` is made further
-  // down; one that comes before it waits for it.
-  let stopRef: ((signal: string) => void) | undefined;
-  let supersededWanted = false;
-  const boxSuperseded = () => {
-    if (supersededWanted) return;
-    supersededWanted = true;
-    log.warn("box: the backend turned this box's key down (its thread was archived, or a newer box has it); stopping");
-    stopRef?.('superseded');
-  };
-  // The backend's `save` (box-save.ts): its own calls, on the box key. Once
-  // one starts, the thread runs nothing until the backend says it may (SaveHold).
-  const boxPost = box ? convexPoster(boxBoot!.syncUrl) : undefined;
-  const saveHold = box
-    ? new SaveHold({
-        hold: () => {
-          runner.holdTurns(box.secrets.threadId, 'save');
-          closeSpawns(SAVE_HOLDS_SPAWNS);
-        },
-        release: () => {
-          openSpawns();
-          runner.releaseTurns(box.secrets.threadId, 'save');
-        },
-        ...(box.secrets.saveHold ? { initial: box.secrets.saveHold } : {}),
-        persist: (state) => setSaveHold(cfg.home, state),
-      })
-    : undefined;
-  // A turn refused with the box's cloud token (box-token.ts): the backend is
-  // told, and the thread carries on once a newer token is set.
-  const tokenWatch =
-    box && boxPost && saveHold
-      ? new BoxTokenWatch({
-          home: cfg.home,
-          claudeDir: cfg.claudeMainDir,
-          key: box.secrets.boxKey,
-          post: boxPost as unknown as ActionPost,
-          log,
-          setTimeout: (fn, ms) => realClock.setTimeout(fn, ms),
-          held: () => saveHold.held,
-          waiting: () => runner.threads.get(box.secrets.threadId)?.rec.waitingForToken,
-          markReported: () => runner.tokenRefusalReported(box.secrets.threadId),
-          replaced: () => runner.tokenReplaced(box.secrets.threadId),
-          superseded: (e) => {
-            if (!keyRejected(e)) return false;
-            boxSuperseded();
-            return true;
-          },
-        })
-      : undefined;
-  if (tokenWatch) {
-    runner.onBoxTokenRefused = () => tokenWatch.refused();
-    runner.boxTokenSetAt = () => readBoxSecrets(cfg.home)?.tokenSetAt;
-  }
-  // The rest of the box stopped, categorically, before a save copies anything.
-  const stopOthers = async () => {
-    if (!boxProcs) throw new Error("This box can't see its processes (no /proc), so it can't stop them to save.");
-    const n = await boxProcs.stopOthers();
-    if (n) log.info("box: stopped the box's other processes for its save", { killed: n });
-  };
-  const saveBox = async (threadId: string) => {
-    if (!box || !boxPost || !saveHold || threadId !== box.secrets.threadId) throw new Error("That isn't this box's thread.");
-    // A degraded box saves nothing: what it has may be all there is of the work.
-    if (box.broken) throw new Error(`This box can't save its thread: ${box.broken}`);
-    // Its thread never reached it (its last box stopped before saving):
-    // made again from its row, so there's something to save and it sleeps.
-    // Fails closed to `ask` when permissionMode isn't readable, and seeds
-    // event seqs past any already-mirrored messages on the backend.
-    if (!runner.threads.has(threadId)) {
-      try {
-        const [rows, heads] = (await Promise.all([
-          boxPost('query', 'sync:threadsOf', { key: box.secrets.boxKey, runnerId: box.secrets.runnerId }),
-          boxPost('query', 'sync:messageHeads', { key: box.secrets.boxKey, runnerId: box.secrets.runnerId }),
-        ])) as [
-          { threadId?: string; title?: string; model?: string; permissionMode?: string; asksSeq?: number; earliestSeq?: number }[],
-          { threadId?: string; lastSeq?: number }[],
-        ];
-        const row = Array.isArray(rows) ? rows.find((r) => r.threadId === threadId) : undefined;
-        const head = Array.isArray(heads) ? heads.find((h) => h.threadId === threadId) : undefined;
-        const mode = row?.permissionMode === 'full' || row?.permissionMode === 'ask' || row?.permissionMode === 'auto' || row?.permissionMode === 'plan' ? row.permissionMode : 'ask';
-        const afterSeq = Math.max(0, head?.lastSeq ?? 0, row?.asksSeq ?? 0, row?.earliestSeq ?? 0);
-        runner.boxThreadLost({
-          id: threadId,
-          cwd: box.cwd,
-          ...(row?.title ? { title: row.title } : {}),
-          ...(row?.model ? { model: row.model } : {}),
-          permissionMode: mode,
-          ...(afterSeq > 0 ? { afterSeq } : {}),
-        });
-        log.warn("box: its thread wasn't here (its last box never saved it), so it was made again to save", { threadId, permissionMode: mode, afterSeq });
-      } catch (e) {
-        if (keyRejected(e)) boxSuperseded();
-        throw e;
-      }
-    }
-    try {
-      return await saveThread({ home: cfg.home, claudeDir: cfg.claudeMainDir, threadId, threadKey: box.threadKey, boxKey: box.secrets.boxKey, quiesce: (id) => runner.quiesceForSave(id, { stopOthers }), hold: saveHold, asSave, beforeSaved: () => sync.flushAll(), post: boxPost, upload: convexUploader() });
-    } catch (e) {
-      if (keyRejected(e)) boxSuperseded();
-      throw e;
-    }
-  };
   // Other runners' threads that are moving, as this (the main Mac's) runner
   // knows: one it started between two other runners, or one coming here
   // (docs/protocol/moves.md, "Moving a thread to another runner"). The backend's
@@ -1425,19 +1212,17 @@ async function main(): Promise<void> {
   });
   syncedGlobal = () => memorySync.syncedGlobal();
   // Keep each project's vault mirror in step (including clears/archives) whenever projects.json changes.
-  // Not in a box, which keeps no vault; a vault that can't be written is said once (setupFailed).
-  if (!box) {
-    runner.onNotification((n) => {
-      if (n.method !== 'projects.updated') return;
-      // As Full threads are told it (projects.ts, Brief ceilings): every
-      // session of the vault's reads these.
-      try {
-        for (const p of projects.forVault()) memoryVault.syncProject(p);
-      } catch (e) {
-        memoryVault.setupFailed(e);
-      }
-    });
-  }
+  // A vault that can't be written is said once (setupFailed).
+  runner.onNotification((n) => {
+    if (n.method !== 'projects.updated') return;
+    // As Full threads are told it (projects.ts, Brief ceilings): every
+    // session of the vault's reads these.
+    try {
+      for (const p of projects.forVault()) memoryVault.syncProject(p);
+    } catch (e) {
+      memoryVault.setupFailed(e);
+    }
+  });
   // Made once the fixers are (below); the first heartbeats can come before.
   // Off with followMain, like the rest of following main.
   let reportedFailure: () => UpdateFailure | undefined = () => (cfg.followMain ? reportedOnDisk(cfg.home) : undefined);
@@ -1464,18 +1249,15 @@ async function main(): Promise<void> {
     cloudMachineId,
     backendHeard: () => {
       archiveSearch?.lookElsewhere();
-      if (livePagesOn()) livePages.fileSoon();
+      livePages.fileSoon();
     },
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
     use: new ConvexUseTally({ home: cfg.home }),
     key: syncKey,
     statePath: `${cfg.home}/sync-state.json`,
     cachePath: `${cfg.home}/sync-sent.json`,
-    // A box has no one at it, and its key may call only what running its
-    // thread needs (BOX_CALLS): no presence, logins, projects, schedules,
-    // pools, shared memory or machine figures.
-    ...(box ? {} : { presence: async () => (atMac = isAtMac(rpcServer?.appConnected() ?? false, await hidIdleMs())) }),
-    ...(box ? {} : { findProfile: (missing: { name: boolean; picture: boolean }) => findProfile(missing) }),
+    presence: async () => (atMac = isAtMac(rpcServer?.appConnected() ?? false, await hidIdleMs())),
+    findProfile: (missing: { name: boolean; picture: boolean }) => findProfile(missing),
     appConnected: () => rpcServer?.appConnected() ?? false,
     followProblem: () => (updaterReady ? updater.status().followProblem : undefined),
     updateFailed: () => reportedFailure(),
@@ -1504,25 +1286,21 @@ async function main(): Promise<void> {
         const st = runner.threads.get(id);
         return Boolean(st && runner.isThreadPrivate(st.rec));
       },
-      ...(box
-        ? {}
-        : {
-            listProjects: () => projects.list({ archived: true }),
-            listSchedules: () => scheduler.list(),
-            listAccounts: () => runner.hello().accounts,
-            listPools: () => runner.listPools(),
-            defaults: () => {
-              const d = runner.hello().defaults;
-              const models: Record<string, string> = { ...(d.models ?? {}) };
-              if (d.model && !models.claude) models.claude = d.model;
-              return {
-                ...(d.poolId ? { poolId: d.poolId } : {}),
-                ...(d.accountId ? { accountId: d.accountId } : {}),
-                ...(Object.keys(models).length ? { models } : {}),
-                ...(d.efforts && Object.keys(d.efforts).length ? { efforts: d.efforts } : {}),
-              };
-            },
-          }),
+      listProjects: () => projects.list({ archived: true }),
+      listSchedules: () => scheduler.list(),
+      listAccounts: () => runner.hello().accounts,
+      listPools: () => runner.listPools(),
+      defaults: () => {
+        const d = runner.hello().defaults;
+        const models: Record<string, string> = { ...(d.models ?? {}) };
+        if (d.model && !models.claude) models.claude = d.model;
+        return {
+          ...(d.poolId ? { poolId: d.poolId } : {}),
+          ...(d.accountId ? { accountId: d.accountId } : {}),
+          ...(Object.keys(models).length ? { models } : {}),
+          ...(d.efforts && Object.keys(d.efforts).length ? { efforts: d.efforts } : {}),
+        };
+      },
       buttons: (id) => runner.listButtons(id).buttons,
     },
     // The phone's commands, through the same methods the app's RPCs use,
@@ -1552,49 +1330,33 @@ async function main(): Promise<void> {
           send: (id, text, images, m) => runner.sendFromMac(id, text, images, m),
         },
       } : {}),
-      // The Mac's Settings > Runners' Year-long token… (year-token-maker.ts); a
-      // box's login is its cloud token, so not there.
-      ...(box ? {} : { yearToken: (accountId: string, p: { code?: string; check?: boolean; cancel?: boolean }) => runner.yearToken(accountId, p) }),
+      // The Mac's Settings > Runners' Year-long token… (year-token-maker.ts).
+      yearToken: (accountId: string, p: { code?: string; check?: boolean; cancel?: boolean }) => runner.yearToken(accountId, p),
       // The main Mac's Use a reset for a login here that it has no twin of.
       useReset: (accountId: string) => runner.useReset(accountId),
       // The website's saved views read in words (API 159): tasks.parseView's own checks and model.
-      ...(box ? {} : { parseView: (p: Record<string, unknown>) => answerParseView(taskStore, readView, p) }),
+      parseView: (p: Record<string, unknown>) => answerParseView(taskStore, readView, p),
       // A task's Ask librarian box on the phones and the website (API 177): tasks.ask's and tasks.apply's own checks and model.
-      ...(box ? {} : { askTask: (p: Record<string, unknown>) => answerTaskAsk(taskStore, askTask, p), applyTaskChanges: (p: Record<string, unknown>) => applyTaskChanges(taskStore, p) }),
+      askTask: (p: Record<string, unknown>) => answerTaskAsk(taskStore, askTask, p),
+      applyTaskChanges: (p: Record<string, unknown>) => applyTaskChanges(taskStore, p),
       // PRs' titles and states for their pills on the phones and website (API 175), from this machine's gh.
-      ...(box ? {} : { prStates: (urls: string[]) => prStates(urls) }),
+      prStates: (urls: string[]) => prStates(urls),
       // The main Mac's Use this Mac's Claude logins (login-share.ts): its
       // logins sealed to this runner's secrets key, set up in accounts/.
-      // A box's login is its cloud token, so not there.
-      ...(box ? {} : { loginsSealKey: () => runner.secrets.publicKey(), loginsShare: (logins: { email: unknown; box: unknown }[], sentAt: number) => takeSharedLogins(logins, sentAt) }),
-      // A box's one thread, under its own id, in its clone, on its one login.
-      ...(box
-        ? {
-            create: (p: Parameters<typeof runner.create>[0]) => {
-              if (box.broken) throw new Error(`This box can't start its thread: ${box.broken}`);
-              return runner.createAfterModelProbe({ ...p, id: box.secrets.threadId, cwd: box.cwd, accountId: 'claude-main' });
-            },
-            save: saveBox,
-            // A box runs its one thread: no follow-up starts another there.
-            startFollowUp: undefined,
-          }
-        : {}),
+      loginsSealKey: () => runner.secrets.publicKey(),
+      loginsShare: (logins: { email: unknown; box: unknown }[], sentAt: number) => takeSharedLogins(logins, sentAt),
     },
     secretBox: runner.secrets,
-    ...(box
-      ? {
-          box: {
-            ...(box.secrets.machineId ? { machineId: box.secrets.machineId } : {}),
-            superseded: boxSuperseded,
-            // The backend's word that a box stopped by its save may run again.
-            taken: (kind: string) => saveHold?.taken(kind),
-            heard: (state: string, sentAt: number) => saveHold?.heard(state, sentAt),
-            // Held by its save: its heartbeats and the save's finish make no work.
-            held: () => saveHold?.held ?? false,
-            saving: () => saveHold?.saving ?? false,
-          },
-        }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, threadSearch: () => (!searchOn() ? 'off' : shareOn() ? 'shared' : 'here'), taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), taskBadges: (views) => countTaskBadges(views), doneTasks: doneTaskCard }),
+    sample: machineSampler(cfg.home),
+    schedules: scheduler,
+    pools: sharedPools,
+    memory: memorySync,
+    sharedUsage: usage,
+    threadSearch: () => (!searchOn() ? 'off' : shareOn() ? 'shared' : 'here'),
+    taskWorkspace: () => taskStore.workspace(),
+    taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())),
+    taskBadges: (views) => countTaskBadges(views),
+    doneTasks: doneTaskCard,
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {
@@ -1639,9 +1401,9 @@ async function main(): Promise<void> {
   };
   // The main Mac's own runner on the real data dir: the one that writes
   // ~/.claude from the vault and brings Claude's memory folders into it. A dev
-  // or test runner on a data dir of its own, a copy of the real one, a box
+  // or test runner on a data dir of its own, a copy of the real one
   // and a second runner leave both alone (vault-rules.ts writesGlobalRules).
-  const ownsRealClaude = () => writesGlobalRules({ dataDir: cfg.home, realDataDir: defaultHome(), box: Boolean(box), copyOfReal: Boolean(copyOfReal), secondRunner: sync.secondRunner() });
+  const ownsRealClaude = () => writesGlobalRules({ dataDir: cfg.home, realDataDir: defaultHome(), copyOfReal: Boolean(copyOfReal), secondRunner: sync.secondRunner() });
   memoryVault.ownsClaudeMemory = ownsRealClaude;
   // The vault's RULES.md as ~/.claude/CLAUDE.md, on the main Mac's own runner
   // only (vault-rules.ts).
@@ -1655,15 +1417,14 @@ async function main(): Promise<void> {
     onChange: () => runner.publish({ method: 'memoryVault.updated', params: {} }),
     claudeLogins: () => runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
   });
-  vaultFollower = () => Boolean(box) || sync.secondRunner();
-  // A Mac waking from sleep, or a box resumed: a new websocket at once,
+  vaultFollower = () => sync.secondRunner();
+  // A Mac waking from sleep, or a Cloud machine resumed: a new websocket at once,
   // rather than a minute on a dead one (clock-jump.ts).
   const clockJumps = new ClockJumpWatch({
     onJump: (gapMs) => {
       log.info('the clock jumped: reconnecting', { gapMs });
       sync.reconnectNow('clock jumped');
       runner.onClockJump(gapMs);
-      // Not a box's save hold: only the backend lets that go (box-save.ts SaveHold).
     },
   });
   runner.checkClockJump = () => {
@@ -1671,13 +1432,12 @@ async function main(): Promise<void> {
   };
   // Pages an agent shows (a reply's ![title](page.html), a pinned .html)
   // go on the Live pages list with their thread, opened or not.
-  wireLivePages(runner, livePages, livePagesOn);
-  // The quilt's squares (quilt.ts). Not in a box, which has no one at it.
+  wireLivePages(runner, livePages);
+  // The quilt's squares (quilt.ts).
   const quilt = new Quilt({
     file: path.join(cfg.home, 'quilt.json'),
     clock: realClock,
     log,
-    on: !box,
     threads: () => [...runner.threads.values()].map((t) => t.rec),
     eventsFile: (id) => path.join(store.threadDir(id), 'events.ndjson'),
     inboxCount: () => runner.inboxCount(),
@@ -1792,7 +1552,7 @@ async function main(): Promise<void> {
   const buildCacheCleaner = new BuildCacheCleaner({
     home: cfg.home,
     log,
-    enabled: cfg.home === defaultHome() && !box,
+    enabled: cfg.home === defaultHome(),
     records: () => [...runner.threads.values()].map((t) => t.rec),
   });
   // Follows main once this release has been marked good (below).
@@ -1876,7 +1636,7 @@ async function main(): Promise<void> {
   // on them, go to the threads they're about, or wait on a pile that comes
   // as one thread at set times. Only the main Mac's runner looks, and never
   // a copy of the real data dir's.
-  if (!box && !copyOfReal) {
+  if (!copyOfReal) {
     try {
       migrateMailWatchSetting(cfg.home);
     } catch (e) {
@@ -1928,8 +1688,8 @@ async function main(): Promise<void> {
     settings: () => peekRunnerJson(cfg.home).archive,
   });
   // Every word of this runner's own threads, searchable by its agents
-  // (archive-search.ts, docs/archive-search-plan.md stage 1). Never in a
-  // box, and not on a dev runner's copy of the real data. A thread in a
+  // (archive-search.ts, docs/archive-search-plan.md stage 1). Not on
+  // a dev runner's copy of the real data. A thread in a
   // private folder (or a worktree of one, or one that came from one) isn't
   // in it, as nothing from there may go to a model.
   // A draining runner's own settings stop changing (the new runner's take
@@ -1959,7 +1719,7 @@ async function main(): Promise<void> {
   // The other computers' threads, asked of Convex (archive-elsewhere.ts).
   const farThreads = new ElsewhereSearch({ backend: () => sync.archiveElsewhere(), log, now: () => realClock.now() });
   archiveSearch =
-    box || copyOfReal
+    copyOfReal
       ? undefined
       : new ArchiveSearch({
           home: cfg.home,
@@ -2266,7 +2026,7 @@ async function main(): Promise<void> {
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
     ...taskMethods(taskStore, { parseView: readView, ask: askTask }),
-    ...livePageMethods(livePages, livePagesOn),
+    ...livePageMethods(livePages),
     ...quiltMethods(quilt),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),
@@ -2358,22 +2118,22 @@ async function main(): Promise<void> {
       fs.closeSync(fd);
     }
   };
-  methods['connectors.shared'] = () => copyOfReal || box ? { state: 'unavailable', offered: false } : shared.fetchStatus();
+  methods['connectors.shared'] = () => copyOfReal ? { state: 'unavailable', offered: false } : shared.fetchStatus();
   methods['connectors.configure'] = (params) => {
-    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    if (copyOfReal) throw new Error('Shared connections are unavailable on this runner.');
     if (params.action === 'enable' || params.action === 'disable' || params.action === 'reload') runner.dropSpare('shared connections changed');
     return shared.configure(params);
   };
   // A setup thread's app keys (connector-setups/): rpc-gate.ts lets Auto
   // and Full threads call it, and sets byThread to the caller.
   methods['connectors.saveClient'] = async (params) => {
-    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    if (copyOfReal) throw new Error('Shared connections are unavailable on this runner.');
     const saved = await shared.saveClient(params);
     runner.dropSpare('shared connections changed');
     return saved;
   };
   methods['connectors.serviceStatus'] = (params) => {
-    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    if (copyOfReal) throw new Error('Shared connections are unavailable on this runner.');
     return shared.setupStatus(params.id);
   };
   // The Data view of a page with tables (API 123): its tables with their row
@@ -2464,11 +2224,11 @@ async function main(): Promise<void> {
   const listed = async (source: string, file: string | undefined, result: unknown, sharing = false): Promise<unknown> => {
     const r = await result;
     if (sharing && (r as { visibility?: unknown } | undefined)?.visibility === 'public') quilt.happened('shared');
-    if (livePagesOn()) livePages.managed(source, { ...(file !== undefined ? { path: file } : {}), result: r });
+    livePages.managed(source, { ...(file !== undefined ? { path: file } : {}), result: r });
     return r;
   };
   methods['artifacts.preview'] = (p) => {
-    if (!livePagesOn() || typeof p.url !== 'string') throw new RpcError(ErrorCode.badParams, 'Choose a live page.');
+    if (typeof p.url !== 'string') throw new RpcError(ErrorCode.badParams, 'Choose a live page.');
     return sync.fetchArtifactPreview(p.url);
   };
   methods['artifacts.manage'] = (p) => {
@@ -2652,7 +2412,6 @@ async function main(): Promise<void> {
     publish: (n) => rpcServer?.notifyClients(n),
     ownRunnerId: () => syncRunnerId,
     isLocal: (threadId) => runner.has(threadId),
-    deleteBoxThread: (threadId) => sync.ownerCall('mutation', 'boxes:deleteThread', { threadId }),
     clock: realClock,
     log,
   }));
@@ -2673,7 +2432,7 @@ async function main(): Promise<void> {
     runner: (id) => {
       if (id === syncRunnerId) return { name: 'this Mac', online: true, self: true };
       const r = sync.remoteNow().runners.find((x) => x.id === id);
-      return r ? { name: r.name, online: r.online, ...(r.box ? { box: true } : {}) } : undefined;
+      return r ? { name: r.name, online: r.online } : undefined;
     },
     sealKey: (id) => relay.loginsSealKey(id),
     // Checked in LoginSharer (cleanAnswer): only what's that runner's word.
@@ -3257,14 +3016,14 @@ async function main(): Promise<void> {
     runner.startBackground();
     signIn.start();
     if (cfg.tokenTally !== false) tally.start();
-    if (!copyOfReal && !box) librarian.start();
+    if (!copyOfReal) librarian.start();
     stuckJobs.start();
     frozenClis.start();
     keepAwake.start();
     macScreen?.start();
     connectors.start();
-    if (!box) spareWeek.start();
-    if (!box && !copyOfReal) {
+    spareWeek.start();
+    if (!copyOfReal) {
       // Its scripts are kept from threads below Full access with their
       // folders (secrets-guard.ts, mailScriptProtection); say what isn't:
       // a script in a folder other work shares is protected only as a
@@ -3276,9 +3035,9 @@ async function main(): Promise<void> {
       if (mail.unknown.length) log.info("email watch: can't tell which script a command runs, so nothing keeps threads below Full access from changing it; name the script by its full path in runner.json's mailWatch", { commands: mail.unknown });
       mailWatch.start();
     }
-    if (!box && !copyOfReal) agentArchive.start();
+    if (!copyOfReal) agentArchive.start();
     archiveSearch?.start();
-    if (!box && !copyOfReal) recipes.start();
+    if (!copyOfReal) recipes.start();
     vaultRules?.start();
     if (!copyOfReal) loginSharer.start();
     cloudStarts.look();
@@ -3306,13 +3065,11 @@ async function main(): Promise<void> {
   // Borrowed worktrees nobody gave back (borrows.ts), on this Mac's real
   // data dir only: a dev runner's threads aren't the ones that borrowed.
   // And the daily cleanup of archived threads' worktrees, stopped with it.
-  const stopBorrowSweep = cfg.home === defaultHome() && !box
+  const stopBorrowSweep = cfg.home === defaultHome()
     ? ((stops) => () => stops.forEach((stop) => stop()))([startBorrowSweep(runner, log), startArchivedWorktreeSweep(runner, log), buildCacheCleaner.start()])
     : () => {};
   const cancelMarkGood = markGoodLater(cfg.home, RELEASE.release, log, process.env, () => {
     restarter.proven();
-    // A box never updates itself or anything else: a new release is a new image.
-    if (box) return;
     updater.start();
     reinstaller.consider();
     upstream.start();
@@ -3346,21 +3103,6 @@ async function main(): Promise<void> {
   step('owed reviews', () => runner.startOwedReviews());
   // Folder copies no council wants any more (runner/council.ts).
   step('council copies', () => runner.sweepCouncilCopies());
-  // A box restored from a save: its worktree's setup again (box-save.ts).
-  if (box && !box.broken && box.restored && !box.secrets.setUp) {
-    void runner
-      .setUpRestored(box.secrets.threadId)
-      .then(() => markSetUp(cfg.home))
-      .catch((e) => log.warn("box: couldn't set up the restored worktree", { error: String(e) }));
-  }
-  // A save that was holding the box when it stopped holds it again: no
-  // process starts (the turns and patches were held as the thread loaded).
-  if (box?.secrets.saveHold) closeSpawns(SAVE_HOLDS_SPAWNS);
-  // A thread still waiting for a newer cloud token when the runner stopped watches for it again.
-  tokenWatch?.start();
-  // A degraded box says why on its thread (if it has one here) and runs nothing.
-  if (box?.broken) runner.holdBroken(box.secrets.threadId, box.broken);
-
   const mode = errorMode({ supervised: supervised(), devRunner: errorEnv.devRunner, fly: !!cloudMachineId });
   let drainFileWritten = false;
   let stopping = false;
@@ -3436,14 +3178,13 @@ async function main(): Promise<void> {
     // A restart's new release writes everything again under the same
     // runnerId; only a stop for good tells the phone this runner is gone.
     secretCheck.stop();
-    // A superseded box's key is refused: there's no one to say bye to.
-    await (stoppedSync ?? sync.stop({ bye: signal !== 'restart' && signal !== 'superseded' && !draining }));
+    await (stoppedSync ?? sync.stop({ bye: signal !== 'restart' && !draining }));
     await flyEnded;
     const stillSave = () => save && !runner.drainLost();
     try {
       await runner.shutdown({ save: stillSave() });
       // A look still under way (a hung folder) would hold the exit for its time limit.
-      trustWorker?.close();
+      trustWorker.close();
       await server.close().catch(() => {});
       await drainServer?.close().catch(() => {});
       await registry.killAll(3000);
@@ -3656,8 +3397,6 @@ async function main(): Promise<void> {
     idleTimer = setInterval(() => { void idle.poll(realClock.now()).catch(() => log.warn('cloud idle check failed')); }, 2000);
     idleTimer.unref();
   }
-  stopRef = (signal) => void stop(signal);
-  if (supersededWanted) void stop('superseded');
   // The supervisor is gone: nothing would restart this runner, and its
   // children would be orphans.
   onSupervisorGone(() => void stop('supervisor gone'));

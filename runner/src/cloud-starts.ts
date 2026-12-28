@@ -319,7 +319,7 @@ function noLogin(logins: Login[], shared: { state: string; message?: string }): 
 export async function repoForCloud(cwd: string): Promise<{ repo?: Repo; note?: string }> {
   const top = await repoTop(cwd);
   if (!top) return { note: "The folder on your Mac isn't in a git repo, so this started in Cloud's work folder, without its files." };
-  const repo = await repoOf(cwd, 'Cloud');
+  const repo = await repoOf(cwd);
   const ahead = await untrustedGit(top, ['rev-list', '--count', `refs/remotes/origin/${repo.baseBranch}..HEAD`]);
   const unpushed = (await changedFiles(top, 1)).length > 0 || (ahead.ok && Number(ahead.stdout.trim()) > 0);
   return { repo, ...(unpushed ? { note: "Changes on your Mac that aren't pushed stayed there." } : {}) };

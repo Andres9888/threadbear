@@ -11,7 +11,6 @@
 // - a move to a folder that isn't shared drops in the switch (moves.ts moveClaim).
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { hasAllowance } from './lib';
 import { archiveReport, archiveUsageRow } from './archiveFiles';
 import { MAX_PARTS } from '../runner/src/archive-format';
 import { startedFromOutside } from '../runner/src/from-outside';
@@ -95,12 +94,10 @@ export async function sharingOf(ctx: QueryCtx | MutationCtx, runnerId: string): 
   return report ? 'yes' : 'unsaid';
 }
 
-// Whether the runner has a key of its own or ever had (a box's is its boxes
-// row): revoking one takes the owner's leave with it, so it shares no more
+// Whether the runner has a key of its own or ever had: revoking one takes the owner's leave with it, so it shares no more
 // than before.
 async function ownKeyed(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<boolean> {
-  if (await ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first()) return true;
-  return hasAllowance(ctx, runnerId);
+  return (await ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first()) !== null;
 }
 
 // By the runner the thread is with now. One that has said nothing (from

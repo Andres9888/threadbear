@@ -10,8 +10,7 @@
 // every key, the owner's too, so each is recorded (archiveUploads), counted
 // at its real size (at least MIN_TEXT_CHARGE) against the archive's own
 // allowance and the deployment's cap (archiveFiles.ts), and deleted if
-// nothing names it within a day. A
-// box key calls none of it (runnerAccess.ts BOX_CALLS), and a runner key
+// nothing names it within a day. A runner key
 // uploads only once the owner allows it (allowTextUploads).
 //
 // The files are never handed out by link: nothing here returns one.
@@ -19,7 +18,7 @@ import { ConvexError, v, type Infer } from 'convex/values';
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { components, internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { actAs, actionAuth, checkRunnerId, forbidden, hasAllowance, hasLiveKey, isSeq, runnerAuth, sha256 } from './lib';
+import { actAs, actionAuth, checkRunnerId, forbidden, hasLiveKey, isSeq, runnerAuth, sha256 } from './lib';
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread, PURGE_BATCH, purgeBudget } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { readAnswer, readArgs, runRead } from './archiveRead';
@@ -76,7 +75,7 @@ const usageOut = v.object({ bytes: v.number(), files: v.number(), indexBytes: v.
 // Whether the runner pays from an allowance of its own (a runner key's, or
 // a runner the owner key acts for that has one), and whether it may.
 async function chargedFor(ctx: QueryCtx | MutationCtx, caller: Caller, runnerId: string): Promise<boolean> {
-  return !caller.owner || (await hasAllowance(ctx, runnerId));
+  return !caller.owner || (await hasLiveKey(ctx, runnerId));
 }
 
 // Its usage; the deployment's total only to one that may upload (it says how much everyone else stores).
@@ -254,7 +253,7 @@ async function ticketRow(ctx: MutationCtx, ticket: string) {
 
 // Whether the ticket's runner pays from an allowance of its own (a runner key's).
 async function ticketCharged(ctx: MutationCtx, row: Doc<'archiveUploads'>): Promise<boolean> {
-  return Boolean(row.keyId) || (await hasAllowance(ctx, row.runnerId));
+  return Boolean(row.keyId) || (await hasLiveKey(ctx, row.runnerId));
 }
 
 // A re-send's ticket whose thread's mark still says so (a drop and its
@@ -1269,10 +1268,9 @@ function saidOf(r: Doc<'archiveReports'> | null): Infer<typeof archiveSaid> | nu
 }
 
 // The runners the owner's switch is for: on a key of their own, or on one
-// once and still holding something. Not the main Mac's own, nor a box.
+// once and still holding something. Not the main Mac's own.
 async function sharesByLeave(ctx: QueryCtx | MutationCtx, runnerId: string): Promise<'live' | 'revoked' | null> {
   if (await ctx.db.query('ownerRunnerIds').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first()) return null;
-  if ((await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique())?.box) return null;
   if (await hasLiveKey(ctx, runnerId)) return 'live';
   return (await ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first()) ? 'revoked' : null;
 }

@@ -22,7 +22,6 @@ import { lookAhead, type AheadReply } from './look-ahead.ts';
 import { codeOfUnhashedPatch, type UnsureWhy } from './unhashed-scan.ts';
 import { noFifoReads } from './no-fifo-reads.ts';
 import { startupEnv } from './startup-env.ts';
-import { spawnGateInstalled } from './spawn-gate.ts';
 
 // `env`: the runner's environment from before any patch ran (startup-env.ts).
 export type TrustRequest = { id: number; env?: Record<string, string | undefined> } & (
@@ -282,10 +281,6 @@ export class TrustOffThread {
   private shared = new Map<string, Promise<unknown>>();
   // script: the worker's code (tests give one that never answers).
   constructor(o: { timeoutMs?: number; script?: URL } = {}) {
-    // Box mode's gate (spawn-gate.ts) holds the main thread's processes
-    // only, and a look runs git: main.ts makes none there, and this makes
-    // sure.
-    if (spawnGateInstalled()) throw new Error("No trust worker in box mode: a worker's processes would get round its spawn gate.");
     const ms = o.timeoutMs ?? TRUST_CALL_TIMEOUT_MS;
     const script = o.script ?? new URL('./trust-worker.ts', import.meta.url);
     const stuck = new Map<string, Set<Worker>>();

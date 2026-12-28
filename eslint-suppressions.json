@@ -1,31 +1,4 @@
 {
-  "convex/boxMachine.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    },
-    "machines/no-direct-state-writes": {
-      "count": 2
-    }
-  },
-  "convex/boxService.ts": {
-    "@convex-dev/explicit-table-ids": {
-      "count": 44
-    },
-    "@convex-dev/no-collect-in-query": {
-      "count": 5
-    },
-    "machines/no-direct-state-writes": {
-      "count": 2
-    },
-    "mikecann-lint/prefer-kind-discriminant": {
-      "count": 7
-    }
-  },
-  "convex/boxes.ts": {
-    "@convex-dev/no-collect-in-query": {
-      "count": 2
-    }
-  },
   "convex/commandMachine.ts": {
     "machines/no-direct-state-writes": {
       "count": 1
@@ -49,7 +22,7 @@
   },
   "convex/lib.ts": {
     "@convex-dev/explicit-table-ids": {
-      "count": 3
+      "count": 2
     }
   },
   "convex/memorySync.ts": {
@@ -145,10 +118,10 @@
   },
   "convex/schema.ts": {
     "@convex-dev/no-duplicate-indexes": {
-      "count": 11
+      "count": 10
     },
     "machines/no-optional-on-machine-tables": {
-      "count": 61
+      "count": 34
     },
     "mikecann-lint/status-on-state-machine": {
       "count": 2
@@ -172,7 +145,7 @@
   },
   "convex/sync.ts": {
     "@convex-dev/explicit-table-ids": {
-      "count": 109
+      "count": 106
     },
     "@convex-dev/no-collect-in-query": {
       "count": 15
@@ -184,7 +157,7 @@
       "count": 41
     },
     "machines/no-direct-state-writes": {
-      "count": 10
+      "count": 8
     },
     "mikecann-lint/no-filter-after-take": {
       "count": 4
@@ -241,11 +214,6 @@
     },
     "mikecann-lint/prefer-kind-discriminant": {
       "count": 9
-    }
-  },
-  "runner/src/box-save.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
     }
   },
   "runner/src/cli.ts": {
@@ -375,11 +343,6 @@
       "count": 1
     }
   },
-  "runner/test/helpers/fake-fly.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    }
-  },
   "runner/test/helpers/fakes.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
@@ -428,11 +391,6 @@
   "runner/test/unit/backend-limits.test.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 28
-    }
-  },
-  "runner/test/unit/box-purge.test.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
     }
   },
   "runner/test/unit/buttons.test.ts": {
@@ -610,9 +568,6 @@
   "runner/test/unit/proc.test.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
-    },
-    "mikecann-lint/no-sleep-in-tests": {
-      "count": 3
     }
   },
   "runner/test/unit/project-heads.test.ts": {

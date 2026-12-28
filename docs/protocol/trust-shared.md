@@ -2,8 +2,7 @@
 
 ## What a trusted patch shares
 
-A trusted project patch runs in the runner's own process (in box mode, a
-child of its own) and runs as you, so it shares Node's builtin modules,
+A trusted project patch runs in the runner's own process and runs as you, so it shares Node's builtin modules,
 JavaScript's own objects, the environment and every file you can write
 with the code that checks it. That's the developer trust model ("Trusting
 a repo's patches"): you trusted the repo's patches the way you'd install

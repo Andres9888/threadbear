@@ -350,20 +350,6 @@ test('a planted archive cannot fill memory with names, and a stopped read-ahead 
   assert.equal(integrity.check(folder, pins), true);
 });
 
-// Last: the gate stays installed for the rest of this file.
-test('in box mode, with no worker, the check reads in its own thread', async () => {
-  const { installSpawnGate } = await import('../../src/spawn-gate.ts');
-  installSpawnGate();
-  const { folder, pins, binary } = install();
-  const ahead = new CodexIntegrity();
-  await ahead.prepare(folder, pins);
-  assert.equal(ahead.check(folder, pins), true);
-  const cold = new CodexIntegrity();
-  assert.equal(cold.check(folder, pins), true);
-  fs.writeFileSync(binary, 'altered');
-  assert.equal(cold.check(folder, pins), false);
-});
-
 import { verifyCodexBundle } from '../../src/updates/codex-provenance.ts';
 import launcher from '../fixtures/codex/provenance.json' with { type: 'json' };
 import native from '../fixtures/codex/provenance-darwin-arm64.json' with { type: 'json' };

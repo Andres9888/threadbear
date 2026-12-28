@@ -75,13 +75,7 @@ through a patch. That is what the rest of this section holds.
   must be approved in their own repo (below, "The short list of shell").
 - A runner's first start with patch trust (no `patch-trust.json` yet)
   trusts the repos of every thread's folder and every project's, since it
-  was already running them. A virtual runner's box skips this step,
-  including on restore. It has no always-trusted checkout. It keeps
-  approvals in `box-patch-trust.json` and its companion files because
-  older boxes recorded automatic trust for their clones in the original files.
-  In a box, approval covers just the named patch at that path and the
-  hash of its contents and dependencies. A different version waits
-  for approval, even if a Full access agent made the change.
+  was already running them.
 - Carried over: the first start with repo trust (no
   `patch-trust-repos.json`) makes every repo with a patch version trusted
   in `patch-trust.json` a trusted repo, so you see no new asks (not one
@@ -998,3 +992,22 @@ from the trusted running release, materializes committed main in
 `<home>/runner/reinstall/source`, and runs only that snapshot's installer with
 `--stage`. Uncommitted installer or launcher changes in the original checkout
 are not imported by this automatic path.
+
+### Sandboxed threads (taken out)
+
+An experiment from 6 Nov 2026 ran a thread's Claude Code in a Docker
+container when its folder was under one of `runner.json`'s `sandbox:
+{ folders }`. It was taken out on 16 Nov 2026, unfinished and before
+anyone relied on it. What's left fails closed for a copy that had it on:
+a thread in a folder `sandbox.folders` still names, or one whose record
+says it ran shut in one (`confined`), isn't started (`threads.create`
+refuses, and a message to an old one gets a note saying why) rather than
+running on the machine instead; taking `sandbox` out of runner.json says
+that's fine. Such a thread counts as the least access there is, below
+even Ask, so its title and words reach no other thread without a card
+(a quiet-inbox wait), and it gets no lab review (which would run its
+tests on the machine). `threads.create` with `confined: true` (an older runner
+handing over a sandboxed agent's call) is refused. A thread's move still
+says `unconfine: false` for an agent's to an older runner across a
+handover (the phone's path too), and the runner reads `unconfine: false`
+from one as `byAgent`.

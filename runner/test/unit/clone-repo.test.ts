@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { boxOrigin, repoOf } from '../../src/clone-repo.ts';
+import { cloudOrigin, repoOf } from '../../src/clone-repo.ts';
 
 function tmp(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -49,20 +49,20 @@ test('a folder on this Mac is the repo its origin names, without credentials, it
 // Mike's, so only what it can reach starts a thread; GitHub's ssh forms go as
 // its https address; anything else is refused before the backend hears of it.
 test('only an origin a box can clone over https starts one; GitHub ssh addresses go as https', async () => {
-  assert.equal(boxOrigin('https://github.com/mikecann/threadbear.git'), 'https://github.com/mikecann/threadbear.git');
-  assert.equal(boxOrigin('https://gitlab.com/a/b'), 'https://gitlab.com/a/b');
-  assert.equal(boxOrigin('git@github.com:mikecann/threadbear.git'), 'https://github.com/mikecann/threadbear.git');
-  assert.equal(boxOrigin('github.com:mikecann/threadbear'), 'https://github.com/mikecann/threadbear');
-  assert.equal(boxOrigin('ssh://git@github.com/mikecann/threadbear.git'), 'https://github.com/mikecann/threadbear.git');
+  assert.equal(cloudOrigin('https://github.com/mikecann/threadbear.git'), 'https://github.com/mikecann/threadbear.git');
+  assert.equal(cloudOrigin('https://gitlab.com/a/b'), 'https://gitlab.com/a/b');
+  assert.equal(cloudOrigin('git@github.com:mikecann/threadbear.git'), 'https://github.com/mikecann/threadbear.git');
+  assert.equal(cloudOrigin('github.com:mikecann/threadbear'), 'https://github.com/mikecann/threadbear');
+  assert.equal(cloudOrigin('ssh://git@github.com/mikecann/threadbear.git'), 'https://github.com/mikecann/threadbear.git');
   for (const bad of ['/Users/me/repos/source.git', 'file:///Users/me/repos/source.git', '../source', 'git@gitlab.com:a/b.git', 'ssh://git@example.com/a/b.git', 'http://github.com/a/b', 'git://github.com/a/b', 'https://-x/a', '', 'git@github.com:a/b/c'])
-    assert.equal(boxOrigin(bad), undefined, bad);
+    assert.equal(cloudOrigin(bad), undefined, bad);
 });
 
 test("a repo whose origin a box can't reach is refused before anything is started, saying so", async () => {
   const { dir } = repo();
-  await assert.rejects(repoOf(dir), /a box can't reach .*origin\.git: it clones over https/i);
+  await assert.rejects(repoOf(dir), /Cloud can't reach .*origin\.git: it clones over https/i);
   sh(dir, 'remote', 'set-url', 'origin', 'git@gitlab.com:a/b.git');
-  await assert.rejects(repoOf(dir), /a box can't reach git@gitlab\.com:a\/b\.git/i);
+  await assert.rejects(repoOf(dir), /Cloud can't reach git@gitlab\.com:a\/b\.git/i);
 });
 
 test("a folder that isn't a repo, or has no origin, is refused saying why", async () => {

@@ -36,5 +36,4 @@ test/unit/sentry.test.ts
 test/unit/shared-cases.test.ts
 test/unit/site-build-check.test.ts
 test/unit/slot.test.ts
-test/unit/spawn-gate.test.ts
 test/unit/system-tools.test.ts

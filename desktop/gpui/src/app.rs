@@ -1274,9 +1274,6 @@ impl Threadbear {
                         let now = crate::now_ms();
                         self.starting_moves.dress(&mut t, now);
                         self.pending_updates.dress(&mut t, now);
-                        if let Some(b) = self.remote.box_of(t.runner_id.as_deref()) {
-                            threadbear_core::sidebar::dress_box(&mut t, b);
-                        }
                         if let Some(pane) = &self.pane {
                             pane.update(cx, |p, cx| p.summary_changed(&t, cx));
                         }
@@ -2536,9 +2533,6 @@ impl Threadbear {
         let now = crate::now_ms();
         self.starting_moves.dress(&mut t, now);
         self.pending_updates.dress(&mut t, now);
-        if let Some(b) = self.remote.box_of(t.runner_id.as_deref()) {
-            threadbear_core::sidebar::dress_box(&mut t, b);
-        }
         self.threads.insert(t.id.clone(), Arc::new(t));
     }
 

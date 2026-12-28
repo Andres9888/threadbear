@@ -1,14 +1,14 @@
-// What this deployment keeps sealed (cloud tokens and thread keys in
-// boxes.ts, a cloud runner's Fly key in cloudHost.ts): AES-GCM under
+// What this deployment keeps sealed (a cloud runner's Fly key in
+// cloudHost.ts): AES-GCM under
 // BOX_SEAL_KEY. Actions only, where the Web Crypto operations are.
 import { ConvexError } from 'convex/values';
 
-export const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 // BOX_SEAL_KEY: 32 random bytes in base64, set once per deployment
 // (`npx convex env set BOX_SEAL_KEY "$(openssl rand -base64 32)"`).
-// Changing it makes every sealed token and thread key unreadable.
+// Changing it makes every sealed key unreadable.
 export async function sealKey(): Promise<CryptoKey> {
   const raw = process.env.BOX_SEAL_KEY;
   let bytes: Uint8Array | undefined;

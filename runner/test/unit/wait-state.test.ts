@@ -195,9 +195,9 @@ test('a summary says working as soon as a message of Mike\'s is queued for an id
   st.rt.queueFailed = true;
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
   st.rt.queueFailed = undefined;
-  h.runner.holdTurns(thread.id, 'save');
+  h.runner.holdTurns(thread.id, 'handover');
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
-  h.runner.releaseTurns(thread.id, 'save');
+  h.runner.releaseTurns(thread.id, 'handover');
   assert.equal(h.runner.get(thread.id).waitState, 'working');
   // A deferred schedule at the front waits for Mike's next message; one
   // from another thread doesn't move it on.

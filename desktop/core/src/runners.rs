@@ -785,7 +785,6 @@ mod tests {
             name: "mac-mini".into(),
             icon: Some("macmini".into()),
             online: true,
-            ..Default::default()
         };
         let cloud = RemoteRunner {
             id: "c".into(),

@@ -83,8 +83,7 @@ dashboard panel.
   that token is good (`commandSender.ts senderGone`, Daybreak 242); revoking a token
   fails what it left waiting (`sync:dropSenderCommands`), as an hourly cron
   does for tokens that ran out (`sync:dropExpiredSenders`).
-  The same checks apply to commands from the main Mac, including a new
-  thread in a box. Each keeps the full SHA-256 digest of the issuing owner
+  The same checks apply to commands from the main Mac. Each keeps the full SHA-256 digest of the issuing owner
   key (`issuerOwnerHash`). The hourly job also clears pending commands
   whose key is gone or unknown (`sync:dropLegacyCommands`).
 - `runner/src/sync.ts`: the mirror, documented in docs/protocol/moves.md
@@ -182,7 +181,7 @@ all meet. So:
   can't follow GitHub's main (docs/dev-tools.md); the main key reads it from
   `sync:otherRunnersList`.
 - Since API 91 it also takes `updateFailed`, a following runner's failed
-  update to main (cut to fit from a runner key, dropped from a box's), which
+  update to main (cut to fit from a runner key), which
   the main key reads the same way and fixes on the main Mac
   (docs/dev-tools.md).
 - It also takes `screen` (API 132 and 133, the runner screens experiment,
@@ -231,9 +230,6 @@ Queries:
   picked for Mike once he's placed it.
   Since API 107 also `usagePools?` and `defaults?` (`{ poolId?, accountId?,
   models?, efforts? }`) for the mobile model picker.
-  Since API 166 also `box: true` on a virtual runner's box, which runs one
-  thread and starts none: the apps leave "Start it in a new thread" out of
-  its threads' follow-up menus (`phone:carryOn` refuses it anyway).
 - `phone:wakes({ token })` (API 45) → `[{ scheduleId, threadId?, nextRunAt? }]`,
   a small row per active schedule, from `scheduleWakes`: what a sidebar needs
   all the time: the website's sidebar, and the iPhone's inbox (from the app
@@ -404,7 +400,7 @@ phone names must be one that has heartbeated (or `"any"`), else
   sent to one; the runner answers from its own `gh`, leaving out a PR it
   can't place. `urls` are tidy (`https://github.com/o/r/pull/1`). Null, with
   nothing queued, unless that runner is online and `phone:runners` marks it
-  `prStates: true`; never a box, so reading a thread wakes nothing.
+  `prStates: true`, so reading a thread wakes nothing.
 - `phone:askTask({ token, runnerId, taskId, text, turns? })` and
   `phone:applyTaskChanges({ token, runnerId, changes, undo? })` (API 177) →
   commandId: a task's Ask librarian box, and its buttons and Undo, each an
@@ -477,8 +473,7 @@ phone names must be one that has heartbeated (or `"any"`), else
   id; its `resultThreadId` is the new thread once that runner has made it.
   `index` is a non-negative integer and `text` the row's words (1 to 2,000
   characters); a row that isn't on the thread's card in the backend (or a
-  row with no follow-ups there at all) is `badArgs`, as is a thread on a
-  virtual runner's box; the runner checks again against its own card, and
+  row with no follow-ups there at all) is `badArgs`; the runner checks again against its own card, and
   a repeat for the same row gets the thread it already made.
 - `phone:loadEarlier({ token, threadId, beforeSeq })`: the runner writes
   up to 50 text messages before `beforeSeq` as paged rows, then the
@@ -769,7 +764,7 @@ says how far that is on each runner: `off`, `here` or `shared`). The runner uplo
   checked. The runner stops its backfill itself once
   text is at 45%.
 
-Files are never served by URL. Box keys get none of these calls.
+Files are never served by URL.
 
 ## Usage and the free plan (2 Nov 2026)
 

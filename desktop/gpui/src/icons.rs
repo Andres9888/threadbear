@@ -117,7 +117,7 @@ pub fn runner_symbol(icon: Option<&str>) -> &'static str {
     }
 }
 
-/// A virtual runner's symbol: its Runs on entry and its threads' tiles.
+/// Cloud's symbol: its Runs on entry and its threads' tiles.
 pub const VIRTUAL_RUNNER: &str = "cloud.bolt";
 
 /// The bundled icon for one of the app's SF Symbol names.
@@ -255,8 +255,8 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         // The symbols a runner can name for itself (`RunnerInfo.icon`).
         "laptopcomputer" => IconName::Laptop,
         "cloud" => IconName::Cloud,
-        // A virtual runner (Runs on, a box thread's row): a machine made on
-        // demand, so not the plain cloud a Hetzner runner names for itself.
+        // Cloud (Runs on, its threads' rows): a machine Threadbear sets up,
+        // so not the plain cloud a Hetzner runner names for itself.
         "cloud.bolt" => IconName::CloudLightning,
         "server.rack" => IconName::Server,
         "smartphone" => IconName::Smartphone,

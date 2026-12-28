@@ -31,7 +31,7 @@ import { digestOf } from './trusted-fs.ts';
 export type DirRecord = { at: number; fp?: string; seen?: number; held?: string; heldAt?: number; heldFp?: string; pinned?: string };
 // `worktreeJson`: its worktree.json has had a yes too, which the repo's patches
 // don't give it.
-export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; patchHashes?: Record<string, string>; vouchedFps?: string[]; migrated?: true; worktreeJson?: true };
+export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; vouchedFps?: string[]; migrated?: true; worktreeJson?: true };
 
 const VERSION = 1;
 // Versions kept per script: enough for a few branches.
@@ -187,18 +187,11 @@ function readRecord(v: unknown): RepoRecord | undefined {
       };
     }
   }
-  const patchHashes: Record<string, string> = Object.create(null) as Record<string, string>;
-  if (o.patchHashes && typeof o.patchHashes === 'object') {
-    for (const [file, hash] of Object.entries(o.patchHashes)) {
-      if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) patchHashes[file] = hash;
-    }
-  }
   const vouchedFps = Array.isArray(o.vouchedFps) ? o.vouchedFps.filter((s): s is string => typeof s === 'string').slice(-VOUCHED_FPS_KEPT) : undefined;
   return {
     at: o.at,
     scripts,
     dirs,
-    ...(Object.keys(patchHashes).length ? { patchHashes } : {}),
     ...(vouchedFps?.length ? { vouchedFps } : {}),
     ...(o.migrated === true ? { migrated: true as const } : {}),
     ...(o.worktreeJson === true ? { worktreeJson: true as const } : {}),

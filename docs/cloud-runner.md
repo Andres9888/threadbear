@@ -4,8 +4,8 @@ One private Linux machine in your own Fly account, shared by all the threads
 you send there. It's an ordinary [runner](protocol/runners.md#personal-cloud-runner)
 with a key of its own. Its disk keeps its threads and files while it sleeps,
 and a message wakes it, with your Mac on or off. Behind the `cloudRunner`
-[experiment](experiments.md). The earlier [machine per
-thread](virtual-runners.md) was taken out of the app on 28 Dec 2026.
+[experiment](experiments.md). It replaced a machine per thread, taken
+out on 28 Dec 2026.
 
 **An awake machine costs money, and so does its disk while it sleeps.** See
 [Fly pricing](https://fly.io/docs/about/pricing/). The encrypted 10 GB
@@ -32,9 +32,10 @@ is refused, as someone pays for it.
 4. **The machine.** The key goes to your Convex deployment, which makes the
    disk and machine in the Fly region nearest your Mac.
 
-Setup gives your deployment `BOX_SEAL_KEY` if it has none. It must be able
-to reach the release your Mac runs on `mikecann/threadbear`, as the machine
-installs that.
+Setup gives your deployment `BOX_SEAL_KEY` if it has none: 32 random bytes in
+base64, which seal the app's Fly key there. Change it and the sealed key can't be
+read. Your deployment must be able to reach the release your Mac runs on
+`mikecann/threadbear`, as the machine installs that.
 
 ### The first thread
 

@@ -4162,9 +4162,8 @@ Mac travels to a runner: waiting, taken, done or failed, and lapsed when a
 runner never says how it went; and how a thread moves to another Mac, from
 asking through packing and unpacking to done; and another Mac's request
 for a new thread, waiting for you, being started, allowed, denied or
-closed; a deleted thread's old messages being cleared away; your backend
-signing up with the push relay for phone notifications; and, with virtual
-runners, each cloud box, its cloud token and the token it's given), with how many are in each state right now,
+closed; a deleted thread's old messages being cleared away; and your backend
+signing up with the push relay for phone notifications), with how many are in each state right now,
 and any one's history. It's for looking into something that seems stuck; it
 changes nothing.
 
@@ -4636,8 +4635,8 @@ that (the `spare-room` folder in its data folder), so what your agents say
 and do is still kept, and warns you that the disk is full. When that
 runs out too, what an agent says next can't be saved and you get an error
 saying so. The room is set aside again, within minutes, once more than 1 GB is free.
-Pictures and single saves over 4 MB aren't covered, nor are cloud boxes or a
-data folder you've moved.
+Pictures and single saves over 4 MB aren't covered, nor is a data folder
+you've moved.
 
 ### Mike's updates
 

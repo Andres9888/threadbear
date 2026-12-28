@@ -639,12 +639,8 @@ impl Threadbear {
         {
             return self.choose_new_thread_service(service, false, cx);
         }
-        let ready = default.filter(|id| {
-            self.remote
-                .machines()
-                .iter()
-                .any(|r| &r.id == id && r.online)
-        });
+        let ready =
+            default.filter(|id| self.remote.runners.iter().any(|r| &r.id == id && r.online));
         self.choose_new_thread_runner(ready, false, cx);
     }
 
@@ -1757,11 +1753,12 @@ pub(crate) fn runner_menu_command(
             Some(
                 app.read(cx)
                     .remote
-                    .machines()
-                    .into_iter()
+                    .runners
+                    .iter()
                     .find(|r| r.name == name)
                     .ok_or_else(|| format!("no runner {name}"))?
-                    .id,
+                    .id
+                    .clone(),
             )
         };
         app.update(cx, |t, cx| t.set_default_runner(runner, cx));
@@ -1784,11 +1781,12 @@ pub(crate) fn runner_menu_command(
             Some(
                 app.read(cx)
                     .remote
-                    .machines()
-                    .into_iter()
+                    .runners
+                    .iter()
                     .find(|r| r.name == title)
                     .ok_or_else(|| format!("no item {title}"))?
-                    .id,
+                    .id
+                    .clone(),
             )
         };
         app.update(cx, |t, cx| t.choose_new_thread_runner(runner, true, cx));

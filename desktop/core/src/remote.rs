@@ -40,65 +40,6 @@ pub struct RemoteRunner {
     pub name: String,
     pub icon: Option<String>,
     pub online: bool,
-    /// One thread's box on a virtual runner (`RemoteRunner.box`): such a
-    /// runner is never a machine to pick (Runs on, Move to, Settings).
-    pub runner_box: Option<RunnerBox>,
-}
-
-/// Why a box's thread waits on a cloud token (`RemoteRunner.box.token`):
-/// its login has none yet, or Claude refused the one it has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenNeed {
-    None,
-    Dead,
-}
-
-/// A thread's box on a virtual runner, as its machine has it
-/// (docs/protocol/runners.md, "Other runners' threads" and "Virtual runners").
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RunnerBox {
-    /// creating, starting, awake, saving, asleep, waking, needsToken and the
-    /// rest; anything this app doesn't know is shown as nothing special.
-    pub state: String,
-    pub waiting: bool,
-    pub unreachable: bool,
-    pub unsure: bool,
-    /// Its virtual runner's id.
-    pub service: Option<String>,
-    pub token: Option<TokenNeed>,
-    /// The Claude login it runs on, an email.
-    pub login: Option<String>,
-}
-
-impl RunnerBox {
-    fn decode(v: &Value) -> Option<RunnerBox> {
-        // Any box at all is a box: one this app can't read is still never a
-        // machine to pick, just one it says nothing special about.
-        if v.is_null() {
-            return None;
-        }
-        let state = v["state"].as_str().unwrap_or("").to_owned();
-        let text = |key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        let token = match v["token"].as_str() {
-            Some("none") => Some(TokenNeed::None),
-            Some("dead") => Some(TokenNeed::Dead),
-            _ => None,
-        };
-        Some(RunnerBox {
-            state,
-            waiting: v["waiting"] == true,
-            unreachable: v["unreachable"] == true,
-            unsure: v["unsure"] == true,
-            service: text("service"),
-            token,
-            login: text("login"),
-        })
-    }
-
-    /// Its thread can't run until a cloud token is set for its login.
-    pub fn needs_token(&self) -> bool {
-        self.token.is_some() || self.state == "needsToken"
-    }
 }
 
 /// `RemoteThreads`: what the sidebar shows of the other runners.
@@ -122,7 +63,6 @@ impl RemoteRunner {
             .filter(|s| !s.is_empty())
             .unwrap_or(&id)
             .to_owned();
-        let runner_box = v.get("box").and_then(RunnerBox::decode);
         Some(RemoteRunner {
             name,
             icon: v["icon"]
@@ -130,7 +70,6 @@ impl RemoteRunner {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
             online: v["online"].as_bool().unwrap_or(false),
-            runner_box,
             id,
         })
     }
@@ -393,11 +332,6 @@ impl RemoteThreads {
 
     pub fn runner(&self, id: &str) -> Option<&RemoteRunner> {
         self.runners.iter().find(|r| r.id == id)
-    }
-
-    /// The other runners that are machines: every one but a box's.
-    pub fn machines(&self) -> impl Iterator<Item = &RemoteRunner> {
-        self.runners.iter().filter(|r| r.runner_box.is_none())
     }
 }
 
@@ -948,68 +882,5 @@ mod tests {
             { "runnerId": "r", "threadId": "t", "createdAt": "2026-11-09T01:00:00.000Z", "snoozedUntil": "9999-12-31T00:00:00.000Z" }
         ]}));
         assert_eq!(list.threads[0].snoozed_until_restart, Some(true));
-    }
-    // Virtual runners (docs/protocol/keys.md, "Virtual runners"): a box's runner
-    // says its box.
-    #[test]
-    fn a_box_runner_decodes() {
-        let list = decode_remote_threads(&json!({
-            "runners": [
-                { "id": "m", "name": "bruce", "online": true },
-                { "id": "b1", "name": "Cloud (Fly)", "online": true, "box": { "state": "needsToken", "service": "s1", "token": "none", "login": "mike@example.com" } },
-                { "id": "b2", "name": "Cloud (Fly)", "online": true, "box": { "state": "awake", "token": "dead", "login": "mike@example.com", "waiting": true, "unreachable": true, "unsure": true } },
-                { "id": "b3", "name": "Cloud (Fly)", "online": true, "box": { "state": "asleep", "token": "what" } },
-                { "id": "b4", "box": "nonsense" },
-            ],
-            "threads": [],
-        }));
-        assert!(list.runner("m").unwrap().runner_box.is_none());
-        let b1 = list.runner("b1").unwrap().runner_box.clone().unwrap();
-        assert_eq!(b1.state, "needsToken");
-        assert_eq!(b1.service.as_deref(), Some("s1"));
-        assert_eq!(b1.token, Some(TokenNeed::None));
-        assert_eq!(b1.login.as_deref(), Some("mike@example.com"));
-        let b2 = list.runner("b2").unwrap().runner_box.clone().unwrap();
-        assert_eq!(b2.token, Some(TokenNeed::Dead));
-        assert!(b2.waiting && b2.unreachable && b2.unsure);
-        assert_eq!(
-            list.runner("b3")
-                .unwrap()
-                .runner_box
-                .as_ref()
-                .unwrap()
-                .token,
-            None,
-            "an unknown token word is no need"
-        );
-        assert_eq!(
-            list.runner("b4")
-                .unwrap()
-                .runner_box
-                .as_ref()
-                .unwrap()
-                .state,
-            "",
-            "a box it can't read is still a box, with nothing to say"
-        );
-        let machines: Vec<&str> = list.machines().map(|r| r.id.as_str()).collect();
-        assert_eq!(
-            machines,
-            vec!["m"],
-            "a box's runner is never a machine to pick"
-        );
-    }
-
-    #[test]
-    fn a_box_needs_a_token_while_its_login_has_none_or_a_refused_one() {
-        let b = |state: &str, token: Option<TokenNeed>| RunnerBox {
-            state: state.into(),
-            token,
-            ..Default::default()
-        };
-        assert!(b("needsToken", None).needs_token());
-        assert!(b("awake", Some(TokenNeed::Dead)).needs_token());
-        assert!(b("asleep", Some(TokenNeed::None)).needs_token());
-        assert!(!b("awake", None).needs_token());
     }
 }

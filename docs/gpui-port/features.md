@@ -515,7 +515,6 @@ Size is `none` throughout: the planning docs don't size these, and work the app 
 | ID | Feature | What it does | How in GPUI | Route | Size | Swift |
 |---|---|---|---|---|---|---|
 | `planned.cloud.sandboxes` | Cloud sandboxes | Runner in a throwaway VM, shown as a remote peer | Built as virtual runners and taken out of the app on 28 Dec 2026 for one shared machine (the `cloud.*` rows). | build | none | none |
-| `virtual.rows` | A box thread's row | Starting a machine, Waking, Asleep, Needs a cloud token | `sidebar.rs box_trailing` in core; needing a token takes the needs-you dot (`dress_box`). | build | S | none |
 | `cloud.runs-on` | Cloud in Runs on | The owner's one machine in the cloud (docs/cloud-runner.md), offered before it's set up | After the machines, with Set up… until it's ready, from `cloudRunner.state`; sent as `threads.create` with `cloud: true` (`new_thread.rs`, `cloud_card.rs`). GPUI only: the Swift app is frozen. | build | S | none |
 | `cloud.setup` | Cloud's setup window | Connect Fly, who pays, this Mac's Claude logins and making the machine, from Set up… in Runs on | A dialog with its steps down the left; its words and buttons are `core/src/cloud.rs`'s `setup` (`cloud_setup.rs`). | build | M | none |
 | `cloud.card` | The Cloud card | How the setup's going, GitHub's code, and a way back to this Mac, in the thread that waits for it | On the composer, as the limit box is; its words and buttons are `core/src/cloud.rs`'s (`cloud_card.rs`). | build | M | none |

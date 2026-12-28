@@ -400,14 +400,9 @@ export class Scheduler {
     // whether this is one, and the signed line for the words its check
     // matched, to go under that check's output `block`.
     ownerVoice?: { listed(scheduleId: string): boolean; line(scheduleId: string, words: string[], block: string, at: number): string };
-    // Box mode (box-mode.ts): this runner keeps no schedules at all. Every
-    // way in that would make, change or run one throws this, and nothing
-    // here ever arms a timer, runs a check or touches schedules.json.
-    refuse?: string;
     // Where a move of the thread has got to (moves.ts MoveState), while it's moving from here.
     moving?: (threadId: string) => string | undefined;
   }) {
-    this.refuse = deps.refuse;
     this.runner = deps.runner;
     this.home = deps.home;
     this.check = deps.runCheck ?? runCheck;
@@ -431,7 +426,6 @@ export class Scheduler {
     this.zone = deps.zone ?? localZone;
   }
 
-  private readonly refuse?: string;
 
   // ------------------------------------------------------------ ceilings
   //
@@ -499,7 +493,7 @@ export class Scheduler {
   }
 
   private setCeiling(rec: ScheduleRecord, ceiling: PermissionMode): void {
-    if (!rec.threadId || this.refuse) return;
+    if (!rec.threadId) return;
     this.readCeilings()[rec.id] = { createdAt: rec.createdAt, threadId: rec.threadId, ceiling };
     this.writeCeilings();
   }
@@ -638,7 +632,7 @@ export class Scheduler {
   // can't be read here yet (on a draining runner that doesn't say): it's
   // tried again later, and counts as Ask meanwhile.
   private bindOld(rec: ScheduleRecord): PermissionMode | undefined {
-    if (!rec.threadId || this.refuse || !this.mine(rec)) return undefined;
+    if (!rec.threadId || !this.mine(rec)) return undefined;
     // Only one made before this runner first bound any: one made since
     // has had its own from the start, so with none kept (the file lost)
     // it's Ask, never bound afresh at what its maker has now.
@@ -887,13 +881,7 @@ export class Scheduler {
     }
   }
 
-  // Box mode: every way to make, change or run a schedule says why not.
-  private refused(): void {
-    if (this.refuse) throw new RpcError(ErrorCode.badParams, this.refuse);
-  }
-
   start(): void {
-    if (this.refuse) return;
     const saved = readJsonSync<{ version?: number; schedules?: ScheduleRecord[]; history?: ScheduleHistory[] }>(this.file);
     if (Array.isArray(saved?.history)) {
       for (const entry of saved.history) {
@@ -1004,7 +992,7 @@ export class Scheduler {
   // logged and tried again on the next heartbeat; meanwhile a runner still
   // on its own file keeps sending from it.
   async attach(backend: ScheduleBackend): Promise<void> {
-    if (this.refuse || this.backend || this.attaching || this.stopped) return;
+    if (this.backend || this.attaching || this.stopped) return;
     this.attaching = true;
     try {
       if (this.mode === 'local') await this.moveUp(backend);
@@ -1377,7 +1365,6 @@ export class Scheduler {
   // ------------------------------------------------------------ mutations
 
   async create(p: CreateScheduleParams): Promise<Schedule> {
-    this.refused();
     const text = p.text?.trim();
     if (!text) throw bad('text is required');
     if ((p.cron === undefined) === (p.at === undefined)) throw bad('Give either at (once) or cron (repeating).');
@@ -1497,7 +1484,6 @@ export class Scheduler {
   private updating: Promise<unknown> = Promise.resolve();
 
   update(p: UpdateScheduleParams): Promise<Schedule> {
-    if (this.refuse) return Promise.reject(new RpcError(ErrorCode.badParams, this.refuse));
     return this.serialize(() => this.updateNow(p));
   }
 
@@ -1656,7 +1642,6 @@ export class Scheduler {
 
   delete(scheduleId: string, expectedAuthority?: string): Promise<Record<string, never>> {
     return this.serialize(async () => {
-      this.refused();
       const rec = this.mustGet(scheduleId);
       this.checkAuthority(rec, expectedAuthority);
       if (rec.threadId && this.mine(rec)) this.refusePacked(rec.threadId);
@@ -1714,7 +1699,6 @@ export class Scheduler {
   // schedule's own. Left out, Mike (full), as from the app or tb; the RPC
   // gate says a thread's own.
   async runNow(scheduleId: string, by: PermissionMode = 'full', expectedAuthority?: string): Promise<{ schedule: Schedule; threadId?: string; turnId?: string; queued?: boolean }> {
-    this.refused();
     if (this.runningNow.has(scheduleId)) throw new RpcError(ErrorCode.busy, 'This schedule is already being run; try again in a moment.');
     this.runningNow.add(scheduleId);
     try {
@@ -2057,7 +2041,6 @@ export class Scheduler {
   // ------------------------------------------------------------------ runs
 
   private tick(): void {
-    if (this.refuse) return;
     // Left by a process that stopped before it checked them, another
     // runner's included (that one can't check them): settled now.
     this.loadActivating();
@@ -2129,7 +2112,6 @@ export class Scheduler {
   // schedules.run requests other runners left for ours. Nothing is sent
   // until the backend is attached.
   private async backendTick(): Promise<void> {
-    if (this.refuse) return;
     this.timer?.cancel();
     this.timer = undefined;
     if (this.stopped) return;

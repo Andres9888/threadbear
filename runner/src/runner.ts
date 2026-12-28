@@ -150,10 +150,10 @@ import {
   webPage,
 } from './patches.ts';
 import { cutSafely } from './safe-cut.ts';
-import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, FOLDER_CACHE_MS, LIVE_POLL_MS, LIVE_SHARE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART } from './runner/timings.ts';
-export { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, LIVE_POLL_MS, LIVE_SHARE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART };
-import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, SILENT_WAKE_CAP_NOTE, SILENT_WAKE_GAVE_UP_NOTE, SILENT_WAKE_MAX, SILENT_WAKE_MESSAGE, SILENT_WAKE_REASON, STOPPED_WORK_WAKES, UNREAD_SHELLS_WAKE, WROTE_INSTEAD, isCarryOn, isSilentWakeNudge, isUnreadShellsNudge, isWakeNudge, unreadShellsMessage } from './runner/carry-on.ts';
-export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, WROTE_INSTEAD };
+import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, FOLDER_CACHE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART } from './runner/timings.ts';
+export { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART };
+import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, SILENT_WAKE_CAP_NOTE, SILENT_WAKE_GAVE_UP_NOTE, SILENT_WAKE_MAX, SILENT_WAKE_MESSAGE, SILENT_WAKE_REASON, STOPPED_WORK_WAKES, UNREAD_SHELLS_WAKE, WROTE_INSTEAD, isCarryOn, isSilentWakeNudge, isUnreadShellsNudge, isWakeNudge, unreadShellsMessage } from './runner/carry-on.ts';
+export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, WROTE_INSTEAD };
 import { askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { askedLine, cleanTitle, oneLine, scheduledMessageId, titleFrom };
 import { antigravityBestGroupRoom, antigravityRunsBothGroups, effortTitle, explicitModelKind, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, viewForModel, type AntigravityModelGroup } from './runner/models.ts';
@@ -607,20 +607,14 @@ export type Turn = {
   part?: number;
 };
 
-export type TurnHold = 'save' | 'setup' | 'broken' | 'token' | 'handover' | 'cloud';
+export type TurnHold = 'handover' | 'cloud';
 
 export type Runtime = {
   // On its way to another runner (runner/moves.ts): no turn starts.
   moving?: ThreadMoving;
-  // Box mode (runner/moves.ts holdTurns): no turn starts while any of these
-  // holds it: 'save', a box's thread saved to sleep or be archived, until
-  // the backend says it may run again (box-save.ts SaveHold); 'broken', a
-  // box that can't use its folder (box-mode.ts, degraded);
-  // the box is resumed or sent something; 'setup', a restored worktree's
-  // setup still running; 'token', its cloud token refused, until a newer
-  // one comes (holdForToken). Not box mode's: 'cloud', waiting to start on
-  // the owner's cloud runner (cloud-starts.ts). Messages wait in the queue
-  // meanwhile.
+  // No turn starts while any of these holds it (runner/moves.ts holdTurns):
+  // 'cloud', waiting to start on the owner's cloud runner (cloud-starts.ts);
+  // 'handover', going to the next release. Messages wait in the queue meanwhile.
   holds?: Set<TurnHold>;
   // kickQueue couldn't start what's at the front of the queue (a receipt or
   // the turn's first event couldn't be written): only queueRetry tries it
@@ -906,14 +900,6 @@ function withView(views: string[] | undefined, view: string | undefined, whole =
 }
 
 export type RunnerDeps = {
-  // Box mode (src/box-mode.ts): the one thread this runner exists for
-  // (Runner.boxThread), known before start loads anything from disk.
-  boxThread?: string;
-  // What holds that thread's turns from the moment it loads, before any
-  // recovery or carry-on: 'setup', its restored worktree's setup still to
-  // run (Runner.setUpRestored lets it go); 'broken', a box in its degraded
-  // state (box-mode.ts).
-  boxHolds?: TurnHold[];
   // A message that answers the thread's open card (`answers`, which only
   // the app, the phone and the website send: an agent's are taken out,
   // rpc-gate.ts), with that card's asks. For an answer the runner acts on
@@ -1190,15 +1176,6 @@ export class Runner {
   appCanAllow?: () => boolean;
   // This runner's name, for what such a refusal says (main.ts sets it).
   ownName?: string;
-  // Box mode (src/box-mode.ts): the one thread this runner exists for. Any
-  // other new thread is refused (makeThread), and that one only under its id.
-  boxThread?: string;
-  boxHolds: TurnHold[] = [];
-  // Box mode: told when a turn is refused with the box's cloud token, to say so
-  // to the backend and watch for a newer one (main.ts, box-token.ts).
-  onBoxTokenRefused?: (threadId: string) => void;
-  // Box mode: the version of the cloud token on the box (box.json's tokenSetAt), which a refusal records.
-  boxTokenSetAt?: () => number | undefined;
   listeners = new Set<(n: Notification) => void>();
   dirty = new Set<string>();
   summaryDirty = new Set<string>();
@@ -1305,8 +1282,6 @@ export class Runner {
   // While Mike's Add or Skip goes through: the vault's news of it is his card's, not Librarian's.
   private settlingRules = false;
   constructor(deps: RunnerDeps) {
-    if (deps.boxThread !== undefined) this.boxThread = deps.boxThread;
-    this.boxHolds = deps.boxHolds ?? [];
     this.threadKey = deps.threadKey;
     this.answered = deps.answered;
     this.ruleProposals = deps.ruleProposals;
@@ -1318,13 +1293,9 @@ export class Runner {
     this.opencodeDbPath = deps.opencodeDbPath;
     this.screenshot = deps.screenshot ?? simctlScreenshot;
     this.panelsRoot = deps.panelsRoot;
-    // Older boxes recorded automatic approvals for their clones. Start a
-    // separate store so those don't become user approvals on restart.
-    const inBox = this.boxThread !== undefined;
     this.patchTrust = deps.patchTrust ?? new PatchTrust({
-      file: path.join(deps.config.home, inBox ? 'box-patch-trust.json' : 'patch-trust.json'),
-      always: inBox ? [] : [ownCheckout()],
-      exactPatches: inBox,
+      file: path.join(deps.config.home, 'patch-trust.json'),
+      always: [ownCheckout()],
       offThread: deps.offThread,
     });
     this.offThread = deps.offThread;
@@ -1399,16 +1370,6 @@ export class Runner {
       this.limitRecheck.start();
     }
     let { records, broken, unread } = this.store.loadAll();
-    // A box runs its one thread: any other record on disk is left alone
-    // (not loaded, recovered, carried on or rebuilt), and said.
-    if (this.boxThread !== undefined) {
-      const mine = (id: string) => id === this.boxThread;
-      const others = [...records.map((r) => r.id), ...broken, ...unread].filter((id) => !mine(id));
-      if (others.length) this.log.warn("box: left alone thread records that aren't its own", { threads: others });
-      records = records.filter((r) => mine(r.id));
-      broken = broken.filter(mine);
-      unread = unread.filter(mine);
-    }
     // Which worktrees the always-trust doesn't reach, before anything below
     // can read a patch or start a CLI (runner/moves.ts): every thread on
     // disk, a draining runner's included, and before a record that can't be
@@ -1469,11 +1430,6 @@ export class Runner {
       }
       const st: ThreadState = { rec, rt: newRuntime(Date.parse(rec.lastActivityAt) || 0) };
       if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
-      // A box's restored thread: nothing starts (recovery, a carry-on, a
-      // wake) until its worktree's setup has run (setUpRestored).
-      if (this.boxHolds.length && rec.id === this.boxThread) st.rt.holds = new Set(this.boxHolds);
-      // A box's thread still waiting for a cloud token when it stopped waits again.
-      if (rec.waitingForToken && rec.id === this.boxThread) (st.rt.holds ??= new Set()).add('token');
       if (rec.cloudStart) (st.rt.holds ??= new Set()).add('cloud');
       this.threads.set(rec.id, st);
       this.promoteLegacyReview(st);
@@ -5638,10 +5594,7 @@ export class Runner {
         this.log.error('could not move a thread off a login at its limit', { threadId: st.rec.id, error: String(e) });
       }
     }
-    // In a box, its one login's cloud token was refused: the thread waits for a newer one (box-token.ts).
-    if (signedOut && this.boxThread === st.rec.id && this.onBoxTokenRefused) {
-      this.holdForToken(st, signedOut);
-    } else if (signedOut) {
+    if (signedOut) {
       try {
         this.onSignedOut(st);
       } catch (e) {

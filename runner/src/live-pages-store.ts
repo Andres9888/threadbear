@@ -483,25 +483,23 @@ function readEntry(raw: unknown): Entry | undefined {
 const bad = (message: string) => new RpcError(ErrorCode.badParams, message);
 
 // The app's requests (and tb's): refused to agents in rpc-gate.ts, as the
-// list names files from every thread and folder. `on` is false only in box
-// mode (where nothing is listed or recorded).
-export function livePageMethods(store: LivePagesStore, on: () => boolean = () => true): Record<string, (p: Record<string, unknown>) => Record<string, unknown>> {
+// list names files from every thread and folder.
+export function livePageMethods(store: LivePagesStore): Record<string, (p: Record<string, unknown>) => Record<string, unknown>> {
   return {
     // `refresh` reads the web copies again; the answer is what's known now,
     // and `artifacts.updated` follows if that changed it.
     'artifacts.list': (p) => {
-      if (!on()) return { on: false, pages: [] };
       if (p.refresh === true || !store.heard()) void store.refresh();
       return { on: true, pages: store.list() };
     },
     'artifacts.recordOpen': (p) => {
       if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !PAGE_RE.test(p.path) || p.path.length > PATH_MAX) throw bad('Choose a local HTML file.');
-      if (on()) store.opened(p.path, typeof p.threadId === 'string' ? p.threadId : undefined);
+      store.opened(p.path, typeof p.threadId === 'string' ? p.threadId : undefined);
       return {};
     },
     'artifacts.forget': (p) => {
       if (typeof p.id !== 'string' || !SOURCE_RE.test(p.id)) throw bad('Name the page to take off the list.');
-      return { forgotten: on() && store.forget(p.id) };
+      return { forgotten: store.forget(p.id) };
     },
   };
 }
@@ -511,13 +509,11 @@ export function livePageMethods(store: LivePagesStore, on: () => boolean = () =>
 export function wireLivePages(
   runner: Pick<Runner, 'onPinnedPage' | 'onNotification' | 'peek'>,
   store: LivePagesStore,
-  on: () => boolean = () => true,
 ): void {
   runner.onPinnedPage = (threadId, page) => {
-    if (on()) store.shown(threadId, [page]);
+    store.shown(threadId, [page]);
   };
   runner.onNotification((n) => {
-    if (!on()) return;
     if (n.method === 'thread.event') {
       const e = n.params.event as PersistedEvent;
       // Most events can't show one: a reply naming no .htm file, any tool but pin.

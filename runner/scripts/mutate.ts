@@ -441,7 +441,7 @@ const PRIORITY = [
   // Paths, URLs, quoting and parsing.
   'secure-url', 'safe-cut', 'well-formed-json', 'scrub', 'redaction', 'terminal-text', 'linear-text', 'no-fifo-reads', 'base64-stream', 'thread-id',
   // Gates and trust.
-  'rpc-gate', 'rpc-auth', 'spawn-gate', 'access', 'adapters/tool-gate', 'follow-origin', 'land-gate', 'box-token', 'year-token', 'withhold', 'secrets-guard',
+  'rpc-gate', 'rpc-auth', 'access', 'adapters/tool-gate', 'follow-origin', 'land-gate', 'year-token', 'withhold', 'secrets-guard',
   'secret-values', 'trusted-fs', 'module-scan', 'patch-trust-legacy', 'patch-trust', 'claude-trust', 'safe-git', 'shell-allowlist', 'script-trust',
   // Cron and schedule maths.
   'cron', 'when', 'wake-when', 'schedule-authority', 'schedule-follow', 'schedule-check',

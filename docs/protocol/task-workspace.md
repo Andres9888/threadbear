@@ -480,10 +480,10 @@ from backend API 177 they ask it through Convex:
   (at most 250, and 128 KB as JSON; the runner makes no more than that at
   once either, so an Undo always fits). `result` is `{ undo }`. Refused by the
   runner ("changed since"), it's `failed`, with `note` in plain words.
-- Anything malformed is refused with `badArgs`, an unknown runner (or a box)
+- Anything malformed is refused with `badArgs`, an unknown runner
   with `notFound`, and a runner that hasn't said it answers these with
   `badArgs`. A runner says so with `askTask: true` on its heartbeat (only
-  with `taskWorkspace`, never a box), which `phone:runners` returns.
+  with `taskWorkspace`), which `phone:runners` returns.
 - The box asks only a runner with the flag that's online (as the website's
   views in words, below); otherwise it says the Mac needs updating, or
   needs to be online, and sends nothing. One the runner hasn't started after
@@ -905,7 +905,7 @@ the website asks one through Convex:
   `parseView` command for that runner, for no thread, and returns its
   `commandId`. `text` is 1 to 500 characters (not blank); `current`, the
   view to change, is an object of at most 16 KB as JSON. Anything else is
-  refused with `badArgs`, an unknown runner (or a box) with `notFound`, and
+  refused with `badArgs`, an unknown runner with `notFound`, and
   a runner that hasn't said it reads views with `badArgs` ("That Mac's
   Threadbear needs updating to read views in words."). It counts against
   the phone's send limits as any command does.
@@ -926,7 +926,7 @@ the website asks one through Convex:
   no new thread from the phone.
 
 Which runner, and whether it can: a runner says it reads views with
-`parseView: true` on its heartbeat (only with `taskWorkspace`, never a box,
+`parseView: true` on its heartbeat (only with `taskWorkspace`,
 and only to a backend of 159 or later), and `phone:runners` returns that
 `parseView` beside `taskWorkspace`. The website sends `parseView` to the
 runner whose tasks the Tasks page is showing (the one picked, else the

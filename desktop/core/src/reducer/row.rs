@@ -814,13 +814,6 @@ impl RowContent {
         matches!(self, RowContent::Note(text) if STARTS.iter().any(|s| text.starts_with(s)))
     }
 
-    /// The note a replacement cloud box leaves when its last machine stopped
-    /// before saving (`boxLost`, runner/src/runner/new-threads.ts): never folds
-    /// into a turn's work, so the warning stays visible in the transcript.
-    pub fn is_box_lost_note(&self) -> bool {
-        matches!(self, RowContent::Note(text) if text.starts_with("This thread's earlier messages are gone"))
-    }
-
     /// The notes that an email holds the thread back until Mike writes, and
     /// that his message lifted it (`outside`, runner/src/runner/outside.ts):
     /// they say why its agent asks before sending, so they never fold.
@@ -843,7 +836,6 @@ impl RowContent {
             || self.is_login_note()
             || self.is_saved_message_note()
             || self.is_place_note()
-            || self.is_box_lost_note()
             || self.is_outside_note()
             || self.is_started_thread_note()
     }

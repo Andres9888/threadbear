@@ -464,7 +464,7 @@ function plansOf(events: Record<string, any>[]): string[] {
 // follow-up started in a new thread, and a move to or from Hibernating or
 // the archive), as their words.
 function loginNotes(events: Record<string, any>[]): string[] {
-  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || e.outside === true || typeof e.startedThreadId === 'string' || e.reply !== undefined || isPlaceNote(String(e.text)))).map((e) => String(e.text));
+  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.outside === true || typeof e.startedThreadId === 'string' || e.reply !== undefined || isPlaceNote(String(e.text)))).map((e) => String(e.text));
 }
 
 function lastFailed(events: Record<string, any>[]): boolean {

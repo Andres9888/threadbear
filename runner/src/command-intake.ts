@@ -8,12 +8,12 @@
 //   absent -> taking -> running -> finishing -> absent (done)
 //               |  ^      |          |   ^
 //               v  |      v          v   |
-//            retryTake  deferredFinish -> retryFinish -> absent (dropped)
+//            retryTake                 retryFinish -> absent (dropped)
 //
-// Having one state map prevents a command in `retryFinish`/`deferredFinish`
+// Having one state map prevents a command in `retryFinish`
 // from being re-entered by a stale `pendingCommands` push, guarantees `attempt`
 // UUIDs cannot leak past `taking`/`retryTake`, and keeps finish retries
-// serialized with `flushAll`'s pre-save barrier with zero microtask gaps.
+// serialized with `flushAll`'s barrier with zero microtask gaps.
 
 export type IntakeCommand = {
   commandId: string;
@@ -25,7 +25,6 @@ type CommandPhase =
   | 'taking'
   | 'retryTake'
   | 'running'
-  | 'deferredFinish'
   | 'finishing'
   | 'retryFinish';
 
@@ -33,9 +32,8 @@ export const COMMAND_INTAKE_STATES: Record<CommandPhase, { description: string }
   taking: { description: 'Queued in per-thread order or calling sync:takeCommand.' },
   retryTake: { description: 'Waiting for backendHeard, an earlier command on the same thread, or the next heartbeat to retry takeCommand.' },
   running: { description: 'Taken by this runner; applying the command locally.' },
-  deferredFinish: { description: 'Applied locally while a box save is under way; waiting for save completion before calling sync:finishCommand.' },
   finishing: { description: 'Calling sync:finishCommand (at most one in-flight call per command, with any queued retries chained on tail).' },
-  retryFinish: { description: 'sync:finishCommand failed transiently; waiting for the next heartbeat or pre-save flush barrier.' },
+  retryFinish: { description: 'sync:finishCommand failed transiently; waiting for the next heartbeat or flush barrier.' },
 };
 
 export const COMMAND_INTAKE_MOVES: { from: (CommandPhase | 'absent')[]; to: CommandPhase | 'absent'; on: string }[] = [
@@ -43,8 +41,7 @@ export const COMMAND_INTAKE_MOVES: { from: (CommandPhase | 'absent')[]; to: Comm
   { from: ['taking'], to: 'retryTake', on: 'backendHeard is false, an earlier command on the same thread is pending take, its thread is between two runners, or takeCommand fails transiently' },
   { from: ['taking'], to: 'running', on: 'takeCommand returns true' },
   { from: ['taking'], to: 'absent', on: 'takeCommand returns false (taken elsewhere), fails permanently, or sync stopped before taking' },
-  { from: ['running'], to: 'deferredFinish', on: 'command applied while a box save is under way' },
-  { from: ['running', 'deferredFinish', 'retryFinish'], to: 'finishing', on: 'sync:finishCommand starts' },
+  { from: ['running', 'retryFinish'], to: 'finishing', on: 'sync:finishCommand starts' },
   { from: ['finishing'], to: 'absent', on: 'sync:finishCommand succeeds, fails permanently, or exhausts max retries' },
   { from: ['finishing'], to: 'retryFinish', on: 'sync:finishCommand fails transiently with no queued retry waiting behind it' },
 ];
@@ -53,7 +50,6 @@ export type CommandState<C extends IntakeCommand = IntakeCommand> =
   | { phase: 'taking'; command: C; attempt?: string; retried?: true }
   | { phase: 'retryTake'; command: C; attempt?: string }
   | { phase: 'running'; command: C }
-  | { phase: 'deferredFinish'; args: Record<string, unknown>; tries: number }
   | { phase: 'finishing'; args: Record<string, unknown>; tries: number; queued: number; needsRetry: boolean; tail: Promise<void> }
   | { phase: 'retryFinish'; args: Record<string, unknown>; tries: number };
 
@@ -157,13 +153,6 @@ export class CommandIntake<C extends IntakeCommand = IntakeCommand> {
     this.states.set(commandId, { phase: 'running', command: cur.command });
   }
 
-  /** running -> deferredFinish while a box save is under way. */
-  deferFinishForSave(commandId: string, args: Record<string, unknown>): void {
-    const cur = this.states.get(commandId);
-    if (cur?.phase !== 'running') return;
-    this.states.set(commandId, { phase: 'deferredFinish', args, tries: 0 });
-  }
-
   /**
    * Serializes finish attempts per command with zero microtask gaps:
    * - While any queued retry is chained behind an in-flight finish, the entry
@@ -224,7 +213,7 @@ export class CommandIntake<C extends IntakeCommand = IntakeCommand> {
     }
 
     if (opts.retry) {
-      if (!cur || (cur.phase !== 'retryFinish' && cur.phase !== 'deferredFinish')) return Promise.resolve();
+      if (!cur || cur.phase !== 'retryFinish') return Promise.resolve();
       const prevTries = cur.tries;
       const run = Promise.resolve().then(runAttempt);
       this.states.set(commandId, { phase: 'finishing', args, tries: prevTries, queued: 0, needsRetry: true, tail: run });
@@ -237,7 +226,7 @@ export class CommandIntake<C extends IntakeCommand = IntakeCommand> {
     return run;
   }
 
-  /** All finish chains currently in flight (awaited by `flushAll` before box save). */
+  /** All finish chains currently in flight (awaited by `flushAll`). */
   activeFinishPromises(): Promise<void>[] {
     const out: Promise<void>[] = [];
     for (const st of this.states.values()) {
@@ -246,26 +235,17 @@ export class CommandIntake<C extends IntakeCommand = IntakeCommand> {
     return out;
   }
 
-  /** Non-deferred finishes still waiting to retry (`flushAll` barrier). */
-  nonDeferredRetryFinishes(): { commandId: string; args: Record<string, unknown> }[] {
-    const out: { commandId: string; args: Record<string, unknown> }[] = [];
-    for (const [commandId, st] of this.states) {
-      if (st.phase === 'retryFinish') out.push({ commandId, args: st.args });
-    }
-    return out;
-  }
-
   /** Whether `commandId` still has an unsent or in-flight finish. */
   hasUnfinished(commandId: string): boolean {
     const st = this.states.get(commandId);
-    return st?.phase === 'retryFinish' || st?.phase === 'deferredFinish' || st?.phase === 'finishing';
+    return st?.phase === 'retryFinish' || st?.phase === 'finishing';
   }
 
-  /** Finishes eligible for retry on heartbeat. */
-  retryableFinishes(boxSaving: boolean): { commandId: string; args: Record<string, unknown> }[] {
+  /** Finishes waiting to be sent again, by the next heartbeat or `flushAll`. */
+  retryableFinishes(): { commandId: string; args: Record<string, unknown> }[] {
     const out: { commandId: string; args: Record<string, unknown> }[] = [];
     for (const [commandId, st] of this.states) {
-      if (st.phase === 'retryFinish' || (st.phase === 'deferredFinish' && !boxSaving)) {
+      if (st.phase === 'retryFinish') {
         out.push({ commandId, args: st.args });
       }
     }

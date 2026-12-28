@@ -9,7 +9,7 @@
 // size but never less than MIN_TEXT_CHARGE a file (so rows can't pile up
 // without bytes counted); never in runnerStorage, the pictures' allowance.
 import type { Doc, Id } from './_generated/dataModel';
-import { hasAllowance } from './lib';
+import { hasLiveKey } from './lib';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { INDEX_SHARE, REPORT_MOST } from '../runner/src/archive-limits';
 import { SEG_MAX_BYTES, SEG_MAX_PARTS } from '../runner/src/archive-segment';
@@ -696,7 +696,7 @@ export async function clearArchiveAllowed(ctx: MutationCtx, runnerId: string): P
 export async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from: string, to: string): Promise<void> {
   if (row.runnerId !== from) return;
   const charge = textCharge(row.bytes);
-  if (await hasAllowance(ctx, to)) {
+  if (await hasLiveKey(ctx, to)) {
     const usage = await archiveUsageRow(ctx, to);
     if (usage?.allowed !== true || usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
       await dropTextFile(ctx, row);

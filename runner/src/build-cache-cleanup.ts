@@ -42,7 +42,7 @@ export type ClearedCache = { path: string; why: string };
 export type BuildCacheCleanerDeps = {
   home: string;
   log: Logger;
-  // Real primary data dir only: dev runners and boxes don't own host caches.
+  // Real primary data dir only: dev runners don't own host caches.
   enabled: boolean;
   records: () => ThreadSummaryLike[];
   // Overridable in tests.

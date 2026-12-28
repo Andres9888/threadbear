@@ -1,14 +1,12 @@
 // A moved thread's rows go to the runner it moves to within that runner's
-// allowances, and a box is charged for them like any runner key (Daybreak
-// finding 181, 24 Nov 2026): moves:rehomeRows added to the new runner's
-// counts with no check, so moving full threads in could push a runner past
-// its caps, and a box (whose key isn't a runnerKeys row) was taken for the
-// owner, its moved rows and files charged to nobody. Played against the
-// in-memory database (test/helpers/convex-memory.ts).
+// allowances (Daybreak finding 181, 24 Nov 2026): moves:rehomeRows added to
+// the new runner's counts with no check, so moving full threads in could
+// push a runner past its caps. Played against the in-memory database
+// (test/helpers/convex-memory.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
-import { BOX_RUNNER, boxBackend, OWNER, THREAD } from '../helpers/box-backend.ts';
+import { OWNER } from '../helpers/action-backend.ts';
 
 const MINI_KEY = 'tbr_mac-mini';
 const CLOUD_KEY = 'tbr_cloud';
@@ -254,55 +252,10 @@ test('a rehome page run again, or run late, gives and counts nothing twice', asy
   assert.equal(usage(s, CLOUD).messageBytes, 0);
 });
 
-test("a thread moved to a box and back keeps every row and file charged to the runner it's on", async () => {
-  const s = await boxBackend();
-  const MINI_ONLINE = { runnerId: MINI, name: 'mini', version: 'v', startedAt: 'x', draining: false, threadCount: 1, lastSeenAt: Date.now() };
-  await s.ctx.db.insert('runnerKeys', { runnerId: MINI, keyHash: await sha256(MINI_KEY), name: 'mac-mini', createdAt: 1 });
-  await s.ctx.db.insert('runners', MINI_ONLINE);
-  const { boxKey } = await s.boot();
-  await call(s.ctx, sync.heartbeat, { key: boxKey, runner: { runnerId: BOX_RUNNER, name: 'box', version: 'v', startedAt: new Date().toISOString(), draining: false, threadCount: 1 } });
-  const m = mover(s);
-  const mini = m.as(MINI_KEY);
-  const box = m.as(boxKey);
-  // The box's thread starts on Mac mini, with messages, tool output and a picture.
-  await mini.upsert(THREAD, MINI);
-  await mini.append(THREAD, 1, 20, 500);
-  await mini.bodies(THREAD, 1, 4, 500);
-  await mini.picture(THREAD, 'mini-pic', 80_000);
-  const moveTo = async (to: string, from: ReturnType<typeof m.as>, onto: ReturnType<typeof m.as>) => {
-    const { moveId } = await m.as(OWNER).start(THREAD, to);
-    await from.info(moveId);
-    await onto.ready(moveId);
-    await from.frozen(moveId);
-    await from.pack(moveId);
-    await onto.claim(moveId);
-    await onto.done(moveId);
-    await m.runAll();
-    assert.equal(moveOf(s, moveId).state, 'done');
-  };
-  await moveTo(BOX_RUNNER, mini, box);
-  // The box's, by its own runner id, counted against it: never the owner's.
-  const onBox = (table: string) => s.rows(table).filter((r) => r.threadId === THREAD).map((r) => r.runnerId);
-  assert.deepEqual([...new Set(onBox('messages'))], [BOX_RUNNER]);
-  assert.deepEqual([...new Set(onBox('eventBodies'))], [BOX_RUNNER]);
-  assert.equal(usage(s, BOX_RUNNER).messageBytes, held(s, 'messages', BOX_RUNNER));
-  assert.equal(usage(s, BOX_RUNNER).bodyBytes, held(s, 'eventBodies', BOX_RUNNER));
-  assert.deepEqual(s.rows('storageOwners').filter((o) => o.storageId === 'mini-pic').map((o) => [o.runnerId, o.bytes]), [[BOX_RUNNER, 80_000]]);
-  assert.equal(usage(s, MINI).messageBytes, 0);
-  assert.equal(usage(s, MINI).bodyBytes, 0);
-  // And back: Mac mini's again, the box's counts given back.
-  await moveTo(MINI, box, mini);
-  assert.deepEqual([...new Set(onBox('messages'))], [MINI]);
-  assert.equal(usage(s, MINI).messageBytes, held(s, 'messages', MINI));
-  assert.equal(usage(s, BOX_RUNNER).messageBytes, 0);
-  assert.equal(usage(s, BOX_RUNNER).bodyBytes, 0);
-  assert.deepEqual(s.rows('storageOwners').filter((o) => o.storageId === 'mini-pic').map((o) => o.runnerId), [MINI]);
-});
-
 // Codex's review (24 Nov 2026): a file that went to the owner lost its
 // record, and a move on to a runner key gave it one charging nothing.
 // R15 (2 Dec 2026): a runner key could name any upload of its own as a move
-// chunk (a stored picture, a box's save), and the move's end deleted it
+// chunk (a stored picture), and the move's end deleted it
 // with the chunks, still in use.
 test("a runner key's move chunks are its uploads for that move, not a picture of its own", async () => {
   const s = await keyed();

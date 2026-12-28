@@ -1925,19 +1925,6 @@ impl Composer {
         Some((self.app.clone(), thread.id.clone()))
     }
 
-    /// Whether this thread can start a follow-up in a new thread: not one
-    /// on a virtual runner's box, whose runner can't make one beside it.
-    /// (Whether another Mac's backend is new enough the app can't tell; its
-    /// runner says so if not, in the error bar.)
-    fn can_carry_on(&self, cx: &App) -> bool {
-        let (Some(app), Some(id)) = (self.app.upgrade(), self.thread_id.as_ref()) else {
-            return false;
-        };
-        let state = app.read(cx);
-        let runner = state.threads.get(id).and_then(|t| t.runner_id.clone());
-        !runner.is_some_and(|r| state.remote.is_box(&r))
-    }
-
     /// The thread follow-up `index` was started in: from the note the
     /// runner leaves on the thread (so after a restart too), else from the
     /// reply to this app's own `threads.carryOn`.
@@ -2005,12 +1992,10 @@ impl Composer {
         }
         let save = self.follow_up_save_target(cx);
         // What Start it in a new thread does from here: open the thread it
-        // started, start one for the row as it is now, or (on a thread with
-        // nowhere to start one) nothing, and it isn't offered.
+        // started, or start one for the row as it is now.
         let start = match started {
             Some(id) => Some(Err(id)),
-            None if self.can_carry_on(cx) => self.card.source_seq.map(Ok),
-            None => None,
+            None => self.card.source_seq.map(Ok),
         };
         let text = text.to_owned();
         let this = this.clone();

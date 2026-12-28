@@ -563,8 +563,7 @@ pub(crate) enum MenuAction {
     /// the chosen runner (new_thread.rs).
     Runner(Option<String>),
     DefaultRunner(Option<String>),
-    /// A virtual runner, by its id (`RemoteThreads.services`), and the
-    /// same as the default.
+    /// Cloud (`cloud::CLOUD`), and the same as the default.
     Service(String),
     DefaultService(String),
     DraftFolder(String),
@@ -1530,18 +1529,12 @@ impl Threadbear {
     /// A row button's tip, as drawn and as `dump` lists it. A greyed-out
     /// Delete on another runner's thread names the Mac to delete it on.
     pub(crate) fn row_action_tip(&self, action: RowAction, t: &ThreadSummary) -> String {
-        let on_box = self.on_box(t);
         match t.runner_id.as_deref() {
-            Some(runner) if !action.enabled_on(t, on_box) => {
+            Some(runner) if !action.enabled(t) => {
                 format!("Delete it on {}", self.runner_name_of(runner))
             }
-            _ => action.tip_on(t, on_box).to_owned(),
+            _ => action.tip(t).to_owned(),
         }
-    }
-
-    /// Whether the thread is on a virtual runner (`RemoteRunner.box`).
-    fn on_box(&self, t: &ThreadSummary) -> bool {
-        self.remote.box_of(t.runner_id.as_deref()).is_some()
     }
 
     /// Delete from the sidebar, only for an archived chat, after asking
@@ -1555,8 +1548,7 @@ impl Threadbear {
         let Some(thread) = self.threads.get(&id) else {
             return;
         };
-        let on_box = self.on_box(thread);
-        if !thread.is_archived() || !RowAction::Delete.enabled_on(thread, on_box) {
+        if !thread.is_archived() || !RowAction::Delete.enabled(thread) {
             return;
         }
         let title = format!("Delete \u{201C}{}\u{201D}?", thread.title);
@@ -1565,7 +1557,7 @@ impl Threadbear {
             let (entity, id, busy_key) = (entity.clone(), id.clone(), busy_key.clone());
             alert
                 .title(title.clone())
-                .description(RowAction::delete_warning(on_box))
+                .description(RowAction::DELETE_WARNING)
                 .show_cancel(true)
                 .button_props(
                     DialogButtonProps::default()
@@ -1876,8 +1868,7 @@ impl Threadbear {
             );
             // Another runner's thread can't be deleted through Convex
             // (runner/src/parity.ts): greyed out, naming where it can be.
-            // A virtual runner's thread has no such Mac: the backend deletes it.
-            match t.runner_id.as_deref().filter(|_| !self.on_box(t)) {
+            match t.runner_id.as_deref() {
                 Some(runner) => rows.push(
                     MenuRow::item(
                         format!("Delete on {}", self.runner_name_of(runner)),
@@ -3884,7 +3875,7 @@ impl Threadbear {
             look.done = false;
         }
         let nested_row = matches!(nest, Nest::Child { .. });
-        let trailing = self.row_trailing(t, &look, mode, clock, wake);
+        let trailing = rows::trailing(t, &look, mode, clock, wake);
         let job = rows::job_mark(t, &look);
         let id = t.id.clone();
         // Not while a page is in the thread's place: it isn't what's showing.
@@ -4411,9 +4402,8 @@ impl Threadbear {
         let p = palette(cx);
         let id = t.id.clone();
         let mut row = h_flex().gap(px(2.));
-        let on_box = self.on_box(t);
         for action in actions {
-            let tip = action.tip_on(t, on_box);
+            let tip = action.tip(t);
             let symbol = action.symbol(t);
             let key = ElementId::Name(format!("{tip}:{id}").into());
             let button: AnyElement = match action {
@@ -4525,7 +4515,7 @@ impl Threadbear {
                 }
                 RowAction::Delete => {
                     let busy_key = format!("delete:{id}");
-                    if !action.enabled_on(t, on_box) {
+                    if !action.enabled(t) {
                         // Greyed out, no click: the tip says where it can be deleted.
                         tipped!(
                             div()
@@ -4620,30 +4610,6 @@ impl Threadbear {
             .collect()
     }
 
-    /// What a row says at its right (`rows::trailing`), and for a thread on
-    /// a virtual runner what its box is doing, quietly (`box_trailing`):
-    /// starting, asleep, waking, needing a token. Not once it's archived,
-    /// nor while it's moving.
-    pub(crate) fn row_trailing(
-        &self,
-        t: &ThreadSummary,
-        look: &RowLook,
-        mode: RowMode,
-        clock: &Clock,
-        wake: Option<&threadbear_core::inbox::Wake>,
-    ) -> rows::Trailing {
-        if mode != RowMode::Archive && t.moving.is_none() {
-            if let Some(line) = self
-                .remote
-                .box_of(t.runner_id.as_deref())
-                .and_then(rows::box_trailing)
-            {
-                return line;
-            }
-        }
-        rows::trailing(t, look, mode, clock, wake)
-    }
-
     /// The sidebar as `dump` reports it, in the Swift app's shape.
     #[cfg(feature = "automation")]
     pub(crate) fn sidebar_dump(&self, cx: &App) -> Value {
@@ -4697,7 +4663,7 @@ impl Threadbear {
             } else {
                 RowLook::PLAIN
             };
-            let tail = self.row_trailing(
+            let tail = rows::trailing(
                 t,
                 &plain,
                 mode,

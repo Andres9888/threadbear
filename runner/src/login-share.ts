@@ -551,7 +551,7 @@ export type SharerDeps = {
   blocked: () => string | undefined;
   // Another runner by id, from the sidebar's list (live while the app is
   // open): undefined if it doesn't know it.
-  runner: (runnerId: string) => { name: string; online: boolean; box?: boolean; self?: boolean } | undefined;
+  runner: (runnerId: string) => { name: string; online: boolean; self?: boolean } | undefined;
   // The runners heard from in the last few minutes, asked of the backend
   // now: the timer's word, as the sidebar's list stops updating while no
   // app is open. Undefined when it can't be asked.
@@ -691,7 +691,6 @@ export class LoginSharer {
       if (known && !on) r = { name: runnerId, online: false };
     }
     if (!r || r.self) throw new Error("That isn't another of your runners.");
-    if (r.box) throw new Error("A virtual runner's box runs on its own cloud token, not this Mac's logins.");
     const was = this.saved.runners[runnerId];
     if (!on && !was) return this.row(runnerId);
     // A switch flipped means a send, whatever went before. Emails still to

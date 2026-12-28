@@ -460,7 +460,8 @@
 //    sidebar row; the exchange gives tokenSetAt; a box says a refused token
 //    (boxes:tokenRefused) and fetches the new one (boxes:boxCloudToken);
 //    otherRunnersList's box carries service, token and login. A runner
-//    offers virtual runners only on a backend of 94 or later.
+//    offers virtual runners only on a backend of 94 or later. All taken out
+//    28 Dec 2026, with 119's deleteThread and 166's `box`.
 // 95: sync:addReplyImage takes a live page, mediaType text/html (the
 //    livePages experiment, docs/live-pages-design), uploaded as plain bytes;
 //    phoneImage carries `mediaType` for a reply's media, so the phones run

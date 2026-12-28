@@ -43,7 +43,6 @@ const EVENTS: Record<string, () => SlotEvent> = {
   arrivedRemoved: () => ({ kind: 'arrived', worktree: { ...FRESH(), removedAt: PAST, spare: true } }),
   arrivedNone: () => ({ kind: 'arrived' }),
   archived: () => ({ kind: 'archived' }),
-  owe: () => ({ kind: 'owe' }),
   tornDown: () => ({ kind: 'tornDown' }),
   toldTornDown: () => ({ kind: 'toldTornDown' }),
   cleanedStays: () => ({ kind: 'cleaned', removed: false }),
@@ -56,7 +55,7 @@ const EVENTS: Record<string, () => SlotEvent> = {
 // The writes as they were by hand before slot.ts, at each site (runner.ts
 // update; runner/worktrees.ts prepareWorktreeNow, tearDownWorktree,
 // tellTornDown, leaveRemovedWorktreeNow, settleLostCleanups and
-// cleanUpWorktree; moves.ts; box-save.ts), each behind the check its caller
+// cleanUpWorktree; moves.ts), each behind the check its caller
 // made first.
 function byHand(holder: { worktree?: WorktreeRecord }, e: SlotEvent, iso = ISO): void {
   const w = holder.worktree as Raw | undefined;
@@ -74,9 +73,6 @@ function byHand(holder: { worktree?: WorktreeRecord }, e: SlotEvent, iso = ISO):
         w.cleanupOwed = true;
         delete w.tornDownAt;
       }
-      return;
-    case 'owe':
-      w!.cleanupOwed = true;
       return;
     case 'tornDown':
       w!.tornDownAt = iso;
@@ -100,11 +96,9 @@ function byHand(holder: { worktree?: WorktreeRecord }, e: SlotEvent, iso = ISO):
 
 // Which states refuse which events: each caller checks first, so never sends them.
 const live = ['held', 'heldTorn', 'owed', 'owedTorn', 'spareOnly', 'emptyRemoved'];
-const gone = ['removed', 'removedTorn', 'handedOn', 'removedStillOwed', 'handedOnStillOwed', 'oddTypes'];
 const REFUSED: Record<string, string[]> = {
   made: live,
   madeArchived: live,
-  owe: ['none', ...gone],
   tornDown: ['none'],
   toldTornDown: ['none'],
   cleanedStays: ['none'],
@@ -189,7 +183,7 @@ test('thousands of random event sequences match the writes by hand, or are refus
         assert.deepEqual(mine, before, `${name} refused on ${kind} changes nothing`);
         // Refused only where a caller would never send it.
         assert.ok(
-          ((name === 'made' || name === 'madeArchived') && (kind === 'held' || kind === 'owed')) || (name === 'owe' && kind !== 'held' && kind !== 'owed') || kind === 'none',
+          ((name === 'made' || name === 'madeArchived') && (kind === 'held' || kind === 'owed')) || kind === 'none',
           `${name} on ${kind}: ${res.reason}`,
         );
         continue;

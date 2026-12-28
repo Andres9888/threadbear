@@ -170,9 +170,10 @@ impl Threadbear {
     pub(crate) fn runs_on_machines(&self) -> Vec<threadbear_core::remote::RemoteRunner> {
         let cloud = self.cloud_runner_id();
         self.remote
-            .machines()
-            .into_iter()
+            .runners
+            .iter()
             .filter(|r| Some(r.id.as_str()) != cloud)
+            .cloned()
             .collect()
     }
 
@@ -464,8 +465,11 @@ impl Threadbear {
         if matches!(self.cloud.answer, Answer::Asking) {
             return None;
         }
-        let listed = self.remote.machines();
-        let runner = listed.iter().find(|r| cloud::is_cloud_runner(&r.id))?;
+        let runner = self
+            .remote
+            .runners
+            .iter()
+            .find(|r| cloud::is_cloud_runner(&r.id))?;
         Some(CloudRunner {
             runner_id: runner.id.clone(),
             ..CloudRunner::default()

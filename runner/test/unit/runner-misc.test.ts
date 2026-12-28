@@ -627,11 +627,9 @@ describe('fix-update-read', () => {
     assert.deepEqual(r?.through, ['through']);
   });
 
-  test('only the main Mac\'s own key reads them: a runner key or a box key gets nothing', async () => {
-    for (const key of ['tbr_mini', 'tbb_box']) {
-      const { sync } = setup(key, (now) => [{ runnerId: 'x', name: 'X', lastSeenAt: now, updateFailed: failed }]);
-      assert.equal(await sync.readFailedRunners(), undefined, key);
-    }
+  test('only the main Mac\'s own key reads them: a runner key gets nothing', async () => {
+    const { sync } = setup('tbr_mini', (now) => [{ runnerId: 'x', name: 'X', lastSeenAt: now, updateFailed: failed }]);
+    assert.equal(await sync.readFailedRunners(), undefined);
   });
 });
 

@@ -109,7 +109,7 @@ test('quilt: a square only ever moves on', () => {
 
 // ---- the store -------------------------------------------------------------
 
-function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: number; idle?: number; events?: Record<string, object[]>; file?: string } = {}) {
+function setup(o: { threads?: QuiltThread[]; dir?: string; now?: number; idle?: number; events?: Record<string, object[]>; file?: string } = {}) {
   const dir = o.dir ?? tmpDir();
   const file = path.join(dir, 'quilt.json');
   if (o.file !== undefined) fs.writeFileSync(file, o.file);
@@ -128,7 +128,6 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
   }
   const deps: QuiltDeps = {
     file, clock, log: nullLogger,
-    on: o.on ?? true,
     threads: () => s.threads,
     eventsFile: (id) => path.join(dir, `${id}.ndjson`),
     inboxCount: () => s.inbox,
@@ -144,7 +143,7 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
   const make = () => new Quilt(deps);
   const quilt = make();
   const m = quiltMethods(quilt);
-  const get = (threads?: number) => m['quilt.get']!({ ...(threads !== undefined ? { threads } : {}) }) as Extract<QuiltAnswer, { on: true }>;
+  const get = (threads?: number) => m['quilt.get']!({ ...(threads !== undefined ? { threads } : {}) });
   const square = (n: string) => get().squares.find((x) => x.id === T(n))!;
   const tell = (n: object) => quilt.hear(n as Notification);
   const event = (e: object, threadId = 't') => tell({ method: 'thread.event', params: { threadId, event: { seq: 1, ts: new Date(clock.now()).toISOString(), ...e } as PersistedEvent } });
@@ -152,20 +151,6 @@ function setup(o: { threads?: QuiltThread[]; dir?: string; on?: boolean; now?: n
   return Object.assign(s, { quilt, make, m, get, square, tell, event, turnEnd, saved: () => JSON.parse(fs.readFileSync(file, 'utf8')) });
 }
 const settle = () => new Promise((r) => setImmediate(r));
-
-test('quilt: off, as on a cloud box, it answers only that and records nothing', async () => {
-  const s = setup({ on: false, threads: many(100, local(3)), idle: 9e9 });
-  assert.deepEqual(s.m['quilt.get']!({ threads: 5000 }), { on: false });
-  assert.deepEqual(s.m['quilt.shown']!({ ids: [T('threads-100')] }), { on: false });
-  s.event({ type: 'user.message', text: 'x', images: [], origin: 'phone' });
-  s.turnEnd();
-  s.tell({ method: 'thread.updated', params: { thread: { id: 'new' } } });
-  s.clock.advance(60_000);
-  await settle();
-  assert.equal(fs.existsSync(s.file), false);
-  assert.equal(s.idleAsked, 0);
-  assert.deepEqual(s.sent, []);
-});
 
 test('quilt: the first time, past squares arrive seen but the highest thread count, which the app celebrates', () => {
   const s = setup({ threads: many(100, local(3)) });
@@ -185,7 +170,7 @@ test('quilt: shown, then seen, are kept over a restart, and ids that mean nothin
   const s = setup({ threads: many(100, local(3)) });
   s.get();
   const before = s.sent.length;
-  const shown = s.m['quilt.shown']!({ ids: [T('threads-100'), T('inbox'), 'someone.else', 7] }) as Extract<QuiltAnswer, { on: true }>;
+  const shown = s.m['quilt.shown']!({ ids: [T('threads-100'), T('inbox'), 'someone.else', 7] });
   assert.ok(shown.squares[0]!.shownAt && !shown.squares[0]!.seenAt);
   assert.equal(shown.squares.find((x) => x.id === T('inbox'))!.at, undefined);
   assert.equal(s.sent.length, before + 1);
@@ -193,7 +178,7 @@ test('quilt: shown, then seen, are kept over a restart, and ids that mean nothin
   s.m['quilt.shown']!({ ids: [T('threads-100')] });
   assert.equal(s.sent.length, before + 1, 'nothing changed: nothing sent');
   s.m['quilt.seen']!({ ids: [T('threads-100')] });
-  const again = quiltMethods(s.make())['quilt.get']!({}) as Extract<QuiltAnswer, { on: true }>;
+  const again = quiltMethods(s.make())['quilt.get']!({});
   assert.ok(again.squares[0]!.shownAt && again.squares[0]!.seenAt);
   assert.throws(() => s.m['quilt.seen']!({ ids: 'all' }), /ids/);
   assert.throws(() => s.m['quilt.get']!({ threads: -1 }), /threads/);
@@ -323,7 +308,7 @@ test('quilt: the one-time look through old events finds the first phone message 
   const again = s.make();
   again.start();
   await again.scanned();
-  assert.equal((again.answer() as Extract<QuiltAnswer, { on: true }>).squares.find((x) => x.id === T('away'))!.at, ts(4));
+  assert.equal((again.answer()).squares.find((x) => x.id === T('away'))!.at, ts(4));
 });
 
 test("quilt: a look through old events that was cut short isn't recorded as done", async () => {
@@ -382,9 +367,9 @@ test('quilt: something going wrong in it never reaches the runner', async () => 
 
 const SECOND = ['council', 'schedules-100', 'two-computers', 'moved', 'shared', 'tasks-100', 'long-turn', 'at-once-10', 'messages-100', 'merged', 'dawn', 'day-off', 'revived', 'year', 'lab-review', 'threads-25000'];
 const said = (text = 'x', more: object = {}) => ({ type: 'user.message', text, images: [], ...more });
-const elsewhere = (createdAt: number, more: object = {}, box?: object) => ({
+const elsewhere = (createdAt: number, more: object = {}) => ({
   method: 'remoteThreads.updated',
-  params: { runners: [{ id: 'r', name: 'Bruce', online: true, lastSeenAt: '', ...(box ? { box } : {}) }], threads: [{ threadId: 'far', runnerId: 'r', createdAt: new Date(createdAt).toISOString(), ...more }] },
+  params: { runners: [{ id: 'r', name: 'Bruce', online: true, lastSeenAt: '' }], threads: [{ threadId: 'far', runnerId: 'r', createdAt: new Date(createdAt).toISOString(), ...more }] },
 });
 
 test('quilt: the second one starts empty, whatever the history already covers', () => {
@@ -446,7 +431,7 @@ test('quilt: a hundred scheduled runs, tasks and messages in one thread, counted
     again.hear({ method: 'thread.event', params: { threadId: 'n', event: said('run', { origin: 'schedule', scheduleId: 'sc' }) } } as unknown as Notification);
   }
   s.tasksDone = Array.from({ length: 100 }, () => new Date(NOW + 1000).toISOString());
-  const q = again.answer() as Extract<QuiltAnswer, { on: true }>;
+  const q = again.answer();
   for (const name of ['schedules-100', 'tasks-100', 'messages-100']) assert.ok(q.squares.find((x) => x.id === T(name))!.at, name);
   assert.deepEqual(s.saved().second.messages, {}, 'nothing left to count');
 });
@@ -520,7 +505,6 @@ test('quilt: threads started on two computers in a day', () => {
   };
   assert.equal(look(elsewhere(NOW - 1000)), false, 'before it opened');
   assert.equal(look(elsewhere(NOW + 1000, { startedBy: { kind: 'schedule', label: 'x' } })), false);
-  assert.equal(look(elsewhere(NOW + 1000, {}, { state: 'started' })), false, 'a cloud box');
   assert.equal(look(elsewhere(NOW + 1000)), true);
   const away = setup();
   away.get();

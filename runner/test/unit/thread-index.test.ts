@@ -84,25 +84,6 @@ test('the first write has every thread and prunes the rest; later ones only what
   index.stop();
 });
 
-// docs/virtual-runners.md, decision 6: a thread's box on a virtual runner
-// heartbeats only while it's up, and a message for it starts or wakes it,
-// so it counts as online (relay.ts mustBeOnline reads this) unless it's
-// being deleted, or expired (archived, its save gone, so it can't come
-// back). Archived with its save it's online: a message brings it back.
-// Listed before its first heartbeat too.
-test("a thread's box is online while it starts, sleeps or wakes, and not once it can't come back", async () => {
-  const { index, heard, remote, h } = setup();
-  index.start();
-  const long = h.clock.now() - 60 * 60_000;
-  const box = (runnerId: string, state: string, lastSeenAt = long) => ({ runnerId, name: 'Cloud (Fly)', lastSeenAt, box: { state } });
-  remote({ runners: [box('b-new', 'creating', 0), box('b-asleep', 'asleep'), box('b-waking', 'waking'), box('b-failed', 'failed'), box('b-gone', 'gone'), box('b-expired', 'expired'), box('b-going', 'destroying'), { runnerId: 'r-mini', name: 'mini', lastSeenAt: long }], threads: [] });
-  const online = Object.fromEntries(heard.at(-1)!.runners.map((r) => [r.id, r.online]));
-  assert.deepEqual(online, { 'b-new': true, 'b-asleep': true, 'b-waking': true, 'b-failed': true, 'b-gone': true, 'b-expired': false, 'b-going': false, 'r-mini': false });
-  assert.deepEqual(heard.at(-1)!.runners.find((r) => r.id === 'b-asleep')!.box, { state: 'asleep' });
-  assert.equal(heard.at(-1)!.runners.find((r) => r.id === 'r-mini')!.box, undefined);
-  index.stop();
-});
-
 test('other runners’ threads reach the app, without an old runner’s rpcUrl', async () => {
   const { index, heard, remote, h } = setup();
   index.start();
@@ -595,30 +576,6 @@ test('another runner’s row whose id isn’t a thread id’s shape is left out'
   });
   assert.deepEqual(heard.at(-1)!.threads.map((t) => t.threadId), ['0cf430ac-f429-4b2e-9c1d-2f6a8b7c9d0e']);
   assert.deepEqual(index.list().threads.map((t) => t.threadId), ['0cf430ac-f429-4b2e-9c1d-2f6a8b7c9d0e']);
-  index.stop();
-});
-
-test("a box's virtual runner and login reach the app even when healthy, while bad-shaped fields and loginless token warnings are dropped", async () => {
-  const { index, heard, remote, h } = setup();
-  index.start();
-  const lastSeenAt = h.clock.now() - 60 * 60_000;
-  remote({
-    runners: [
-      { runnerId: 'b-healthy', name: 'Cloud (Fly)', lastSeenAt, box: { state: 'awake', service: 'runnerServices:1', login: 'other@example.com' } },
-      { runnerId: 'b-wait', name: 'Cloud (Fly)', lastSeenAt: 0, box: { state: 'needsToken', service: 'runnerServices:1', token: 'none', login: 'me@example.com' } },
-      { runnerId: 'b-dead', name: 'Cloud (Fly)', lastSeenAt, box: { state: 'awake', unreachable: true, service: 'runnerServices:1', token: 'dead', login: 'me@example.com' } },
-      { runnerId: 'b-odd', name: 'Cloud (Fly)', lastSeenAt, box: { state: 'asleep', service: 7, token: 'maybe', login: 42 } },
-      { runnerId: 'b-nologin', name: 'Cloud (Fly)', lastSeenAt, box: { state: 'needsToken', service: 'runnerServices:1', token: 'none', login: '' } },
-    ],
-    threads: [],
-  });
-  const boxes = Object.fromEntries(heard.at(-1)!.runners.map((r) => [r.id, r.box]));
-  assert.deepEqual(boxes['b-healthy'], { state: 'awake', service: 'runnerServices:1', login: 'other@example.com' });
-  assert.deepEqual(boxes['b-wait'], { state: 'needsToken', service: 'runnerServices:1', token: 'none', login: 'me@example.com' });
-  assert.deepEqual(boxes['b-dead'], { state: 'awake', unreachable: true, service: 'runnerServices:1', token: 'dead', login: 'me@example.com' });
-  assert.deepEqual(boxes['b-odd'], { state: 'asleep' });
-  assert.deepEqual(boxes['b-nologin'], { state: 'needsToken', service: 'runnerServices:1' });
-  assert.equal(heard.at(-1)!.runners.find((r) => r.id === 'b-wait')!.online, true, 'waiting for a token is reachable');
   index.stop();
 });
 

@@ -235,7 +235,7 @@ test('the main Mac sends sealed logins when switched on, again when a token is r
     pools: () => [],
     claudeMainJson: path.join(mac.root, 'none.json'),
     blocked: () => undefined,
-    runner: (id) => (id === 'bruce1' ? { name: 'bruce', online } : id === 'self' ? { name: 'M5', online: true, self: true } : id === 'box1' ? { name: 'box', online: true, box: true } : undefined),
+    runner: (id) => (id === 'bruce1' ? { name: 'bruce', online } : id === 'self' ? { name: 'M5', online: true, self: true } : undefined),
     sealKey: async () => bruce.publicKey,
     share: async (runnerId, logins): Promise<ShareAnswer> => {
       if (!online) throw new Error("bruce is offline, so that can't reach it now.");
@@ -249,7 +249,6 @@ test('the main Mac sends sealed logins when switched on, again when a token is r
     log: quiet,
   });
   await assert.rejects(sharer.set('self', true), /another of your runners/);
-  await assert.rejects(sharer.set('box1', true), /virtual runner/);
   await assert.rejects(sharer.set('nope', true), /another of your runners/);
 
   const on = await sharer.set('bruce1', true);

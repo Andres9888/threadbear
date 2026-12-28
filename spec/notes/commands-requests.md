@@ -27,7 +27,7 @@ All paths are repo-relative; `convex/` is the backend, `runner/src/` the runner.
 |---|---|---|
 | `commands` row: `state` pending/taken/done/failed (+ `lapsed`, read as failed), `attempt`, `runnerId`, `threadId`, `createdAt` | Convex (`convex/commandMachine.ts`, `convex/commandStates.ts:26-28`) | yes |
 | `threads.runnerId` (who owns the thread now) | Convex | yes |
-| `CommandIntake` per-command phase: taking, retryTake, running, deferredFinish, finishing, retryFinish (`runner/src/command-intake.ts:24-30, 52-58`) | runner memory | **no** |
+| `CommandIntake` per-command phase: taking, retryTake, running, finishing, retryFinish (`runner/src/command-intake.ts:24-30, 52-58`) | runner memory | **no** |
 | Per-thread order chain `inOrder` (`runner/src/sync.ts:5991-6002`) | runner memory, per process | no |
 | `backendHeard` (a heartbeat has answered) | runner memory | no |
 

@@ -178,9 +178,6 @@ export const patchesPart = {
     const { rec, rt } = st;
     const entry = rt.patches;
     if (!entry || entry.refreshing) return;
-    // A box's save holds the thread: its patches' functions (and the live
-    // commands they run) wait, as they could write behind the save's copy.
-    if (rt.holds?.has('save')) return;
     entry.refreshing = true;
     const cwd = rec.cwd;
     const key = entry.key;
@@ -756,7 +753,7 @@ export const patchesPart = {
       const at = this.clock.now();
       const gen = this.claudeChecksGen;
       const look = this.offThread && this.patchTrust.lookClaude ? await this.patchTrust.lookClaude(cwd, opts) : undefined;
-      // Without a worker (box mode, tests) the verdict is kept, as looking
+      // Without a worker (tests) the verdict is kept, as looking
       // again would be on this thread.
       hit = look ? { at, look } : { at, verdict: this.patchTrust.checkClaude(cwd, opts) };
       // Not when forgetFolders cleared them meanwhile (the next read looks
@@ -823,8 +820,7 @@ export const patchesPart = {
   // are, since this runner was already running them. Anything new after
   // this asks.
   seedPatchTrust(this: Runner, threadFolders: string[]): void {
-    // A saved thread on a new box brings its folder, never an approval.
-    if (this.boxThread !== undefined || this.patchTrust.existed) return;
+    if (this.patchTrust.existed) return;
     const home = this.panelsRoot ?? os.homedir();
     const folders = new Set<string>(threadFolders);
     for (const f of Projects.savedFolders(this.cfg.home)) folders.add(f);

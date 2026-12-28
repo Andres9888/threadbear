@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
-import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/box-backend.ts';
+import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/action-backend.ts';
 
 const cloudHost = load('cloudHost');
 const cloudRunner = load('cloudRunner');

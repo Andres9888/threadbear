@@ -17,8 +17,7 @@ Params: `{ threads?: number }`, how many threads the app counts across every
 runner, samples left out. This runner only holds its own, so the thread-count
 squares go by the highest number it has ever been given or counted.
 
-Answers `{ on: false }` on a cloud box, which has no one at it, otherwise a
-**Quilt**:
+Answers a **Quilt**:
 
 ```json
 {
@@ -101,7 +100,7 @@ The second quilt's, from the day it opened (`second.since` in `quilt.json`):
 | --- | --- |
 | `threadbear.council` | Putting a question to the council |
 | `threadbear.schedules-100` | Schedules running 100 times on this runner |
-| `threadbear.two-computers` | Starting a thread here and one on another runner on the same day. A cloud box isn't another computer |
+| `threadbear.two-computers` | Starting a thread here and one on another runner on the same day. |
 | `threadbear.moved` | A thread moving here from another runner, or from here to one |
 | `threadbear.shared` | Making a live page public |
 | `threadbear.tasks-100` | Finishing 100 project tasks (dropped ones don't count) |

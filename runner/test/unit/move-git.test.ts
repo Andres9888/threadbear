@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedFiles, cloneRepo, packGit, repoKey, unpackGit } from '../../src/move-git.ts';
+import { changedFiles, packGit, repoKey, unpackGit } from '../../src/move-git.ts';
 import { aliasedDir, IS_WINDOWS, NO_SHORT_NAMES } from '../helpers/short-names.ts';
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-move-git-')));
@@ -279,23 +279,4 @@ test('SHA256 destinations accept matching version3 Git bundles', async () => {
     assert.deepEqual(await unpackGit(destination, packed.meta, packed.bundle), { ok: true });
     assert.equal(fs.readFileSync(path.join(destination, 'content.txt'), 'utf8'), 'matching format\n');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test('a fresh cloud checkout reaches git with the clone options the runner supplies', async () => {
-  const { gitStepsForTests } = await import('../../src/safe-git.ts');
-  const dir = tmp();
-  let args: readonly string[] = [];
-  gitStepsForTests.ran = (command) => { args = command; };
-  try {
-    // A closed local endpoint makes the clone fail immediately, after argument validation.
-    const to = path.join(dir, 'repo');
-    assert.equal((await cloneRepo('git@example.org:a/b.git', to, 'box')).ok, false);
-    assert.equal(args.length, 0);
-    const result = await cloneRepo('https://127.0.0.1:1/example.git', to, 'box');
-    const at = args.indexOf('http.followRedirects=false');
-    assert.ok(at > 0 && args[at - 1] === '-c' && at < args.indexOf('clone'), JSON.stringify(result));
-  } finally {
-    delete gitStepsForTests.ran;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });

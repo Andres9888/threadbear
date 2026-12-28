@@ -290,7 +290,7 @@ test("the repo's toolchain pins are for rust-toolchain.toml's version, every par
 // unchecked, and none builds the app with a Rust rustup picks.
 test('no script pipes a download into a shell or asks rustup for a floating channel, and app builds use the pinned cargo', () => {
   const root = path.join(import.meta.dirname, '..', '..', '..');
-  const files = ['desktop/scripts', 'scripts', 'runner/scripts', 'app', 'runner/box'].flatMap((dir) => {
+  const files = ['desktop/scripts', 'scripts', 'runner/scripts', 'app'].flatMap((dir) => {
     const abs = path.join(root, dir);
     return fs.existsSync(abs) ? fs.readdirSync(abs, { recursive: true }).map(String).filter((f) => /\.(sh|mjs|zsh)$|Dockerfile$/.test(f)).map((f) => path.join(dir, f)) : [];
   });

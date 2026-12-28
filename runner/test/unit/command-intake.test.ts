@@ -72,24 +72,6 @@ test('transient finish failure moves to retryFinish, prevents re-taking, and dro
   assert.equal(intake.hasUnfinished('c1'), false);
 });
 
-test('deferredFinish stays held while box is saving and flushes once saving ends', async () => {
-  const intake = new CommandIntake<Cmd>();
-  const c: Cmd = { commandId: 'c1', threadId: 't1', createdAt: 100 };
-  intake.enter(c);
-  intake.takeResolved('c1', true);
-  intake.deferFinishForSave('c1', { ok: true });
-
-  assert.equal(intake.stateOf('c1')?.phase, 'deferredFinish');
-  assert.equal(intake.nonDeferredRetryFinishes().length, 0, 'excluded from pre-save barrier');
-  assert.equal(intake.retryableFinishes(true).length, 0, 'held while box saving');
-  assert.equal(intake.retryableFinishes(false).length, 1, 'eligible once save ends');
-
-  let sent = 0;
-  await intake.runFinish('c1', { ok: true }, async () => { sent++; }, { retry: true, maxTries: 3, isPermanent: () => false });
-  assert.equal(sent, 1);
-  assert.equal(intake.stateOf('c1'), undefined);
-});
-
 test('concurrent retry waits on in-flight finish and skips duplicate send when first succeeds', async () => {
   const intake = new CommandIntake<Cmd>();
   const c: Cmd = { commandId: 'c1', threadId: 't1', createdAt: 100 };

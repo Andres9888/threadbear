@@ -1369,7 +1369,7 @@ impl Threadbear {
             | Command::ShowHibernating
             | Command::ShowArchived => {
                 // Its key and menu item do nothing when the runner keeps no
-                // list (for example a box runner or an older runner).
+                // list (an older runner).
                 if matches!(command, Command::ShowLivePages) && !self.live_pages.on {
                     return;
                 }
