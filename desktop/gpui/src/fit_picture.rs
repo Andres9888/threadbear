@@ -22,7 +22,8 @@
 // charged at its real size; and to make room, every window is drawn again
 // and the pictures it didn't draw go, least recently drawn first, out of
 // the GPU's atlas too. Pictures on screen stay, and the decode waits for
-// them to scroll away. Bytes read whole but not yet reserved for (a file,
+// them to scroll away. Kept pictures are trimmed the same way before the
+// books fill (HEADROOM), so the next one needn't wait. Bytes read whole but not yet reserved for (a file,
 // another Mac's answer) are held to WAITING_BYTES apiece for this Mac's
 // and other Macs', and SVGs waiting their drawing turn to four of the
 // biggest (`Reads`), so a few big ones waiting don't hold up small ones. A
@@ -42,6 +43,10 @@ pub(crate) const LIMITS: DecodeLimits = DecodeLimits::DEFAULT;
 
 /// Everything decoded and kept at once, decodes under way included.
 pub(crate) const BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// One part in this many of the budget is left free of kept pictures, so a
+/// new one starts decoding at once.
+const HEADROOM: u64 = 4;
 
 /// Bytes read whole and waiting for their reservation, for this Mac's
 /// pictures and for other Macs', each.
@@ -96,6 +101,9 @@ pub(crate) struct Books {
     /// what's kept, not given back by any decode finishing, but never
     /// dropped to make room.
     held_bytes: u64,
+    /// A picture was kept past the headroom: one clear-out is due. Only one,
+    /// as those on screen stay however many times it looks.
+    trim: bool,
 }
 
 struct Kept {
@@ -128,6 +136,7 @@ impl Books {
             cleared: 0,
             stuck_from: 0,
             held_bytes: 0,
+            trim: false,
         }
     }
 
@@ -151,10 +160,16 @@ impl Books {
         }
     }
 
-    /// Nothing waits for room and nothing's over the limit: the janitor
-    /// has nothing to do until a decode is refused room.
+    /// Nothing waits for room, nothing's over the limit and no trim is due:
+    /// the janitor has nothing to do until it's woken.
     pub(crate) fn idle(&self) -> bool {
-        self.wanted == 0 && self.used <= self.limit
+        self.wanted == 0 && self.used <= self.limit && !self.trim
+    }
+
+    /// Whether kept pictures are into the headroom. Decodes under way don't
+    /// count, as they give theirs back.
+    fn crowded(&self) -> bool {
+        self.kept_bytes.saturating_add(self.held_bytes) > self.limit - self.limit / HEADROOM
     }
 
     pub(crate) fn release(&mut self, bytes: u64) {
@@ -188,10 +203,11 @@ impl Books {
         self.release(reserved);
         let old = self.forget(&key);
         self.used = self.used.saturating_add(ready.cost);
-        if self.used > self.limit {
+        self.kept_bytes = self.kept_bytes.saturating_add(ready.cost);
+        self.trim |= self.crowded();
+        if !self.idle() {
             wake_janitor();
         }
-        self.kept_bytes = self.kept_bytes.saturating_add(ready.cost);
         self.kept.insert(
             key,
             Kept {
@@ -225,9 +241,10 @@ impl Books {
     /// Making room for a waiting decode, in two steps: first every window
     /// is drawn again (`LookAgain`), then, at least `settle` later, the
     /// pictures not drawn since go, least recently drawn first, until what
-    /// it wants fits. One drawn since is on screen and stays.
+    /// it wants fits and the headroom is free. One drawn since is on screen
+    /// and stays.
     pub(crate) fn clear_out(&mut self, now: Instant, settle: Duration) -> ClearOut {
-        if self.wanted == 0 && self.used <= self.limit {
+        if self.idle() {
             return ClearOut::Nothing;
         }
         let Some(looked) = self.looked else {
@@ -240,6 +257,7 @@ impl Books {
         }
         let wanted = std::mem::take(&mut self.wanted);
         self.looked = None;
+        self.trim = false;
         let mut unseen: Vec<(Instant, String)> = self
             .kept
             .iter()
@@ -249,7 +267,7 @@ impl Books {
         unseen.sort();
         let mut gone = Vec::new();
         for (_, key) in unseen {
-            if self.used.saturating_add(wanted) <= self.limit {
+            if self.used.saturating_add(wanted) <= self.limit && !self.crowded() {
                 break;
             }
             gone.extend(self.forget(&key));

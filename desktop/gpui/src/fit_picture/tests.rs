@@ -428,6 +428,37 @@ fn only_as_many_go_as_the_waiting_decode_needs() {
     assert!(books.drawn("b", now).is_some());
 }
 
+// Once a day's pictures filled the books, each new one waited over two
+// seconds for a clear-out that made room for it alone.
+#[test]
+fn kept_pictures_leave_room_for_the_next_before_it_waits() {
+    let now = Instant::now();
+    let mut books = Books::new(4000);
+    for n in 0..8 {
+        assert!(books.try_reserve(400).unwrap());
+        books.keep(format!("{n}"), ready(10, 10), 400, now);
+    }
+    assert!(!books.idle());
+    clear(&mut books, now + Duration::from_secs(5));
+    assert!(books.idle());
+    assert!(books.try_reserve(1000).unwrap());
+}
+
+#[test]
+fn pictures_all_on_screen_are_looked_at_once_and_stay() {
+    let now = Instant::now();
+    let settle = Duration::from_secs(1);
+    let mut books = Books::new(1000);
+    assert!(books.try_reserve(900).unwrap());
+    books.keep("a".into(), ready(15, 15), 900, now);
+    assert!(matches!(books.clear_out(now, settle), ClearOut::LookAgain));
+    books.drawn("a", now + settle / 2);
+    assert!(
+        matches!(books.clear_out(now + settle, settle), ClearOut::Gone(gone) if gone.is_empty())
+    );
+    assert!(books.idle());
+}
+
 #[test]
 fn nothing_waiting_drops_nothing() {
     let now = Instant::now();
