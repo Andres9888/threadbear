@@ -1793,7 +1793,7 @@ export class Scheduler {
     const slots: string[] = [];
     run.quiet = (this.heardAt.get(run.scheduleId) ?? -Infinity) + QUIET_TELL_MS;
     for (const [key, r] of [...this.unrecorded]) {
-      if (r.scheduleId !== run.scheduleId || r.quiet === undefined || r.acked || r.tries || r.expectUpdatedAt !== run.expectUpdatedAt || this.recording.has(key)) continue;
+      if (r.scheduleId !== run.scheduleId || r.quiet === undefined || r.acked || r.tries || r.retriedFor !== undefined || r.expectUpdatedAt !== run.expectUpdatedAt || this.recording.has(key)) continue;
       if (r.slot) slots.push(...(r.slots ?? [r.slot]));
       before.push(key);
     }
@@ -1825,10 +1825,8 @@ export class Scheduler {
       // the rest wait for it too.
       if (this.recording.has(key)) return;
       this.recording.add(key);
-      const { since: _s, slot: _sl, slots: _ss, tries: _t, warned: _w, acked: _a, retriedFor: _rf, quiet, ...p } = run;
+      const { since: _s, slot: _sl, slots: _ss, tries: _t, warned: _w, acked: _a, retriedFor: _rf, quiet: _q, ...p } = run;
       try {
-        // Told from here on: a row that comes back before the answer has it (overlayUnrecorded).
-        delete run.quiet;
         await backend.ran(p);
         this.heardAt.set(scheduleId, this.clock.now());
         // A yes for what was sent: if an edit came in meanwhile and the run
@@ -1837,7 +1835,6 @@ export class Scheduler {
         if (run.tries) this.log.info('recorded a schedule run in the backend after retrying', { scheduleId, tries: run.tries });
       } catch (e) {
         run.tries = (run.tries ?? 0) + 1;
-        if (quiet !== undefined) run.quiet = 0;
         const late = this.clock.now() - run.since > UNRECORDED_WARN_MS;
         if (late && !run.warned) {
           run.warned = true;
@@ -1877,12 +1874,13 @@ export class Scheduler {
         this.forgetRun(key);
         continue;
       }
-      if (stale && run.quiet !== undefined && !run.acked && rec.updatedAt !== run.expectUpdatedAt) {
-        // Edited before the backend heard of it: told now, as it was, so the
-        // backend can tell a rearm at the same time from a rename (postRearm)
-        // before the run takes the new updatedAt.
-        run.quiet = 0;
-      } else if (stale && rec.updatedAt !== run.expectUpdatedAt) {
+      if (stale && rec.updatedAt !== run.expectUpdatedAt) {
+        // Nothing to wait for now, if it was a quiet one.
+        if (run.quiet !== undefined) run.quiet = 0;
+      }
+      // Only once the backend has it: told first as it was, so the backend can
+      // tell a rearm at the same time from a rename (postRearm).
+      if (stale && rec.updatedAt !== run.expectUpdatedAt && (recorded || run.acked)) {
         run.expectUpdatedAt = rec.updatedAt;
         run.retriedFor = rec.updatedAt;
         run.acked = false;
@@ -2212,8 +2210,8 @@ export class Scheduler {
           await this.release(backend, rec.id);
           continue;
         }
-        // Run now took what it printed while this waited: checked afresh next look.
-        if (this.sending.has(rec.id) || (checked && 'extra' in checked && this.wasDelivered(rec.id, checked))) {
+        // Run now took what it printed while this waited, or is about to: checked afresh next look.
+        if (this.sending.has(rec.id) || this.runningNow.has(rec.id) || (checked && 'extra' in checked && this.wasDelivered(rec.id, checked))) {
           await this.release(backend, rec.id);
           continue;
         }
@@ -2401,7 +2399,7 @@ export class Scheduler {
         if (!now || now.createdAt !== createdAt) return 'later' as const;
         let res: typeof out | Carried = out;
         if ('extra' in out) {
-          const kept = { check: command, at: this.iso(), extra: out.extra, cwd };
+          const kept = { check: command, at: this.iso(), extra: out.extra, cwd, createdAt };
           try {
             keepCheck(this.home, id, kept);
           } catch (e) {
@@ -2500,6 +2498,8 @@ export class Scheduler {
     // What it printed in another folder isn't this run's (the schedule was
     // moved since): it's checked afresh where it is now (Codex's review).
     if (kept.cwd !== undefined && kept.cwd !== this.checkFolder(rec)) return undefined;
+    // Nor what one before it under its id printed, kept by a runner on its way out.
+    if (kept.createdAt !== undefined && kept.createdAt !== rec.createdAt) return undefined;
     return { extra: kept.extra, kept: kept.at, check: kept.check };
   }
 

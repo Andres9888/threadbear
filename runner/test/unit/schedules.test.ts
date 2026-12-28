@@ -13,7 +13,7 @@ import { nullLogger } from '../../src/log.ts';
 import type { CheckResult } from '../../src/schedule-check.ts';
 import { readRunnerJson } from '../../src/config.ts';
 import { convexPoster, toOwnedScheduleDoc, SCHEDULE_MODEL_FALLBACK_API_VERSION, SCHEDULE_POOLS_API_VERSION, SCHEDULE_PROVIDER_API_VERSION, SCHEDULE_STAR_API_VERSION, SCHEDULE_WAITING_FOR_API_VERSION } from '../../src/sync.ts';
-import { keptCheckFile } from '../../src/schedule-check.ts';
+import { keepCheck, keptCheckFile } from '../../src/schedule-check.ts';
 import { dropScheduled, scheduleRouter, scheduledSendMethods, sendScheduled } from '../../src/handover.ts';
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from '../../src/runner.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
@@ -2323,8 +2323,11 @@ test('a run the backend missed hearing of is not sent again after the schedule i
   assert.equal(sends.n, 1, 'not sent again while unrecorded');
 
   f.state.down = false;
-  h.clock.advance(MIN);
-  for (let i = 0; i < 10; i++) await tick();
+  // Told as it was before the edit, then with it.
+  for (let n = 0; n < 2; n++) {
+    h.clock.advance(MIN);
+    for (let i = 0; i < 10; i++) await tick();
+  }
   const row = b.rows.get(sc.id)!;
   assert.equal(row.title, 'Renamed');
   assert.equal(row.nextRunAt, '2026-10-27T13:00:00.000Z', 'its next time went in after all');
@@ -3204,3 +3207,36 @@ test('a run of quiet checks says every slot it stands for, from the first', asyn
   assert.equal(run.slot, q.b.rows.get(q.sc.id)!.nextRunAt);
   q.sched.stop();
 });
+
+test('rearmed elsewhere while the runner that ran quiet checks is stopped, the next one runs it then', async () => {
+  const q = await quietSchedule(() => '', '*/5 * * * *');
+  await q.minutes(11);
+  q.sched.stop();
+  const checks = q.checks();
+  const row = q.b.rows.get(q.sc.id)!;
+  delete row.cron;
+  row.at = row.nextRunAt!;
+  row.updatedAt = iso(q.h.clock.now() + 1);
+  Object.assign(row, { postRearm: [row.updatedAt] });
+  const next = await q.start('laptop-b');
+  await q.minutes(2);
+  q.b.push();
+  await q.minutes(2);
+  assert.equal(q.checks(), checks + 1);
+  assert.ok(q.b.rows.get(q.sc.id)!.finishedAt);
+  next.stop();
+});
+
+test('what a check printed for a schedule since replaced under its id is not the new one\'s, whichever process kept it', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(2);
+  const kept = { check: 'true', at: iso(q.h.clock.now()), extra: 'old news' };
+  keepCheck(q.h.home, q.sc.id, { ...kept, createdAt: iso(0) });
+  await q.minutes(1);
+  assert.equal(q.sent(), 0);
+  keepCheck(q.h.home, q.sc.id, { ...kept, createdAt: q.sc.createdAt });
+  await q.minutes(1);
+  assert.equal(q.sent(), 1);
+  q.sched.stop();
+});
+

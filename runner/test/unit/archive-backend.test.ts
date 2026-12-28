@@ -3032,6 +3032,19 @@ test('textMarks with `since` gives only the marks changed from then on, one that
   assert.deepEqual(await since(now), []);
 });
 
+test('a mark deleted with its thread moves `gone` for the runner that had it', async () => {
+  const b = await setup();
+  const gone = async () => (await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).gone as number;
+  await upsert(b, OWNER, T, LAPTOP);
+  await upsert(b, OWNER, C, LAPTOP);
+  await add(b, OWNER, LAPTOP, T, 0, 3, []);
+  await add(b, OWNER, LAPTOP, C, 0, 3, []);
+  if (!(await b.ctx.db.query('archiveUsage').collect()).length) await b.ctx.db.insert('archiveUsage', { runnerId: LAPTOP, bytes: 0, files: 0 });
+  assert.equal(await gone(), 0);
+  await call(b.ctx, sync.removeThreads, { key: OWNER, runnerId: LAPTOP, threadIds: [T] });
+  assert.equal(await gone(), 1);
+});
+
 test('every write to a mark says when, or a runner asking what changed would miss it', () => {
   for (const f of ['archive', 'archiveFiles', 'moves', 'sync']) {
     const src = fs.readFileSync(new URL(`../../../convex/${f}.ts`, import.meta.url), 'utf8');

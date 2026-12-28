@@ -80,6 +80,16 @@ export async function archiveUsageRow(ctx: QueryCtx | MutationCtx, runnerId: str
   return ctx.db.query('archiveUsage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
 }
 
+/**
+ * A mark of the runner's deleted, or another's now, and not by its own drop:
+ * it asks only for the marks that changed (textMarks' `since`), which can't
+ * show one that's gone, so it reads all of them when this has moved.
+ */
+export async function markGone(ctx: MutationCtx, runnerId: string): Promise<void> {
+  const usage = await archiveUsageRow(ctx, runnerId);
+  if (usage) await ctx.db.patch('archiveUsage', usage._id, { gone: (usage.gone ?? 0) + 1 });
+}
+
 export type ArchiveKind = 'text' | 'index';
 
 /**

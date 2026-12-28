@@ -9576,10 +9576,41 @@ test('marks kept on disk that are damaged, or of a runner since cleared, are not
   const good = kept as KeptMarks;
   assert.equal(be.marksCalls, 1);
   let reads = 1;
-  for (const bad of [{ ...good, wholeAt: null }, { ...good, at: undefined }, { ...good, taken: 'x' }, { ...good, marks: [{ threadId: A }] }]) {
+  for (const bad of [{ ...good, marks: [{ threadId: A, throughSeq: 1, holes: {} }] }, { ...good, wholeAt: null }, { ...good, at: undefined }, { ...good, taken: 'x' }, { ...good, marks: [{ threadId: A }] }]) {
     kept = bad;
     await make().run();
     assert.equal(be.marksCalls, ++reads);
   }
 });
 
+test('all the marks are read again when one was deleted elsewhere, or they were forgotten while the changes were read', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 0;
+  let gone = 0;
+  let during: (() => void) | undefined;
+  const api = () => {
+    const b = changing(be, clock, { read: () => during?.() })();
+    return { ...b, marks: async () => ({ ...(await b.marks()), gone }), changed: async () => ({ ...(await b.changed()), gone }) };
+  };
+  const u = uploader({ index, clock, backend: api });
+  const hour = async () => {
+    clock.t += 60 * 60_000 + 1;
+    await u.run();
+    return be.marksCalls;
+  };
+  await u.run();
+  assert.equal(await hour(), 1);
+  gone = 1;
+  assert.equal(await hour(), 2);
+  assert.equal(await hour(), 2);
+  during = () => {
+    during = undefined;
+    u.forgetMarks();
+  };
+  assert.equal(await hour(), 3);
+  assert.equal(await hour(), 3);
+});

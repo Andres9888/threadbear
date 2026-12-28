@@ -152,9 +152,9 @@ export type ArchiveTextBackend = {
   addText(a: AddText): Promise<AddTextAnswer>;
   // `keep`: the mark stays at -1 (152), as text goes up again; a private thread's drop doesn't.
   dropText(threadId: string, fromSeq: number, keep?: boolean): Promise<DropAnswer>;
-  marks(cursor?: string): Promise<{ marks: TextMark[]; next?: string; usage?: ArchiveUsage; taken?: number; at?: number }>;
+  marks(cursor?: string): Promise<{ marks: TextMark[]; next?: string; usage?: ArchiveUsage; taken?: number; gone?: number; at?: number }>;
   // Only the marks changed from `since` (Convex's time) on (191; undefined before).
-  changed?(since: number, cursor?: string): Promise<{ marks: TextMark[]; next?: string; usage?: ArchiveUsage; taken?: number; at?: number }>;
+  changed?(since: number, cursor?: string): Promise<{ marks: TextMark[]; next?: string; usage?: ArchiveUsage; taken?: number; gone?: number; at?: number }>;
   // Which deployment and runner it is: marks kept from another aren't its.
   where?: string;
   // The usage alone, without the marks (152; undefined before).
@@ -241,9 +241,10 @@ export type UploadStatus = {
 /**
  * The marks as last read, kept across restarts (archive-marks.json): `at`,
  * Convex's time at that read; `wholeAt`, this computer's when all of them
- * were last read; `taken`, the last taking out they take in.
+ * were last read; `taken`, the last taking out they take in; `gone`, how many
+ * marks had been deleted or given to another runner (none: a backend with none).
  */
-export type KeptMarks = { v: 1; where: string; at: number; wholeAt: number; taken: number; marks: TextMark[] };
+export type KeptMarks = { v: 1; where: string; at: number; wholeAt: number; taken: number; gone?: number; marks: TextMark[] };
 
 // `since`: when its first text not sent yet came; `turnEnded`: its turn is over.
 type Live = { since: number; turnEnded: boolean };
@@ -301,6 +302,8 @@ export class ArchiveUploader {
   // The marks as Convex said them, whole: `marks` is changed as things go up
   // and come down, with less in each, and what's read next is laid over this.
   private said?: Map<string, TextMark>;
+  // How often they were forgotten: once while they're read, and what was read is for an index that's gone.
+  private forgot = 0;
   // The last read of them, for the next to ask only what changed since (191).
   private lastRead?: Omit<KeptMarks, 'marks'>;
   // All of them read (not cut off at MARK_PAGES): a thread with none is one Convex has none for.
@@ -400,6 +403,7 @@ export class ArchiveUploader {
    * (TextSource.sent) before anything more is built.
    */
   forgetMarks(): void {
+    this.forgot++;
     this.marks = undefined;
     this.waiting.clear();
     this.sweep = 0;
@@ -1193,7 +1197,8 @@ export class ArchiveUploader {
     if ((held && !this.marksComplete) || this.now() - last.wholeAt >= MARKS_WHOLE_MS || this.now() < last.wholeAt) return false;
     const changed = new Map<string, TextMark>();
     let cursor: string | undefined;
-    let first: { taken?: number; at?: number; usage?: ArchiveUsage } | undefined;
+    let first: { taken?: number; gone?: number; at?: number; usage?: ArchiveUsage } | undefined;
+    const { forgot } = this;
     for (let page = 0; ; page++) {
       if (page >= MARK_PAGES) return false;
       const r = await b.changed(last.at - MARKS_OVERLAP_MS, cursor);
@@ -1203,8 +1208,8 @@ export class ArchiveUploader {
       if (!r.next) break;
       cursor = r.next;
     }
-    const { taken, at } = first;
-    if (taken === undefined || at === undefined) return false;
+    const { taken, at, gone } = first;
+    if (taken === undefined || at === undefined || forgot !== this.forgot || (gone ?? 0) !== (last.gone ?? 0)) return false;
     // Held: every taking out there is one this computer knows of. Kept: none since.
     if (held ? taken !== this.known || this.heard.size : taken !== last.taken) return false;
     const marks = new Map(held ?? kept!.marks.map((m) => [m.threadId, m]));
@@ -1215,12 +1220,13 @@ export class ArchiveUploader {
     const news = held ? [...changed.values()] : [...marks.values()];
     if (news.length) await this.deps.source.sent(news.map((m) => [m.threadId, m.throughSeq]));
     if (news.length || !held) await this.deps.source.confirm(news.map((m) => confirmOf(m.threadId, m)), held ? {} : { complete: true });
+    if (forgot !== this.forgot) return false;
     if (!held) {
       this.marksComplete = true;
       this.stat.tooManyMarks = undefined;
       this.knows(taken);
     }
-    this.lastRead = { v: 1, where: last.where, at, wholeAt: last.wholeAt, taken };
+    this.lastRead = { v: 1, where: last.where, at, wholeAt: last.wholeAt, taken, ...(gone !== undefined ? { gone } : {}) };
     this.said = marks;
     this.marks = new Map(marks);
     this.marksAt = this.now();
@@ -1265,11 +1271,12 @@ export class ArchiveUploader {
     // As it was before any of the marks was read: one since may be in none of them.
     let taken: number | undefined;
     let at: number | undefined;
+    let gone: number | undefined;
     for (let page = 0; page < MARK_PAGES; page++) {
       const r = await b.marks(cursor);
       for (const m of r.marks) marks.set(m.threadId, m);
       if (r.usage) this.stat.usage = r.usage;
-      if (!page) ({ taken, at } = r);
+      if (!page) ({ taken, at, gone } = r);
       if (!r.next) {
         complete = true;
         break;
@@ -1290,7 +1297,7 @@ export class ArchiveUploader {
       this.knows(taken);
       this.toldMoved.clear();
     }
-    this.lastRead = complete && b.where && at !== undefined && taken !== undefined ? { v: 1, where: b.where, at, wholeAt: this.now(), taken } : undefined;
+    this.lastRead = complete && b.where && at !== undefined && taken !== undefined ? { v: 1, where: b.where, at, wholeAt: this.now(), taken, ...(gone !== undefined ? { gone } : {}) } : undefined;
     this.said = marks;
     this.marks = new Map(marks);
     this.marksAt = this.now();
@@ -1330,7 +1337,9 @@ export class ArchiveUploader {
 // for good, or asked for with no time to ask from.
 function validMarks(k: KeptMarks | undefined): KeptMarks | undefined {
   if (k?.v !== 1 || typeof k.where !== 'string' || ![k.at, k.wholeAt, k.taken].every(Number.isFinite) || !Array.isArray(k.marks)) return undefined;
-  return k.marks.every((m) => typeof m?.threadId === 'string' && Number.isFinite(m.throughSeq)) ? k : undefined;
+  const num = (n: unknown) => n === undefined || Number.isFinite(n);
+  const good = (m: TextMark) => typeof m?.threadId === 'string' && Number.isFinite(m.throughSeq) && [m.rules, m.high, m.rev, m.num].every(num) && (m.holes === undefined || (Array.isArray(m.holes) && m.holes.every((h) => Number.isFinite(h?.from) && Number.isFinite(h.to))));
+  return num(k.gone) && k.marks.every(good) ? k : undefined;
 }
 
 function confirmOf(id: string, a: { throughSeq: number } & MarkExtra): Confirm {

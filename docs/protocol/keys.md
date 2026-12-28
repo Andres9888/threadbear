@@ -1000,7 +1000,8 @@ website never do, and see no change.
   on; one deleted or moved off isn't said. The runner keeps what it read
   (`archive-marks.json`) and asks each hour, and as it starts, from ten
   minutes before its last read. It reads all of them once a day, when `taken`
-  isn't what it knows of, and after a refused drop.
+  isn't what it knows of, when `gone` (marks deleted, or become another
+  runner's, other than by its own drop) has moved, and after a refused drop.
   `archive:textThread({ key, runnerId, threadId })`: one thread's `{
   throughSeq, rules?, high?, holes?, rev?, num?, moved? }` (-1 for none; `high`,
   `holes`, `rev`, `num` and `moved` (178: it came from another computer, and

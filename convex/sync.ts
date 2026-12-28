@@ -30,7 +30,7 @@ import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon, UNSTARTED } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
-import { clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
+import { clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, markGone, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -707,7 +707,10 @@ async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Pr
   for (const [runnerId, bytes] of bodies) await countBodyBytes(ctx, runnerId, -bytes);
   // With every file of it gone, how far it was uploaded goes too, and its number.
   if (!more) {
-    for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) await ctx.db.delete('archiveMarks', m._id);
+    for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) {
+      await ctx.db.delete('archiveMarks', m._id);
+      await markGone(ctx, m.runnerId);
+    }
     await dropNum(ctx, threadId);
   }
   return more;

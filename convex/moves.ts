@@ -29,7 +29,7 @@ import { moveStateFrom } from './moveStates';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep } from './boxHooks';
 import { finishFrom } from './archive';
-import { rehomeText } from './archiveFiles';
+import { markGone, rehomeText } from './archiveFiles';
 
 // A runner heard from this recently is online (as phone.ts has it).
 const ONLINE_MS = 3 * 60_000;
@@ -727,7 +727,11 @@ export const rehomeRows = machines.internalMutation({
     // not S's `high` (archive.ts): T never sends S's text again, so none of
     // it is a re-send of T's, and its files T had no room for are holes.
     if (name === 'archiveText' && cursor === null) {
-      for (const mk of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) if (mk.runnerId === from) await ctx.db.patch('archiveMarks', mk._id, { runnerId: to, high: undefined, updatedAt: Date.now() });
+      for (const mk of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) {
+        if (mk.runnerId !== from) continue;
+        await ctx.db.patch('archiveMarks', mk._id, { runnerId: to, high: undefined, updatedAt: Date.now() });
+        await markGone(ctx, from);
+      }
     }
     for (const row of page.page as Record<string, any>[]) {
       if (name === 'archiveText') {

@@ -1313,6 +1313,9 @@ export const appSchema = defineSchema({
     // (API 178, archiveFiles.ts noteTaken), or a thread of its was made
     // private: what its report is told apart by.
     taken: v.optional(v.number()),
+    // How many of its marks were deleted, or became another runner's, other than
+    // by its own drop (API 191, archiveFiles.ts markGone): `since` can't say those.
+    gone: v.optional(v.number()),
     // The highest `taken` of a report of its that was accepted: one that knew of less is too old to say anything.
     said: v.optional(v.number()),
     // Threads made private since the report before its last, each with its number of
