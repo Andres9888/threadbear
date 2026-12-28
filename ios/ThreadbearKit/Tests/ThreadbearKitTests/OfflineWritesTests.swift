@@ -169,6 +169,13 @@ private final class KeepingTransport: ConvexTransport, @unchecked Sendable {
         #expect(transport.changes == [model.json])
     }
 
+    @Test func aPreferenceChangedAgainKeepsTheNewestAndGoesBackToTheFirst() {
+        var unsaved = UnsavedUserPrefs(UserPrefsPatch(recentSlash: ["plan"], accent: "blue"), baseline: UserPrefsPatch(recentSlash: [], accent: "red"))
+        unsaved.add(UnsavedUserPrefs(UserPrefsPatch(accent: "green"), baseline: UserPrefsPatch(accent: "blue")))
+        #expect(unsaved.patch == UserPrefsPatch(recentSlash: ["plan"], accent: "green"))
+        #expect(unsaved.baseline == UserPrefsPatch(recentSlash: [], accent: "red"))
+    }
+
     /// One the server had already is heard, however late it answers.
     @Test @MainActor func anAnswerAfterTheTimeOutIsStillHeard() async throws {
         let transport = KeepingTransport(up: true, slow: true), backend = backend(transport), commands = PendingCommands()

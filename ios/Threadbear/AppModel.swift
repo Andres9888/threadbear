@@ -281,7 +281,7 @@ final class AppModel {
     @ObservationIgnored private var rollbackUserPrefsBaseline = UserPrefsPatch()
     @ObservationIgnored private var lastServerUserPrefs = UserPrefsSnapshot()
     @ObservationIgnored private var userPrefsSeededConnection: Int?
-    @ObservationIgnored private var pendingReconnectUserPrefs: (patch: UserPrefsPatch, baseline: UserPrefsPatch)?
+    @ObservationIgnored private var pendingReconnectUserPrefs: UnsavedUserPrefs?
 
     private static func loadLocalLastPicker() -> LastPickerPrefs {
         guard let data = UserDefaults.standard.data(forKey: "lastPickerPrefs"),
@@ -303,7 +303,7 @@ final class AppModel {
         }
     }
 
-    private func capturePendingUserPrefs() -> (patch: UserPrefsPatch, baseline: UserPrefsPatch)? {
+    private func capturePendingUserPrefs() -> UnsavedUserPrefs? {
         var combined = UserPrefsPatch()
         if let inFlight = inFlightUserPrefsPatch, !inFlightUserPrefsOnlyIfUnset {
             combined.merge(inFlight)
@@ -311,8 +311,10 @@ final class AppModel {
         if let queued = queuedUserPrefsSave, !queued.onlyIfUnset {
             combined.merge(queued.patch)
         }
-        guard !combined.isEmpty else { return nil }
-        return (combined, rollbackUserPrefsBaseline)
+        // Still kept from the reconnect before, if it hadn't got as far as saving them.
+        var unsaved = pendingReconnectUserPrefs ?? UnsavedUserPrefs()
+        if !combined.isEmpty { unsaved.add(UnsavedUserPrefs(combined, baseline: rollbackUserPrefsBaseline)) }
+        return unsaved.patch.isEmpty ? nil : unsaved
     }
 
     private func resetUserPrefsSync(preservePending: Bool = false) {
@@ -472,6 +474,12 @@ final class AppModel {
 
     private func enqueueUserPrefsSave(_ patch: UserPrefsPatch, onlyIfUnset: Bool, baseline: UserPrefsPatch) {
         guard let backend, !patch.isEmpty else { return }
+        // Those kept over a reconnect go with it, rather than after it and over it.
+        if !onlyIfUnset, var unsaved = pendingReconnectUserPrefs {
+            pendingReconnectUserPrefs = nil
+            unsaved.add(UnsavedUserPrefs(patch, baseline: baseline))
+            return enqueueUserPrefsSave(unsaved.patch, onlyIfUnset: false, baseline: unsaved.baseline)
+        }
         userPrefsSeedRetryTask?.cancel()
         userPrefsSeedRetryTask = nil
         if userPrefsSaveTask != nil {

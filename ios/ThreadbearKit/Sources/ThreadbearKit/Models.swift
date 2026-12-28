@@ -1560,6 +1560,23 @@ public struct UserPrefsPatch: Sendable, Equatable {
     }
 }
 
+/// Preferences changed here and not saved yet, with what they were before, for
+/// when they can't be.
+public struct UnsavedUserPrefs: Sendable, Equatable {
+    public private(set) var patch: UserPrefsPatch
+    public private(set) var baseline: UserPrefsPatch
+    public init(_ patch: UserPrefsPatch = UserPrefsPatch(), baseline: UserPrefsPatch = UserPrefsPatch()) {
+        self.patch = patch
+        self.baseline = baseline
+    }
+
+    /// Changed again since: the newer value of each, and the older one before.
+    public mutating func add(_ later: UnsavedUserPrefs) {
+        patch.merge(later.patch)
+        baseline.fillMissing(from: later.baseline)
+    }
+}
+
 /// Cross-device user preferences snapshot (`phone:userPrefs`, `phone:setUserPrefs`, API 118).
 public struct UserPrefsSnapshot: Codable, Sendable, Equatable {
     public var recentSlash: [String]?
