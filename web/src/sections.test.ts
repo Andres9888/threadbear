@@ -203,10 +203,15 @@ test('found by what was said: under Inside threads, never a second time or in pl
   assert.deepEqual(ids(rows.filter((r) => shows(r, readSearch('dentist'), NO_FILTER))), [named.threadId]);
 });
 
-test('those with every word searched for come before those with some, each as the search had them', () => {
+test('those with every word searched for come first, and leave out those with no line', () => {
   const [a, b, c, d, e] = [row(), row(), row(), row(), row()];
-  const hits = new Map(Object.entries({ [a.threadId]: 'a fix', [c.threadId]: 'Retry the upload, to fix it', [d.threadId]: 'retry it', [e.threadId]: 'fix: upload retrying' }).map(([id, line]) => [id, { line }]));
-  assert.deepEqual(ids(insideThreads(ids([a, b, c, d, e]), [[a, b, c, d, e]], hits, readSearch('Fix upload retry'), NO_FILTER)), ids([c, e, a, d, b]));
+  const lines = { [a.threadId]: 'a fix', [c.threadId]: 'Retry the upload, to fix it', [d.threadId]: 'retry it', [e.threadId]: 'fix: upload retrying' };
+  const inside = (q: string, said: string[]) => ids(insideThreads(ids([a, b, c, d, e]), [[a, b, c, d, e]], new Map(said.map((id) => [id, { line: lines[id]! }])), readSearch(q), NO_FILTER));
+  assert.deepEqual(inside('Fix upload retry', Object.keys(lines)), ids([c, e, a, d]), 'each as the search had them');
+  // A half-remembered name is still found, last.
+  assert.deepEqual(inside('Fix upload retry', ids([a, d])), ids([a, d, b, c, e]), 'no line has every word');
+  assert.deepEqual(inside('Fix upload retry', []), ids([a, b, c, d, e]), 'an older backend gives no lines');
+  assert.deepEqual(inside('fix', ids([a, c])), ids([a, c, b, d, e]), 'one word: every line has it, so that says nothing');
 });
 
 test('a title is marked where the search found it', () => {

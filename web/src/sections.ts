@@ -346,20 +346,21 @@ export function shows(r: ThreadRow, search: Search, f: Filter, selected?: string
 // word searched for, as the search also finds a message with only one of them
 // and can put it higher; then the other lines. Ones with no `hits` go last:
 // the search doesn't say why it found them (an older backend, or a name with
-// only some of the words). Within each the answer's order is kept, whatever
-// happens in the threads.
+// only some of the words). With several words and a line that has them all,
+// those are left out: "tandem export captions" had 28 of them under 12 lines.
+// Within each the answer's order is kept, whatever happens in the threads.
 export function insideThreads<T extends ThreadRow>(found: string[], lists: (T[] | undefined)[], hits: ReadonlyMap<string, { line: string }>, search: Search, f: Filter, selected?: string): T[] {
   if (!found.length) return [];
   const byId = new Map<string, T>();
   for (const rows of lists) for (const r of rows ?? []) if (!byId.has(r.threadId)) byId.set(r.threadId, r);
-  const groups: [T[], T[], T[]] = [[], [], []];
+  const [every, some, unsaid]: [T[], T[], T[]] = [[], [], []];
   for (const id of found) {
     const r = byId.get(id);
     if (!r || matches(r, search) || !letsIn(r, f, selected)) continue;
     const hit = hits.get(id);
-    groups[!hit ? 2 : hasWords(hit.line, search.words) ? 0 : 1].push(r);
+    (!hit ? unsaid : hasWords(hit.line, search.words) ? every : some).push(r);
   }
-  return groups.flat();
+  return [...every, ...some, ...(every.length && search.words.length > 1 ? [] : unsaid)];
 }
 
 // What phone:search found that no list here has (unlisted in search-once.ts),

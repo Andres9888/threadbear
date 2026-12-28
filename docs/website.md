@@ -305,9 +305,11 @@ answer included (`placeFound`).
   are the ones the search matches (`wordSpans`).
 - Those whose line has every word searched for come first, then those with only
   some, as Convex's search finds a message by any one of them. Within each it's
-  the answer's order, and nothing that happens in a thread moves them. One with no `hit` goes last, without a line, and opens
-  as usual: all of them on an older backend, else a thread whose name has only
-  some of the words.
+  the answer's order, and nothing that happens in a thread moves them.
+- One with no `hit` goes last, without a line, and opens as usual: all of them
+  on an older backend, else a thread whose name has only some of the words.
+  Those are left out, and out of the count, once a row's line has every one of
+  several words.
 - "Searching messages" until the first answer, then "Offline, so older messages
   weren't searched" or "Couldn't search older messages" when there's none to
   wait for.
