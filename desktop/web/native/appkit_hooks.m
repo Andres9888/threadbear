@@ -257,8 +257,11 @@ void tb_view_remove(void *nativeView) {
 // held down counts once. A press from VoiceOver isn't counted, as AppKit
 // never sees it. Weak keys: a page's view going takes its count with it.
 static NSMapTable<NSView *, NSNumber *> *g_inputs;
+// Whether each view's last was a click, not a key: a local page's link is only
+// asked about on a click (mac/panel.rs, `Shared::ask`).
+static NSMapTable<NSView *, NSNumber *> *g_clicked;
 
-static void tb_note_input(NSView *view) {
+static void tb_note_input(NSView *view, BOOL click) {
   if (!view) {
     return;
   }
@@ -271,6 +274,7 @@ static void tb_note_input(NSView *view) {
   }
   for (NSView *watched in under) {
     [g_inputs setObject:@([[g_inputs objectForKey:watched] unsignedLongLongValue] + 1) forKey:watched];
+    [g_clicked setObject:@(click) forKey:watched];
   }
 }
 
@@ -278,6 +282,7 @@ void tb_view_watch_input(void *nativeView) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     g_inputs = [NSMapTable weakToStrongObjectsMapTable];
+    g_clicked = [NSMapTable weakToStrongObjectsMapTable];
     NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskKeyDown;
     [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
       NSWindow *window = event.window;
@@ -286,13 +291,13 @@ void tb_view_watch_input(void *nativeView) {
           return event;
         }
         NSResponder *responder = window.firstResponder;
-        tb_note_input([responder isKindOfClass:[NSView class]] ? (NSView *)responder : nil);
+        tb_note_input([responder isKindOfClass:[NSView class]] ? (NSView *)responder : nil, NO);
       } else if (window.contentView) {
         // hitTest takes a point in the view's superview's coordinates.
         NSView *content = window.contentView;
         NSView *frame = content.superview ?: content;
         NSPoint point = [frame convertPoint:event.locationInWindow fromView:nil];
-        tb_note_input([content hitTest:point]);
+        tb_note_input([content hitTest:point], YES);
       }
       return event;
     }];
@@ -308,10 +313,15 @@ uint64_t tb_view_input_count(void *nativeView) {
   return view ? [[g_inputs objectForKey:view] unsignedLongLongValue] : 0;
 }
 
+bool tb_view_last_input_was_click(void *nativeView) {
+  NSView *view = (__bridge NSView *)nativeView;
+  return view && [[g_clicked objectForKey:view] boolValue];
+}
+
 // A scripted app's stand-in for a person's click in the page (the specs'
 // clicks come through DevTools, which AppKit never sees).
 void tb_view_note_input(void *nativeView) {
-  tb_note_input((__bridge NSView *)nativeView);
+  tb_note_input((__bridge NSView *)nativeView, YES);
 }
 
 // CEF's renderer focus can stay "focused" while AppKit moves firstResponder
@@ -528,7 +538,7 @@ char *tb_view_send_click(void *nativeView, double x, double y) {
   NSView *hit = [window.contentView hitTest:[frame convertPoint:inWindow fromView:nil]];
   // Counted as a person's click, as the input monitor counts one: events
   // handed straight to the window never pass it (LeaveGate, panel_rules.rs).
-  tb_note_input(hit);
+  tb_note_input(hit, YES);
   for (int down = 1; down >= 0; down--) {
     NSEvent *event = [NSEvent mouseEventWithType:(down ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp)
                                         location:inWindow

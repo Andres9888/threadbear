@@ -38,6 +38,16 @@ wrap_request_handler! {
             }
         }
 
+        // A link ⌘-clicked or middle-clicked, which wants a new tab: asked
+        // about as any is. Never loaded here.
+        fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, target_url: Option<&CefString>, _target_disposition: WindowOpenDisposition, user_gesture: c_int) -> c_int {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            if page_leaves(&url, user_gesture == 1, false) {
+                (self.on_link)(url);
+            }
+            1
+        }
+
         // Every request from this view comes here, before the sealed
         // context's own handler: answered from the site, or cancelled.
         fn resource_request_handler(

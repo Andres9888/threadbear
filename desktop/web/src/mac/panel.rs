@@ -28,8 +28,9 @@
     reason = "cef's wrap_client! makes PreviewClient::new take every handler, nine of them"
 )]
 use super::host::{
-    tb_view_has_keyboard, tb_view_input_count, tb_view_note_input, tb_view_picture_size,
-    tb_view_remove, tb_view_set_frame, tb_view_set_hidden, tb_view_set_parent, tb_view_watch_input,
+    tb_view_has_keyboard, tb_view_input_count, tb_view_last_input_was_click, tb_view_note_input,
+    tb_view_picture_size, tb_view_remove, tb_view_set_frame, tb_view_set_hidden,
+    tb_view_set_parent, tb_view_watch_input,
 };
 use crate::panel_rules::{
     browse, grants, popup, site, Browse, Event, Kind, LeaveGate, Popup, LOOPBACK_NETWORK,
@@ -111,6 +112,20 @@ impl Shared {
     /// from this panel; any more are dropped without a word (`LeaveGate`).
     fn leave(&self, url: String) {
         self.send_once_a_click(Event::Leave(url));
+    }
+
+    /// A local page's link, for the app to ask about: only while a click was
+    /// the last thing done in the page. Typing gives a script leave to open a
+    /// window too, and the question would come up under the person's fingers,
+    /// where a space presses its yes (Codex's review, 28 Dec).
+    fn ask(&self, url: String) {
+        // SAFETY: as in `send_once_a_click`; the shim returns false for null.
+        let clicked = unsafe {
+            tb_view_last_input_was_click(self.view.load(Ordering::Acquire) as *mut c_void)
+        };
+        if clicked {
+            self.send_once_a_click(Event::Ask(url));
+        }
     }
 
     /// Sends `event` if the page may send one now.
@@ -230,7 +245,7 @@ fn settings_and_client(kind: &Kind, shared: &Arc<Shared>) -> (BrowserSettings, C
             };
             let on_link: super::preview::OnLink = {
                 let shared = shared.clone();
-                Arc::new(move |url| shared.send_once_a_click(Event::Ask(url)))
+                Arc::new(move |url| shared.ask(url))
             };
             let client = PreviewClient::new(
                 super::preview::PreviewRequests::new(preview.clone(), on_link.clone()),

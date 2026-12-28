@@ -30,6 +30,7 @@ unsafe extern "C" {
     // A person's clicks and keys in a page's view, counted (panel.rs).
     pub(crate) fn tb_view_watch_input(view: *mut c_void);
     pub(crate) fn tb_view_input_count(view: *mut c_void) -> u64;
+    pub(crate) fn tb_view_last_input_was_click(view: *mut c_void) -> bool;
     pub(crate) fn tb_view_note_input(view: *mut c_void);
     pub(crate) fn tb_view_has_keyboard(view: *mut c_void) -> bool;
     pub(crate) fn tb_view_watch_focus(

@@ -205,8 +205,10 @@ pub(crate) fn open_from_page(url: &str, cx: &mut App) {
         refuse(policy::link_refusal(url, 300), cx);
         return;
     };
+    // Straight to the browser, never an agent's tab (`open_web_page`), which
+    // may have moved on from the address that was shown.
     ask(policy::page_link_question(&web), cx, move |cx, _| {
-        open_web_page(&web, cx)
+        system_open(&web, cx)
     });
 }
 
