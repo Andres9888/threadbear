@@ -1,4 +1,5 @@
 import './private-home.ts';
+import './git-timeout.ts';
 import v8 from 'node:v8';
 
 // Node can hang for good in process.exit(), which --test-force-exit calls at
