@@ -20,9 +20,8 @@ Built 28 Oct 2026 (thread 66935d23).
   newest, oldest); the search looks through every section's titles, last
   replies, places and the librarian's search words, and asks `phone:search`
   once typing pauses (`web/src/search-once.ts`, not a live query) for threads
-  with the words in a message and archived ones past the newest 100, each put
-  in the section its own state gives (`placeFound`), and says so when it
-  couldn't ask; the filter beside it picks needs you, unread, shared, or one
+  with the words in a message and archived ones past the newest 100 (below,
+  "Inside threads"); the filter beside it picks needs you, unread, shared, or one
   project or folder; and the arrow keys walk the rows. Folds, the sort and
   the width are kept in this browser's localStorage. Down the left edge
   is a rail, as on the Mac (`web/src/rail.tsx`): Threads, Scheduled and
@@ -293,10 +292,31 @@ schedule and other-thread cards, and slim 38 px header bar. Public shared pages
 add the model and date in the header, a light/dark toggle, Copy link top right,
 and a quiet "Made with Threadbear" footer at the end.
 
+**Inside threads.** A search's last section: the threads `phone:search` found
+that don't match by name, so its answer coming in moves nothing above it
+(`insideThreads` in `web/src/sections.ts`). By name is the search in the title,
+last reply, search words or place, or all its words apart in the first three
+(`matches`); those stay in their own sections, an old archived one from the
+answer included (`placeFound`).
+
+- A row has the thread's title and place, when it was said, and up to two lines
+  of it with who said it: the `hit` that `why: true` gives, from API 185
+  (`searchArgs`). Its link opens the thread at that message. The words marked
+  are the ones the search matches (`wordSpans`).
+- They keep the answer's order, best match first, and aren't moved by what
+  happens in a thread. One with no `hit` goes last, without a line, and opens
+  as usual: all of them on an older backend, else a thread whose name has only
+  some of the words.
+- "Searching messages" until the first answer, then "Offline, so older messages
+  weren't searched" or "Couldn't search older messages" when there's none to
+  wait for.
+
+`/inbox-fixture.html`, searching for "walnut", shows them.
+
 **A thread opened at a message.** `/t/<id>#m=<number>&q=<words>` opens a thread
 at one message, by its number, with the words searched for marked in it. They
 come after the `#` so they never go to the server with the page's address.
-Nothing on the site links to it yet: it's for search results.
+The rows under "Inside threads" link to it.
 
 - `web/src/transcript.ts` reads older pages until the message is in, ten at
   most (`findNext` in `web/src/open-at.ts`), with "Finding the message" at the

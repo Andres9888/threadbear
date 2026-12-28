@@ -157,7 +157,10 @@ On the iPhone, Android and the website the search box also finds threads by a
 word in any message, yours or the agent's, and by an agent's one-line tool
 calls (not what the tools printed). It takes whole words, or the start of the
 last one. Threads that match by name come first, and there's always room for
-ten more found only by a message. Offline, Android and the website search the
+ten more found only by a message. On the website those are at the end, under
+**Inside threads**, archived ones too: each has up to two lines of what was
+said, who said it and when, with your words marked, and a click opens the thread
+at that message. Offline, Android and the website search the
 threads they have loaded and say older messages weren't searched.
 
 With the [Thread search](#experiments) experiment on, agents can search

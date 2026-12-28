@@ -3008,6 +3008,14 @@ stops offering Agent Archive's thread search.
    granted runner may read a whole thread from another runner is decided
    here.
 5. **Phone and website.** "Search all history" through the same action.
+   Changed 24 Dec 2026: the searches there are look in messages instead
+   (`phone:search`), as the action would miss private folders and
+   computers that don't share, and reads too much to run as you type.
+   - Built: the website and Android find a thread by what was said in it,
+     `phone:search` says which message had the words (`why`, API 185), and
+     the website opens a thread at a message (25 Dec); the website shows
+     them under "Inside threads", with the line (28 Dec, mock-up A).
+   - Not yet: the line on the iPhone and Android.
 6. **The setting for how long Convex keeps things**, and the cap.
 
 Left out of the first version: ranking by how close the words sit, and a
