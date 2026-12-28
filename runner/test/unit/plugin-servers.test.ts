@@ -20,10 +20,14 @@ require('node:fs').writeFileSync('pid', String(process.pid));
 console.log('starting');
 setTimeout(() => http.createServer((_, res) => res.end(process.cwd())).listen(Number(process.argv[2]), '127.0.0.1'), 100);`;
 // One that won't end when asked, with a program of its own that won't either.
+// It's up only once that one is ignoring SIGTERM too: on a slow Mac it was
+// still starting when it was asked, and went (bruce's update, 28 Dec 2026).
 const STUBBORN = `process.on('SIGTERM', () => {});
-const kid = require('node:child_process').spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+const kid = require('node:child_process').spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); console.log("ready")'], { stdio: ['ignore', 'pipe', 'ignore'] });
 require('node:fs').writeFileSync('kid', String(kid.pid));
-${SERVE}`;
+kid.stdout.once('data', () => {
+${SERVE}
+});`;
 const WORDS = [node, 'serve.js', '{port}'];
 
 const started = new Set<number>();
@@ -165,7 +169,7 @@ test('all of it goes, what it started and what will not go by itself too', { ski
 });
 
 test("one whose first program goes as it's asked still counts until the rest have", { skip }, async () => {
-  const t = setup('servers-wrapper', { graceMs: 400 });
+  const t = setup('servers-wrapper', { graceMs: 1500 });
   // As npx: it goes at once, and what it started doesn't.
   const a = t.checkout('a', STUBBORN.replace("process.on('SIGTERM', () => {});\n", ''));
   await t.servers.start(a, WORDS);

@@ -25,13 +25,14 @@ import fs from 'node:fs';
 test(${JSON.stringify(name)}, () => { fs.appendFileSync(${JSON.stringify(path.join(dir, 'log'))}, ${JSON.stringify(`${name}\n`)}); ${body} });
 `);
   }
+  const env: NodeJS.ProcessEnv = {};
   const run = (...args: string[]) => {
     fs.rmSync(path.join(dir, 'log'), { force: true });
-    const r = spawnSync(process.execPath, [DRIVER, '--test-concurrency=1', ...args], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync(process.execPath, [DRIVER, '--test-concurrency=1', ...args], { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 60_000 });
     const log = fs.existsSync(path.join(dir, 'log')) ? fs.readFileSync(path.join(dir, 'log'), 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout + r.stderr, log };
   };
-  return { dir, run };
+  return { dir, env, run };
 }
 
 test('Mac workers use the selected Apple Git directly and leave custom Git first', { skip: process.platform !== 'darwin' }, (t) => {
@@ -169,13 +170,19 @@ test('a file whose process freezes as it exits is killed and fails by name, and 
 });
 
 test('a file whose process takes too much memory is killed and fails by name, saying why, and the rest still run', NO_SIGNALS_ON_WINDOWS, (t) => {
-  // Outside the JS heap, as node's own failed comparisons take it (issue 201).
-  const f = files(t, { a: 'globalThis.held = Buffer.alloc(700 * 1024 * 1024, 1); return new Promise((r) => setTimeout(r, 50_000));', b: '' });
+  const f = files(t, { a: 'return new Promise((r) => setTimeout(r, 50_000));', b: '' });
+  // The real ps, with a's memory made 700 MB. Really holding that much didn't
+  // show on a Mac short of memory: macOS compressed it, ps leaves that out, and
+  // bruce's update failed here with 700 MB held and at most 429 seen (28 Dec 2026).
+  const real = spawnSync('which', ['ps'], { encoding: 'utf8' }).stdout.trim();
+  fs.mkdirSync(path.join(f.dir, 'bin'));
+  fs.writeFileSync(path.join(f.dir, 'bin', 'ps'), `#!/bin/sh\n'${real}' "$@" | awk '/ test\\/a\\.test\\.mjs *$/ { $3 = 700 * 1024 } { print }'\n`, { mode: 0o755 });
+  f.env.PATH = `${path.join(f.dir, 'bin')}:${process.env.PATH}`;
   const report = path.join(f.dir, 'stopped.json');
   const r = f.run('--test-force-exit', '--memory-limit=500', 'test/*.test.mjs');
   assert.equal(r.status, 1, r.out);
   assert.deepEqual(r.log, ['a', 'b']);
-  assert.match(r.out, /test\/a\.test\.mjs was using \d+ MB of memory \(the limit is 500 MB; .*\), so its process was killed/);
+  assert.match(r.out, /test\/a\.test\.mjs was using 700 MB of memory \(the limit is 500 MB; .*\), so its process was killed/);
   f.run('--test-force-exit', '--memory-limit=500', `--fail-fast=${report}`, 'test/*.test.mjs');
   assert.match(fs.readFileSync(report, 'utf8'), /test\/a\.test\.mjs \(the file, naming no test: killed for using \d+ MB of memory/);
 });
