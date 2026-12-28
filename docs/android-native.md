@@ -64,7 +64,7 @@ what the iPhone has.
 | PhotoUpload, VideoPrep, VideoUpload | `PhotoUpload.kt`, `VideoPrep.kt` | 4, API 114 |
 | InboxMoves.swift, Tucks.swift | `InboxMoves.kt`, `Tucks.kt` | 5 |
 | ThreadSearch (Inbox.swift) | `Search.kt` | 5 |
-| open-at.ts, sections.ts (the website's: marked words, opening at a message) | `SearchWords.kt`, `OpenAt.kt`, drawn by the app's `FoundMessage.kt` | 28 Dec |
+| open-at.ts, sections.ts (the website's: marked words, opening at a message) | `SearchWords.kt`, `OpenAt.kt`, `ThreadReader.kt`, drawn by the app's `FoundMessage.kt` | 28 Dec |
 | NotifyMode, AppModel's runner order and offline line | `Settings.kt` | 5 |
 | AppModel's StartingThread (new threads on their way) | `Starting.kt` | 5 |
 | PendingCommand.swift, PendingCommands.swift (a command sent and waited on, and its one watcher; shared/cases/pending-commands.json) | `PendingCommand.kt`, `PendingCommands.kt` | 6 |
@@ -246,15 +246,30 @@ One that matches by name goes under the heading its own state gives; the rest
 go last, under "Inside threads", with the line that has the words and when it
 was said (`ThreadSearch`, by the website's rules in docs/website.md, "Inside
 threads"). `ThreadAsk` asks, asks again when one moves, and says so when it
-couldn't. Tapping one with a line opens the thread at that message
-(`thread/{id}?m=<seq>&q=<words>`). `MessageFinder` reads back to it, ten pages
-at a time, and says so when it's gone or couldn't be loaded. Two things then
-stay apart: the `Arrival` moves the view to the message once, and is over when
-it's there or the reader touches anything; the mark (a bar beside it, a wash
-that fades, the words) goes by the message's number and never moves the view.
+couldn't, with Try again. Tapping one with a line opens the thread at that
+message (`thread/{id}?m=<seq>&q=<words>`).
+
+`ThreadReader` (kit) then has all that's read of an open thread. It reads back
+to the message, ten pages at a time, and says so when it's gone or couldn't be
+loaded. The arrival moves the view there once, and ends for good, with its
+reading, when it's there or the reader does anything: scrolls, taps, types,
+sends, leaves (`takeOver`). A message that couldn't be loaded is looked for
+again when the connection's back only if they did nothing. The mark (a bar
+beside it, a wash that fades, the words) goes by the message's number and never
+moves the view. Being at the end is one rule for every thread, within 40 dp of
+it (`isAtEnd`): there, new messages are followed, and anywhere else a thread
+opened at a message has Go to latest. Sending goes to the end.
+
 Back from a while away, with more than a page of new messages since, a reader
-further up stays where they are: the ones between are read first
-(`MessageHistory.joined`). Rows swipe left
+further up stays where they are: the ones between are read first and put in at
+once (`MessageHistory.takeJoined`), never while they're scrolling. When they
+can't be read it tries four more times while connected. Past ten pages it
+doesn't, and Go to latest shows the newest. How many are missing can't be told
+from the numbers, which count events. Whatever changes around the reader, the
+row they're on stays where it is, or the row that holds its message once its
+turn has folded.
+
+Rows swipe left
 to archive and right to hibernate (wake, a starred one that's asleep), and
 a long press has Star, Hibernate, Archive, Mark as read and Copy Thread ID.
 Archive and hibernate hide the row at once and wait for the runner
