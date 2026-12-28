@@ -171,9 +171,9 @@ threads they have loaded and say older messages weren't searched.
 The iPhone has **Inside threads** too, and says the same offline. Tap one and
 the thread opens at that message, with a bar beside it and your words marked.
 In a long thread it says "Finding the message" while the older part loads, and
-if that's a lot it stops and asks whether to keep looking. Scrolling, typing or
-closing that note stops it. New messages don't move you off the message:
-**Go to latest** takes you to the end.
+if that's a lot it stops and asks whether to keep looking. Scrolling, tapping,
+typing or closing that note stops it. New messages don't move you unless the end
+of the thread is on screen: **Go to latest** takes you there.
 
 On the Mac, with the [Thread search](#experiments) experiment on, the search
 also looks inside this computer's threads. Under the threads that match by

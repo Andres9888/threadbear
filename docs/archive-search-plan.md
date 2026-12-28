@@ -3455,8 +3455,21 @@ the line.
   there, so the view moves once. Getting there (`Arrival`) and the mark
   (`FoundPlace`, FoundMessage.swift) are separate: the first ends for good on
   arriving or on a scroll, a tap, typing, a message sent or a sheet opening,
-  and the mark never moves the view. A folded turn or run of tool calls that
-  holds the message starts open.
+  and the mark never moves the view. One that failed is tried again by itself
+  on a new connection, but only until you do anything: then it waits for Try
+  again. A folded turn or run of tool calls that holds the message starts open.
+- **The end on screen** (`NewestFollower.isAtEnd`) is one rule for two things:
+  new messages are followed while it is, as in any thread, and Go to latest
+  shows while it isn't.
 - **Coming back after a long time away.** When a whole page of messages came
   meanwhile, the thread used to start again from the newest. While you're
-  reading further up it now reads what's between and keeps your place.
+  reading further up it now reads what's between (`CatchUp`), and only what's
+  newer than the last message shown goes in, so nothing moves. If the row
+  you're on folds into "Worked for…", the view goes to that line. A page that
+  fails is tried three more times, waiting longer each time, and again on a new
+  connection. Past ten pages it doesn't start: you keep your place, and Go to
+  latest takes the newest page, as reaching the end or sending does.
+- **What ten pages cost.** On Tinker Desk's simulator (an M2, optimised build)
+  one update that puts in 2,000 messages (1,248 rows of long sample replies)
+  holds the app still for 5.7 s; one page of 200, 0.47 s. Nearly all of it is
+  SwiftUI making the rows. Not measured on a phone.
