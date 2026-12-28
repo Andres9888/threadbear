@@ -69,7 +69,7 @@ data class LocalSend(val key: Long, val text: String, val commandId: String? = n
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadViewModel(private val model: AppModel, val threadId: String, at: OpenAt?, saved: SavedStateHandle) : ViewModel() {
-    private var markSeenGate = MarkSeenGate()
+    private val markSeenGate = MarkSeenGate()
 
     /**
      * From API 2: the thread's messages as far back as it's been scrolled,
@@ -191,10 +191,8 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
 
     private fun markSeen(d: ThreadDetail) {
         if (markSeenGate.shouldSend(d.thread)) {
-            // Opening it reads it, as on the Mac. Once per visit, or again if it couldn't go.
-            viewModelScope.launch {
-                runCatching { model.backend.value?.update(threadId, ThreadChange.MarkSeen) }.onFailure { markSeenGate = MarkSeenGate() }
-            }
+            // Opening it reads it, as on the Mac. Once per visit.
+            viewModelScope.launch { runCatching { model.backend.value?.update(threadId, ThreadChange.MarkSeen) }.onFailure(markSeenGate::failed) }
         }
     }
 

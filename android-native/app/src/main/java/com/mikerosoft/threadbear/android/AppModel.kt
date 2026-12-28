@@ -679,7 +679,10 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         prefs.edit().putString("syncedPrefsDeploymentURL", pairing.deploymentUrl).apply()
         closeLater(client.value)
         val t = ConvexFfiTransport(pairing.deploymentUrl)
-        if (_pairing.value != pairing) client = MutableStateFlow(null)
+        if (_pairing.value != pairing) {
+            client.value = null
+            client = MutableStateFlow(null)
+        }
         client.value = t
         val newPairing = _pairing.value != pairing || !shell.hasStartStore
         if (newPairing) deliveredTargets = null

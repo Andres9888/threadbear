@@ -76,6 +76,22 @@ class BackendTest {
         assertEquals(1, t.calls.size, "tried again, it goes once")
     }
 
+    /** A task saved again went twice, and a message taken back too late was. */
+    @Test fun everyChangeTheReaderMakesIsTheSame() = runTest {
+        val t = FakeTransport().apply { connected.value = false }
+        val b = PhoneBackend(t, "x")
+        val changes = listOf<suspend () -> Any?>(
+            { b.createTask("mac", NewTask("Fix it")) }, { b.updateTask("mac", "t", 1, listOf(TaskEdit.Priority("high"))) },
+            { b.setTaskState("mac", "t", 1, true) }, { b.commentTask("mac", "t", "Done") }, { b.cancel("cmd1") },
+            { b.setRunnerOrder(listOf("mac")) }, { b.setNotifications("token", NotifyMode.entries.first()) },
+            { b.setStarredModels(listOf("m")) }, { b.setUserPrefs(UserPrefsPatch(accent = "honey")) },
+        )
+        for (change in changes) assertFailsWith<TransportError.Network> { change() }
+        t.connected.value = true
+        advanceUntilIdle()
+        assertEquals(emptyList(), t.calls.map { it.first })
+    }
+
     /** Back online, the app makes its connection afresh, and closes the one before. */
     @Test fun aCommandWaitingAsTheConnectionsReplacedGoesOnTheNewOne() = runTest {
         val old = FakeTransport().apply { connected.value = false }
