@@ -79,7 +79,7 @@ const REFUSED_MS = 60 * 60_000;
 // mark is asked about on its own, as often, before anything of it goes.
 const MARK_PAGES = 400;
 const MARKS_MS = 60 * 60_000;
-// From 191 only those changed since the last read are asked for, from this
+// From 192 only those changed since the last read are asked for, from this
 // long before it (a write under way then may have landed after), and all of
 // them once a day: a mark deleted there isn't among the changed ones.
 const MARKS_OVERLAP_MS = 10 * 60_000;
@@ -153,7 +153,7 @@ export type ArchiveTextBackend = {
   // `keep`: the mark stays at -1 (152), as text goes up again; a private thread's drop doesn't.
   dropText(threadId: string, fromSeq: number, keep?: boolean): Promise<DropAnswer>;
   marks(cursor?: string): Promise<{ marks: TextMark[]; next?: string; usage?: ArchiveUsage; taken?: number; gone?: number; at?: number }>;
-  // Only the marks changed from `since` (Convex's time) on (191; undefined before).
+  // Only the marks changed from `since` (Convex's time) on (192; undefined before).
   changed?(since: number, cursor?: string): Promise<{ marks: TextMark[]; next?: string; usage?: ArchiveUsage; taken?: number; gone?: number; at?: number }>;
   // Which deployment and runner it is: marks kept from another aren't its.
   where?: string;
@@ -304,7 +304,7 @@ export class ArchiveUploader {
   private said?: Map<string, TextMark>;
   // How often they were forgotten: once while they're read, and what was read is for an index that's gone.
   private forgot = 0;
-  // The last read of them, for the next to ask only what changed since (191).
+  // The last read of them, for the next to ask only what changed since (192).
   private lastRead?: Omit<KeptMarks, 'marks'>;
   // All of them read (not cut off at MARK_PAGES): a thread with none is one Convex has none for.
   private marksComplete = false;

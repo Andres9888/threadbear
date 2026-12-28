@@ -1314,7 +1314,7 @@ export const appSchema = defineSchema({
     // private: what its report is told apart by.
     taken: v.optional(v.number()),
     // How many of its marks were deleted, or became another runner's, other than
-    // by its own drop (API 191, archiveFiles.ts markGone): `since` can't say those.
+    // by its own drop (API 192, archiveFiles.ts markGone): `since` can't say those.
     gone: v.optional(v.number()),
     // The highest `taken` of a report of its that was accepted: one that knew of less is too old to say anything.
     said: v.optional(v.number()),
