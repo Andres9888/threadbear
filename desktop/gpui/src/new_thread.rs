@@ -130,7 +130,7 @@ impl Threadbear {
 
     /// What `threads.warm` is asked for: the new thread's settings as
     /// `threads.create` would send them, without the words. None for a thread
-    /// that starts on another runner or a virtual one, or while disconnected.
+    /// that starts on another runner or Cloud, or while disconnected.
     fn warm_params(&self) -> Option<Value> {
         if self.new_thread.picks.runner.is_some()
             || self.new_thread.picks.service.is_some()
@@ -274,9 +274,6 @@ impl Threadbear {
         if let Some(runner) = &runner {
             params["runnerId"] = json!(runner);
         }
-        // A virtual runner: the folder and login are this Mac's, and the
-        // runner here starts the thread there (Virtual runners, "Starting
-        // from the Mac"); the box's runner comes back as the thread's.
         let service = self
             .new_thread
             .picks
@@ -285,13 +282,12 @@ impl Threadbear {
             .filter(|_| runner.is_none());
         // Cloud, set up or not: a thread here that waits to start there
         // (cloud_card.rs).
-        match service.as_deref() {
-            Some(cloud::CLOUD) => params["cloud"] = json!(true),
-            Some(service) => params["serviceId"] = json!(service),
-            None => {}
+        let on_cloud = service.as_deref() == Some(cloud::CLOUD);
+        if on_cloud {
+            params["cloud"] = json!(true);
         }
         // Its first message goes in the queue, not the transcript.
-        let held = (service.as_deref() == Some(cloud::CLOUD)).then(|| {
+        let held = on_cloud.then(|| {
             (
                 params["text"].as_str().unwrap_or("").to_owned(),
                 images.clone(),
@@ -325,19 +321,9 @@ impl Threadbear {
         let runner_name = runner
             .as_deref()
             .map(|id| self.runner_name_of(id))
-            .or_else(|| service.as_deref().map(|id| self.service_name_of(id)));
+            .or_else(|| on_cloud.then(|| cloud::NAME.to_owned()));
         cx.spawn_in(window, async move |this, cx| {
             let res = going.await;
-            // On a virtual runner, the thread is its box's runner's.
-            let runner = runner.or_else(|| {
-                service.and_then(|_| {
-                    res.as_ref()
-                        .ok()
-                        .and_then(|v| v["thread"]["runnerId"].as_str())
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_owned)
-                })
-            });
             this.update_in(cx, |this, window, cx| {
                 if let (Some((text, images)), Ok(v)) = (held, &res) {
                     let thread = &v["thread"];
@@ -578,9 +564,9 @@ impl Threadbear {
         cx.notify();
     }
 
-    /// A virtual runner for the new thread (Runs on's entries after the
-    /// machines): the draft goes back to this Mac's folder and logins, as
-    /// the runner here reads the repo and the login's email for it.
+    /// Cloud for the new thread (Runs on's entry after the machines): the
+    /// draft goes back to this Mac's folder and logins, as the runner here
+    /// reads the repo and the login's email for it.
     pub(crate) fn choose_new_thread_service(
         &mut self,
         service: String,
@@ -601,18 +587,6 @@ impl Threadbear {
         cx.notify();
     }
 
-    /// A virtual runner's name, or "the cloud" for one no longer listed.
-    pub(crate) fn service_name_of(&self, id: &str) -> String {
-        if id == cloud::CLOUD {
-            return cloud::NAME.to_owned();
-        }
-        self.remote
-            .services()
-            .iter()
-            .find(|s| s.id == id)
-            .map_or_else(|| "the cloud".to_owned(), |s| s.name.clone())
-    }
-
     /// The note under the box with Cloud picked.
     fn cloud_hint(&self, d: &Draft<'_>) -> Option<String> {
         (self.new_thread.picks.service.as_deref() == Some(cloud::CLOUD)).then(|| {
@@ -630,7 +604,7 @@ impl Threadbear {
             .flatten()
     }
 
-    /// Default ▸ a virtual runner: new threads start there.
+    /// Default ▸ Cloud: new threads start there.
     pub(crate) fn set_default_service(&mut self, service: String, cx: &mut Context<Self>) {
         self.new_thread.prefs.remembered.default_runner = None;
         self.new_thread.prefs.remembered.default_service = Some(service);
@@ -658,7 +632,7 @@ impl Threadbear {
         if self.new_thread.picks.runner_picked {
             return;
         }
-        // A virtual runner's always there while it's listed, and Cloud.
+        // Cloud's always there while it's listed.
         let (default, default_service) = self.runs_on_default();
         if let Some(service) =
             default_service.filter(|id| self.runs_on_services().iter().any(|s| &s.0 == id))
@@ -715,7 +689,7 @@ impl Threadbear {
             }
             lines.push(line);
         }
-        // The virtual runners: always there, so no offline word.
+        // Cloud: always there, so no offline word.
         for (id, name, note) in self.runs_on_services() {
             let on = |picked: &Option<String>| picked.as_deref() == Some(id.as_str());
             lines.push(format!(
@@ -838,9 +812,8 @@ impl Threadbear {
                 MenuAction::Runner(Some(runner.id.clone())),
             ));
         }
-        // After the machines, one line per virtual runner: its own icon, and
-        // no online word, as it's always there (docs/virtual-runners.md).
-        // Then Cloud, saying so until it's set up (cloud_card.rs).
+        // After the machines, Cloud: its own icon, and no online word, as it's
+        // always there. It says so until it's set up (cloud_card.rs).
         for (id, name, note) in self.runs_on_services() {
             let on = |picked: &Option<String>| picked.as_deref() == Some(id.as_str());
             let mut row = MenuRow::runner(

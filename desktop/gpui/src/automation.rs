@@ -1759,12 +1759,6 @@ fn step(
             app.update(cx, |t, cx| t.snooze_open(seconds, cx))?;
             Ok(json!("ok"))
         }
-        // The token card on a virtual runner's thread (token_card.rs).
-        "token-card" => {
-            let press = text(cmd, "press").to_string();
-            app.update(cx, |t, cx| t.token_card_press(&press, cx))?;
-            Ok(json!("ok"))
-        }
         // The card of a thread waiting for Cloud (cloud_card.rs).
         "cloud-card" => {
             app.update(cx, |t, cx| t.cloud_card_command(cmd, window, cx))?;

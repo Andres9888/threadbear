@@ -36,6 +36,10 @@ Then('Runs on has no {string}', async function (this: ThreadbearWorld, name: str
   await runsOnUntil(this, `"${name}" is there`, (lines) => !lines.some((l) => l.includes(name)));
 });
 
+When('I pick {string} in Runs on', async function (this: ThreadbearWorld, name: string) {
+  await this.app.do({ cmd: 'composer-menu', menu: 'runner', click: name });
+});
+
 When('I make {string} the default in Runs on', async function (this: ThreadbearWorld, name: string) {
   await runsOnUntil(this, `no ${name}`, (lines) => lines.some((l) => l.includes(name)));
   await this.app.do({ cmd: 'composer-menu', menu: 'runner', setDefault: name });

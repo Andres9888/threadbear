@@ -1,6 +1,12 @@
 # Virtual runners: a machine per thread, on demand
 
-For the newer experiment with one shared machine, see [Personal cloud runner](cloud-runner.md).
+**Taken out of the app on 28 Dec 2026.** Mike kept [Cloud](cloud-runner.md),
+one machine of your own that all your threads there share, over a machine per
+thread. The `virtualRunners` experiment, its Runs on entries, the cloud token
+card and the `cloudTokens.*` calls are gone, so nothing in the app starts a
+thread this way. What's left is the backend's half and the runner's box mode,
+which run nothing while no `runnerServices` row exists. The rest of this page
+is how it was planned and built, and describes that half as it still is.
 
 Mike, 16 Nov 2026 (thread 1cbaefb7): "you would just pick another option
 from this list of where it runs. And it would be instead of it being an
@@ -967,7 +973,7 @@ The fourth slice (19 Nov 2026), the **box image** (`runner/box/Dockerfile`,
   trade for knowing what's in it. A test fails when the Dockerfile's base
   image changes without a new lock.
 
-The fifth slice (19 Nov 2026), **starting from the Mac and the token
+The fifth slice (19 Nov 2026, its Mac side taken out on 28 Dec), **starting from the Mac and the token
 card** (docs/protocol.md, Virtual runners: "Waiting for a cloud token",
 "Cloud tokens' lifecycle", "Cloud tokens on the Mac", "Starting from the
 Mac"; Box mode, "A refused token"), behind the `virtualRunners` experiment
@@ -981,7 +987,7 @@ Mac"; Box mode, "A refused token"), behind the `virtualRunners` experiment
   icon and no online word; it's in Default too. A box's own runner is never
   listed as a machine (Runs on, Move to, Settings, schedules). With one
   picked, the folder and login are this Mac's: `threads.create` with
-  `serviceId` reads the repo here (`runner/src/virtual-runners.ts`: origin
+  `serviceId` reads the repo here (`repoOf`, now in `runner/src/clone-repo.ts`: origin
   without credentials, subfolder, the upstream or origin's default branch)
   and the login's email, and calls `boxes:startThread`, which now writes
   the thread's sidebar row at once, so it's listed while it waits.

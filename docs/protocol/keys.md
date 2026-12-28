@@ -598,6 +598,9 @@ runner) and `moves:expireMoves` (the cron) are internal too.
 
 ### Virtual runners
 
+The app no longer starts threads on one (taken out 28 Dec 2026): these are
+the backend's calls, which stay.
+
 A virtual runner (docs/virtual-runners.md) is a `runnerServices` row:
 a provider (`fly`, `convex/boxProviders/`), an image, a box size, a
 region and limits. Each thread on it has a **box** of its own, run by
@@ -664,46 +667,6 @@ has to be on for it.
   (or `QUARANTINE`) to that box's own grant in `boxTokenGrants`, so one
   box's 401 never stalls the other boxes on the login (boxes.md, the
   wait for a token). `boxes:cloudTokens` adds each one's `state`.
-- **Cloud tokens on the Mac.** The app asks its own runner (owner key):
-  `cloudTokens.make { login }` runs `claude setup-token` for this Mac's
-  login with that email, in a pseudo-terminal with no window, as that
-  login (`CLAUDE_CONFIG_DIR` for any but claude-main). It opens claude.ai
-  in the browser; once Mike approves, the CLI gets its code on a localhost
-  callback and prints the token, which the runner takes from its output
-  (escapes and whitespace stripped, as it wraps) and sends to
-  `setCloudToken` with `madeAt` now. It answers `{}` once the token is
-  set, or an error, and gives up after 10 minutes (the CLI is stopped).
-  `cloudTokens.set { login, token }` sets one Mike pasted, and
-  `cloudTokens.useMac { login }` sets the login's year-long token on this
-  Mac (Accounts, "Year-long tokens") with its `madeAt`, when Mike picks
-  it on the card: the one place that token leaves the login's CLI. A
-  token is never logged, written to disk, put in an event or sent
-  anywhere but `setCloudToken`; the runner's scrubber knows it from the
-  moment it's read. `cloudTokens.list {}` answers `{ tokens: { login,
-  madeAt, setAt, state }[] }`. Each needs the `virtualRunners`
-  experiment and a backend of 94; otherwise `-32602`.
-- **Starting from the Mac.** `threads.create` with `serviceId` (a virtual
-  runner's id from `RemoteThreads.services`) starts the thread on it:
-  the runner reads the repo from `cwd` on this Mac (`origin` without
-  credentials, which it must have, and which a box must be able to clone:
-  a box clones over https with no ssh key, so an https address, or GitHub's
-  ssh forms sent as their https address. The box accepts only a direct
-  HTTPS clone, with redirects disabled. Use the final URL for a renamed
-  repository. A folder, `file://`, http, git://
-  or another host's ssh is refused, `-32602`, before anything is started,
-  and the app keeps the draft; the subfolder from the repo's top; the
-  base branch the current branch's upstream on `origin`, else `origin`'s
-  default branch, else `main`), takes the login's email from `accountId`
-  (a Claude login on this Mac; a pool's pick when only `poolId` is
-  given), makes the thread's id and calls `boxes:startThread`. It answers
-  as a create on another runner does (`thread.runnerId` the box's runner,
-  `status: "starting"`). Pictures aren't taken yet (`-32602`, saying so).
-  The thread then waits on its box, and on a cloud token if its login has
-  none, which the app shows from `RemoteRunner.box`. Commands for it
-  (`queueCommand`) reach its box's runner before the box has written the
-  thread's row, by its `boxes` row; an archive of one waiting for a token
-  ends it. Neither this nor `cloudTokens.*` is taken from a thread's own
-  key, whatever its access (rpc-gate.ts): they're the user's, from the app.
 - **The box.** The provider starts it from the image with only
   `THREADBEAR_SYNC_URL` (the deployment's address),
   `THREADBEAR_BOX_BOOT` (its boot token, Box keys) and, for a provider that

@@ -4,8 +4,8 @@ One private Linux machine in your own Fly account, shared by all the threads
 you send there. It's an ordinary [runner](protocol/runners.md#personal-cloud-runner)
 with a key of its own. Its disk keeps its threads and files while it sleeps,
 and a message wakes it, with your Mac on or off. Behind the `cloudRunner`
-[experiment](experiments.md). The earlier [per-thread boxes](virtual-runners.md)
-have a separate lifecycle.
+[experiment](experiments.md). The earlier [machine per
+thread](virtual-runners.md) was taken out of the app on 28 Dec 2026.
 
 **An awake machine costs money, and so does its disk while it sleeps.** See
 [Fly pricing](https://fly.io/docs/about/pricing/). The encrypted 10 GB

@@ -116,8 +116,6 @@ pub struct Threadbear {
     /// (`failedOnAccount`), so the limit line blames that login only while
     /// the thread's still on it, not the one it's just been switched to.
     pub(crate) failed_on_account: HashMap<String, String>,
-    /// Each Claude login's cloud token card (token_card.rs).
-    pub(crate) token_cards: crate::token_card::TokenCards,
     /// The owner's cloud runner, and how setting it up is going (cloud_card.rs).
     pub(crate) cloud: crate::cloud_card::Cloud,
     /// Logins a Use a reset is on its way for (`use_reset`).
@@ -701,7 +699,6 @@ impl Threadbear {
             menu_signature: String::new(),
             menus_stale: true,
             failed_on_account: HashMap::new(),
-            token_cards: Default::default(),
             cloud: Default::default(),
             resetting: Default::default(),
             inbox_count_cache: Default::default(),
@@ -2861,8 +2858,6 @@ impl Threadbear {
         // What came across from the Swift app, while its note's up. Set
         // after, as the literal above is as long as serde_json's macro goes.
         dump["importNote"] = json!(self.import_note);
-        // A virtual runner's thread waiting on a cloud token (token_card.rs).
-        dump["tokenCard"] = self.token_card_dump();
         // A thread waiting to start on Cloud (cloud_card.rs).
         dump["cloudCard"] = self.cloud_card_dump();
         // The window that sets Cloud up (cloud_setup.rs).

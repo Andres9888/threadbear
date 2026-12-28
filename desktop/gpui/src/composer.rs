@@ -156,10 +156,6 @@ pub struct Composer {
     /// The box's spelling marks and the text they were found in
     /// (composer_spelling.rs).
     pub(crate) spell: crate::composer_spelling::SpellState,
-    /// The token card's paste field, for that login (token_card.rs): its
-    /// words go out with Set and are never kept.
-    pub(crate) token_field: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
-    pub(crate) token_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -363,8 +359,6 @@ impl Composer {
             pending_box: None,
             pending_saved: None,
             held_extras: Vec::new(),
-            token_field: None,
-            token_sub: None,
             palette: PaletteState::default(),
             palette_asked: None,
             palette_scroll: ScrollHandle::new(),
@@ -2834,10 +2828,7 @@ impl Render for Composer {
         // The box: the limit box and open card, each over a line, then the
         // message.
         let limit = self.render_limit_box(window, cx);
-        // A thread on a virtual runner whose login needs a cloud token
-        // (token_card.rs), in the same place.
-        let token_card = self.render_token_card(window, cx);
-        // A thread waiting for Cloud (cloud_card.rs), there too.
+        // A thread waiting for Cloud (cloud_card.rs), in the same place.
         let cloud_card = self.render_cloud_card(cx);
         // An edit is a message of its own: the open card waits for after it.
         let card = if self.editing.is_some() {
@@ -3000,7 +2991,6 @@ impl Render for Composer {
                                 }),
                             )
                             .children(council_strip)
-                            .children(token_card)
                             .children(cloud_card)
                             .children(limit)
                             .children(card)

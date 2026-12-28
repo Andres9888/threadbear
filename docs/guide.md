@@ -2678,23 +2678,6 @@ Delete Cloud… there deletes the machine and everything on its disk, so push
 work you want to keep first. If Fly stops taking Threadbear's key, it names
 the app to delete on fly.io yourself.
 
-With the `virtualRunners` experiment on and a virtual runner set up in your
-backend (docs/virtual-runners.md), Runs on also lists it after the Macs,
-for example "Cloud (Fly)": the thread gets a machine of its own in the
-cloud, made from the folder's git repo on this Mac and your Claude login.
-The machine starts in its own clone. It doesn't inherit your Mac's trust
-in the repo's patches, so it skips their worktree setup. You may need
-to install packages again when a saved thread starts on a new machine.
-Its row says "Starting a machine" while it boots, "Asleep" once it's been
-idle a while, and "Waking" when a message brings it back. The first time a
-login runs there, the thread asks for a cloud token in a card on its
-message box: Make one runs `claude setup-token` for that login and opens
-claude.ai to approve it (not on Windows, where you run it in a terminal
-and paste what it prints), Paste a token takes one you made, and Use this
-Mac's token appears when that login already has a year-long token here.
-The message waits and goes once it's set. If Claude later refuses the
-token, the same card comes back.
-
 Each runner's card in Settings > Runners says whether it's online and for
 how long, or when it was last heard from, the commit it runs, and the
 threads running there, which open with a click. Click a runner's name to

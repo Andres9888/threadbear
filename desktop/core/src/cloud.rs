@@ -8,9 +8,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// What a new thread's `service` pick holds for Cloud: it's kept, defaulted to
-/// and warmed for as a virtual runner is (this Mac's folder and logins), and
-/// asked for with `cloud: true`. No virtual runner has this id: theirs are
-/// made from a provider's name (`fly-…`).
+/// and warmed for with this Mac's folder and logins, and asked for with
+/// `cloud: true`.
 pub const CLOUD: &str = "cloudRunner";
 
 /// Its name, in Runs on and wherever a thread says where it runs.

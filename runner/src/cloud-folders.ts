@@ -10,7 +10,7 @@ import { untrustedGit } from './safe-git.ts';
 import { changedFiles, cloneRepo, repoKey, repoTop } from './move-git.ts';
 import { realpath } from './worktrees.ts';
 import type { Account } from './protocol.ts';
-import type { Repo } from './virtual-runners.ts';
+import type { Repo } from './clone-repo.ts';
 
 export type Prepared =
   | { state: 'ready'; cwd: string; accountId: string; note?: string }

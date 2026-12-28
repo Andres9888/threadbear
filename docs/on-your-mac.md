@@ -712,9 +712,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   it on and whether it worked. The code you paste goes the other way and is
   dropped from the backend once used. The helper writes the same file there;
   the token never leaves that machine. A year-long token goes somewhere
-  else in two cases only: your own Convex backend, if you pick Use this
-  Mac's token on a cloud token card (below), and another of your runners,
-  if you switch on Use this Mac's Claude logins for it (next).
+  else in one case only: another of your runners, if you switch on Use this
+  Mac's Claude logins for it (next).
 - **This Mac's Claude logins on another of your runners, if you switch it
   on** (`runner/src/login-share.ts`): Use this Mac's Claude logins on a
   runner's card in Settings > Runners, on your main Mac, or the tick box as
@@ -741,18 +740,6 @@ output cannot renew image work. Rejected oversized output imports no images.
   deleted, the folder moved to `accounts/.removed/`), and never one you
   signed in there yourself. Only your main Mac's key can send these, and the
   runner checks so again.
-- **A cloud token for virtual runners, if you make one** (the
-  `virtualRunners` experiment, off unless you turn it on;
-  `runner/src/virtual-runners.ts`, `runner/src/cloud-token-helper.py`): Make
-  one on the card in a thread on a virtual runner has the runner run `claude
-  setup-token` for that login with no window, through a small Python helper
-  (`python3`, in a pseudo-terminal), which opens claude.ai in your browser to
-  approve. The CLI gets its code back on a localhost callback, and the helper
-  hands the token it printed to the runner, which sends it, over HTTPS, only
-  to your Convex backend's `boxes:setCloudToken`, which keeps it sealed. It's
-  never written to disk here or logged; the helper is stopped after 10
-  minutes. Paste a token, or Use this Mac's token (that login's year-long
-  token, above), send it the same way.
 - **A pinned file being shown** (`desktop/gpui/src/highlights.rs`): if its
   Highlights request fails, the app retries after 1 second, then 2, then 4,
   up to 5 seconds between tries while you're looking at that thread. It

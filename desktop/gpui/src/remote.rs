@@ -15,7 +15,6 @@ use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::logins::RunnerLogins;
 use threadbear_core::remote::{
     self, PendingRemote, RecentUpdates, RemoteRunner, RemoteThreads, RunnerBox, RunnerInfo,
-    VirtualRunner,
 };
 
 /// What the app knows of the other runners; the app holds one of these.
@@ -79,12 +78,6 @@ impl RemoteState {
             .find(|r| r.id == id)?
             .runner_box
             .as_ref()
-    }
-
-    /// The virtual runners (`RemoteThreads.services`): Runs on's entries
-    /// after the machines.
-    pub(crate) fn services(&self) -> &[VirtualRunner] {
-        &self.index.services
     }
 
     /// `runners.list` leaves nothing out, so a box's runner that heartbeats

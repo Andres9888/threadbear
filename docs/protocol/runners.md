@@ -131,24 +131,17 @@ type RemoteRunner = {
                        // which holds its work isn't known yet; each message
                        // tries the next (Box keys). An older runner
                        // leaves them out. From API 94: `service`, its
-                       // virtual runner's id (`services` below), and
+                       // virtual runner's id, and
                        // `needsToken` and `waitingForRoom` (with `waiting`)
                        // among the states. `login` (an email) names the
                        // Claude login its cloud token is for (even when
                        // healthy, so the Mac resolves that login's models).
                        // `token` says that login has no cloud token
                        // ("none") or a refused one ("dead"): the thread
-                       // shows the token card until one is set.
+                       // waits until one is set.
                        // A box's runner is never a machine to pick:
                        // Runs on, Move to and Settings leave it out.
 }
-// From API 94 with the virtualRunners experiment on, and only on the
-// owner key's runner: the virtual runners (`boxes:runnerServices`), for
-// Runs on's entries after the machines. Left out otherwise. Switching the
-// experiment, or the backend reaching 94, takes effect in the watch at once:
-// they come (or go, with a remoteThreads.updated without them) then.
-type VirtualRunner = { id: string, name: string, provider: string }
-// RemoteThreads gains `services?: VirtualRunner[]`.
 // rpcUrl and tokenFile were the direct link between Macs (step 6 part 2),
 // taken out 13 Nov 2026. An app ignores them if an older runner sends them.
 type RemoteThread = { runnerId: string, threadId: string, title, cwd,

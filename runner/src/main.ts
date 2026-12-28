@@ -116,7 +116,6 @@ import { GitHubSignIn, type GitHubState } from './github-sign-in.ts';
 import { CloudStarts, newCloudStart, repoForCloud } from './cloud-starts.ts';
 import { CloudRunner, setSealKey } from './cloud-runner.ts';
 import { FlyConnect } from './fly-connect.ts';
-import { VirtualRunners } from './virtual-runners.ts';
 import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
@@ -993,8 +992,6 @@ async function main(): Promise<void> {
     config: cfg,
     publish: (n) => {
       runner.publish(n);
-      // An experiment switched (virtualRunners' Runs on entries): the sidebar's watch catches up.
-      if (n.method === 'settings.updated') sync.refreshIndex();
       // Holds after an email switched off: the threads held now go free.
       if (n.method === 'settings.updated') runner.dropOutsideHolds();
     },
@@ -1478,8 +1475,6 @@ async function main(): Promise<void> {
     // pools, shared memory or machine figures.
     ...(box ? {} : { presence: async () => (atMac = isAtMac(rpcServer?.appConnected() ?? false, await hidIdleMs())) }),
     appConnected: () => rpcServer?.appConnected() ?? false,
-    // Virtual runners in Runs on (thread-index.ts services); never in a box.
-    virtualRunners: () => !box && experimentOn(cfg.home, 'virtualRunners'),
     followProblem: () => (updaterReady ? updater.status().followProblem : undefined),
     updateFailed: () => reportedFailure(),
     onNetworkError: () => runner.noteNetworkDisruption(),
@@ -2762,28 +2757,6 @@ async function main(): Promise<void> {
     usersOnly(by);
     return archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId).finally(() => farThreads.forget()));
   };
-  // Virtual runners from the Mac (virtual-runners.ts): a thread started on
-  // one, and a login's cloud token for its boxes, on the main Mac's key.
-  const virtualRunners = new VirtualRunners({
-    on: () => sync.virtualRunnersReady(),
-    call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
-    accounts: () => runner.safeAccounts(),
-    poolLogin: (poolId) => {
-      const pool = runner.poolById(poolId);
-      const logins = runner.safeAccounts().filter((a) => a.provider === 'claude' && pool?.accountIds.includes(a.id));
-      const id = logins.length ? runner.pickAccount(logins, undefined) : undefined;
-      return logins.find((a) => a.id === id);
-    },
-    keptPool: (cwd) => runner.keptPoolFor(cwd)?.pool,
-    claudePath: () => cfg.claudePath,
-    made: (row) => relay.noteMade({ ...row, provider: 'claude', status: 'starting', needsYou: false, unread: false, lastActivityAt: row.createdAt }),
-    log,
-    now: () => Date.now(),
-  });
-  methods['cloudTokens.make'] = (p) => virtualRunners.make(String(p.login ?? ''));
-  methods['cloudTokens.set'] = (p) => virtualRunners.set(String(p.login ?? ''), String(p.token ?? ''));
-  methods['cloudTokens.useMac'] = (p) => virtualRunners.useMac(String(p.login ?? ''));
-  methods['cloudTokens.list'] = () => virtualRunners.list();
   // The owner's cloud runner on Fly (cloud-runner.ts, docs/cloud-runner.md).
   const cloudRunner = new CloudRunner({
     on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),
@@ -3202,7 +3175,6 @@ async function main(): Promise<void> {
     methods,
     remote: peers,
     relay,
-    virtualStart: (p) => virtualRunners.start(p),
     cloudStart: () => {
       if (!experimentOn(cfg.home, 'cloudRunner') || !sync.cloudHostReady()) throw new RpcError(ErrorCode.badParams, "Threads start on Cloud from the main Mac, once it's connected to your backend.");
       return newCloudStart();

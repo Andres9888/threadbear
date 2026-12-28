@@ -63,10 +63,10 @@ pub struct RunnerBox {
     pub waiting: bool,
     pub unreachable: bool,
     pub unsure: bool,
-    /// Its virtual runner's id (`RemoteThreads.services`).
+    /// Its virtual runner's id.
     pub service: Option<String>,
     pub token: Option<TokenNeed>,
-    /// The Claude login it runs on, an email: whose token the card makes.
+    /// The Claude login it runs on, an email.
     pub login: Option<String>,
 }
 
@@ -95,35 +95,9 @@ impl RunnerBox {
         })
     }
 
-    /// Its thread can't run until a cloud token is set for its login: the
-    /// thread shows the token card.
+    /// Its thread can't run until a cloud token is set for its login.
     pub fn needs_token(&self) -> bool {
         self.token.is_some() || self.state == "needsToken"
-    }
-}
-
-/// A virtual runner (`RemoteThreads.services`): one Runs on entry, however
-/// many threads (boxes) are on it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct VirtualRunner {
-    pub id: String,
-    pub name: String,
-    pub provider: String,
-}
-
-impl VirtualRunner {
-    fn decode(v: &Value) -> Option<VirtualRunner> {
-        let id = v["id"].as_str().filter(|s| !s.is_empty())?.to_owned();
-        let name = v["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&id)
-            .to_owned();
-        Some(VirtualRunner {
-            name,
-            provider: v["provider"].as_str().unwrap_or("").to_owned(),
-            id,
-        })
     }
 }
 
@@ -135,9 +109,6 @@ pub struct RemoteThreads {
     /// Mike's runner order (backend API 58), every runner's id: what the
     /// phone and Settings > Runners list them in. None from a backend without one.
     pub order: Option<Vec<String>>,
-    /// The virtual runners (API 94, the virtualRunners experiment): Runs
-    /// on's entries after the machines. Empty from an older runner.
-    pub services: Vec<VirtualRunner>,
     /// A partial or unready index cannot prove a previously seen row is gone.
     /// Missing `ready` is an older runner, whose array is already ready.
     complete: bool,
@@ -345,12 +316,6 @@ pub fn decode_remote_threads(value: &Value) -> RemoteThreads {
                 .filter_map(|id| id.as_str().map(str::to_owned))
                 .collect()
         }),
-        services: value["services"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(VirtualRunner::decode)
-            .collect(),
         complete,
     }
 }
@@ -575,56 +540,6 @@ impl MovePreview {
             && self.clone.is_none()
             && self.preview_id.is_some()
     }
-}
-
-/// What the in-thread token card shows for a box waiting on a cloud token
-/// (docs/protocol/keys.md, "Cloud tokens on the Mac"): whose token, whether its
-/// last one was refused, and this Mac's login of that email when it runs on
-/// a year-long token the card can offer to use as well.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TokenCard {
-    pub login: String,
-    pub text: String,
-    pub tip: String,
-    pub dead: bool,
-    pub mac_account: Option<String>,
-}
-
-pub fn token_card(b: &RunnerBox, logins: &crate::logins::RunnerLogins) -> Option<TokenCard> {
-    if !b.needs_token() {
-        return None;
-    }
-    let login = b.login.clone().filter(|l| !l.is_empty())?;
-    let dead = b.token == Some(TokenNeed::Dead);
-    let mac_account = logins
-        .accounts
-        .iter()
-        .find(|a| {
-            a.provider_id() == "claude"
-                && a.year_token.is_some()
-                && a.email
-                    .as_deref()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(&login))
-        })
-        .map(|a| a.id.clone());
-    let (text, tip) = if dead {
-        (
-            format!("Claude refused {login}'s cloud token"),
-            "Claude turned down the token this login's cloud machines run on: it was revoked or has run out. Make a new one, and the thread carries on once it's set.".to_owned(),
-        )
-    } else {
-        (
-            format!("{login} needs a cloud token"),
-            "A thread on a virtual runner runs Claude Code on a token from claude setup-token, kept sealed in your backend, one per login. Your message waits and goes once it's set.".to_owned(),
-        )
-    };
-    Some(TokenCard {
-        login,
-        text,
-        tip,
-        dead,
-        mac_account,
-    })
 }
 
 /// How long a newly-created remote thread waits for its runner's index row
@@ -1035,9 +950,9 @@ mod tests {
         assert_eq!(list.threads[0].snoozed_until_restart, Some(true));
     }
     // Virtual runners (docs/protocol/keys.md, "Virtual runners"): a box's runner
-    // says its box, and the list says the virtual runners themselves.
+    // says its box.
     #[test]
-    fn a_box_runner_and_the_virtual_runners_decode() {
+    fn a_box_runner_decodes() {
         let list = decode_remote_threads(&json!({
             "runners": [
                 { "id": "m", "name": "bruce", "online": true },
@@ -1047,7 +962,6 @@ mod tests {
                 { "id": "b4", "box": "nonsense" },
             ],
             "threads": [],
-            "services": [{ "id": "s1", "name": "Cloud (Fly)", "provider": "fly" }, { "name": "no id" }, { "id": "s2", "provider": "fly" }],
         }));
         assert!(list.runner("m").unwrap().runner_box.is_none());
         let b1 = list.runner("b1").unwrap().runner_box.clone().unwrap();
@@ -1078,32 +992,11 @@ mod tests {
             "",
             "a box it can't read is still a box, with nothing to say"
         );
-        assert_eq!(
-            list.services,
-            vec![
-                VirtualRunner {
-                    id: "s1".into(),
-                    name: "Cloud (Fly)".into(),
-                    provider: "fly".into()
-                },
-                VirtualRunner {
-                    id: "s2".into(),
-                    name: "s2".into(),
-                    provider: "fly".into()
-                }
-            ]
-        );
         let machines: Vec<&str> = list.machines().map(|r| r.id.as_str()).collect();
         assert_eq!(
             machines,
             vec!["m"],
             "a box's runner is never a machine to pick"
-        );
-        assert!(
-            decode_remote_threads(&json!({ "runners": [], "threads": [] }))
-                .services
-                .is_empty(),
-            "an older runner sends none"
         );
     }
 
@@ -1118,89 +1011,5 @@ mod tests {
         assert!(b("awake", Some(TokenNeed::Dead)).needs_token());
         assert!(b("asleep", Some(TokenNeed::None)).needs_token());
         assert!(!b("awake", None).needs_token());
-    }
-    // The in-thread token card (Mike's "option C", 17 Nov): what it says,
-    // and the third way only when this Mac's login of that email has a
-    // year-long token.
-    #[test]
-    fn the_token_card_says_whose_token_and_offers_this_macs_only_when_there_is_one() {
-        use crate::logins::{Account, RunnerLogins, YearToken};
-        let logins = RunnerLogins {
-            accounts: vec![
-                Account {
-                    id: "claude-main".into(),
-                    provider: "claude".into(),
-                    email: Some("Mike@Example.com".into()),
-                    year_token: Some(YearToken { made_at: None }),
-                    ..Default::default()
-                },
-                Account {
-                    id: "claude-2".into(),
-                    provider: "claude".into(),
-                    email: Some("work@example.com".into()),
-                    ..Default::default()
-                },
-                Account {
-                    id: "codex-main".into(),
-                    provider: "codex".into(),
-                    email: Some("codex@example.com".into()),
-                    year_token: Some(YearToken { made_at: None }),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        let need = |state: &str, token: Option<TokenNeed>, login: &str| RunnerBox {
-            state: state.into(),
-            token,
-            login: Some(login.into()),
-            ..Default::default()
-        };
-        let none = token_card(
-            &need("needsToken", Some(TokenNeed::None), "mike@example.com"),
-            &logins,
-        )
-        .unwrap();
-        assert_eq!(none.text, "mike@example.com needs a cloud token");
-        assert_eq!(none.login, "mike@example.com");
-        assert!(!none.dead);
-        assert_eq!(
-            none.mac_account.as_deref(),
-            Some("claude-main"),
-            "an email is matched whatever its case"
-        );
-        let dead = token_card(
-            &need("awake", Some(TokenNeed::Dead), "work@example.com"),
-            &logins,
-        )
-        .unwrap();
-        assert_eq!(dead.text, "Claude refused work@example.com's cloud token");
-        assert!(dead.dead);
-        assert_eq!(
-            dead.mac_account, None,
-            "no year-long token on this Mac for that login"
-        );
-        assert_eq!(
-            token_card(
-                &need("needsToken", Some(TokenNeed::None), "codex@example.com"),
-                &logins
-            )
-            .unwrap()
-            .mac_account,
-            None,
-            "only a Claude login's token"
-        );
-        assert!(
-            token_card(&need("awake", None, "mike@example.com"), &logins).is_none(),
-            "no card once it has one"
-        );
-        let nameless = RunnerBox {
-            state: "needsToken".into(),
-            ..Default::default()
-        };
-        assert!(
-            token_card(&nameless, &logins).is_none(),
-            "nothing to make a token for without its login"
-        );
     }
 }

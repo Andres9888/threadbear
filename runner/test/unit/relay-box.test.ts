@@ -1,9 +1,8 @@
 // Virtual runner threads through the relay (relay.ts):
 // 1. Deleting an archived virtual-runner thread calls the backend
 //    (boxes:deleteThread), gated on API 119; another Mac's is still deleted there.
-// 2. A virtual-runner thread is named after its virtual runner ("Cloud (Fly)")
-//    rather than its machine id, and offers this Mac's login its cloud token
-//    is for, with that login's models.
+// 2. A virtual-runner thread offers this Mac's login its cloud token is for,
+//    with that login's models.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Relay } from '../../src/relay.ts';
@@ -54,7 +53,6 @@ function makeRelay(opts: { box: boolean; login?: string; apiVersion?: number; de
         archivedAt: at,
       },
     ],
-    services: [{ id: 's1', name: 'Cloud (Fly)', provider: 'fly' }],
   };
   const asked: string[] = [];
   const relay = new Relay({
@@ -137,11 +135,6 @@ test("another Mac's thread still offers that Mac's own logins", async () => {
   await relay.logins(BOX);
   assert.ok(asked.includes(`relay:remoteAccounts:${BOX}`));
   assert.ok(!asked.includes(`relay:remoteAccounts:${MAC}`));
-});
-
-test("a box's thread is named after its virtual runner where the relay names it", async () => {
-  const { relay } = makeRelay({ box: true });
-  await assert.rejects(relay.call(T, 'threads.update', { threadId: T, cwd: '/elsewhere' }), /Do it on Cloud \(Fly\)\./);
 });
 
 test('a healthy secondary-login box (no token warning) keeps its login through ThreadIndex into Relay.logins', async () => {

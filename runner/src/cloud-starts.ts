@@ -16,7 +16,7 @@ import type { ImageRef, PermissionMode, ThreadSummary } from './protocol.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { changedFiles, repoTop } from './move-git.ts';
 import { untrustedGit } from './safe-git.ts';
-import { repoOf, type Repo } from './virtual-runners.ts';
+import { repoOf, type Repo } from './clone-repo.ts';
 
 type Login = { provider: string; email: string; title: string };
 /** One queued message as Cloud is given it, under the id it has here, still held to what it was here. */

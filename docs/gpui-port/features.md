@@ -514,13 +514,11 @@ Size is `none` throughout: the planning docs don't size these, and work the app 
 
 | ID | Feature | What it does | How in GPUI | Route | Size | Swift |
 |---|---|---|---|---|---|---|
-| `planned.cloud.sandboxes` | Cloud sandboxes | Runner in a throwaway VM, shown as a remote peer | Built as virtual runners (the `virtual.*` rows): one Runs on entry per virtual runner, never a box per thread in the runner lists. | build | none | none |
-| `virtual.runs-on` | Virtual runners in Runs on | A thread started on a machine of its own in the cloud (docs/virtual-runners.md) | After the machines, one entry per virtual runner (`services`), its folder and login this Mac's, sent with `serviceId`; a box's runner is never listed as a machine (`new_thread.rs`, `remote.rs`). GPUI only: the Swift app is frozen. | build | S | none |
+| `planned.cloud.sandboxes` | Cloud sandboxes | Runner in a throwaway VM, shown as a remote peer | Built as virtual runners and taken out of the app on 28 Dec 2026 for one shared machine (the `cloud.*` rows). | build | none | none |
 | `virtual.rows` | A box thread's row | Starting a machine, Waking, Asleep, Needs a cloud token | `sidebar.rs box_trailing` in core; needing a token takes the needs-you dot (`dress_box`). | build | S | none |
-| `virtual.token-card` | The token card | Make one, Paste a token, or this Mac's year-long token, in the thread | On the composer, as the limit box is (`token_card.rs`). | build | M | none |
 | `cloud.runs-on` | Cloud in Runs on | The owner's one machine in the cloud (docs/cloud-runner.md), offered before it's set up | After the machines, with Set up… until it's ready, from `cloudRunner.state`; sent as `threads.create` with `cloud: true` (`new_thread.rs`, `cloud_card.rs`). GPUI only: the Swift app is frozen. | build | S | none |
 | `cloud.setup` | Cloud's setup window | Connect Fly, who pays, this Mac's Claude logins and making the machine, from Set up… in Runs on | A dialog with its steps down the left; its words and buttons are `core/src/cloud.rs`'s `setup` (`cloud_setup.rs`). | build | M | none |
-| `cloud.card` | The Cloud card | How the setup's going, GitHub's code, and a way back to this Mac, in the thread that waits for it | On the composer, as the token card is; its words and buttons are `core/src/cloud.rs`'s (`cloud_card.rs`). | build | M | none |
+| `cloud.card` | The Cloud card | How the setup's going, GitHub's code, and a way back to this Mac, in the thread that waits for it | On the composer, as the limit box is; its words and buttons are `core/src/cloud.rs`'s (`cloud_card.rs`). | build | M | none |
 | `cloud.moved` | A thread that's gone to Cloud | The one there takes the place of the one held here | Read behind the open one, then swapped, its message box handed over (`follow_moved`). | build | S | none |
 | `cloud.settings` | Cloud in Settings | How it is, who pays, and Delete Cloud | `settings_window/cloud.rs`, while there is one. | build | S | none |
 | `planned.schedule.anyrunner` | Any-runner schedules | First runner to reach it claims the run | A "no runner" option in `schedule.editor` (not confirmed as built). | build | none | none |

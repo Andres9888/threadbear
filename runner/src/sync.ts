@@ -754,8 +754,6 @@ export function validStarredModelKey(key: unknown): key is string {
   const sep = key.indexOf(':');
   return sep > 0 && sep < key.length - 1;
 }
-// Virtual runners from the Mac (docs/virtual-runners.md, slice 5): boxes:runnerServices to watch, startThread with cwd, cloud tokens' states.
-const VIRTUAL_RUNNERS_API_VERSION = 94;
 const CLOUD_HOST_API_VERSION = 176;
 // Moving a thread to another runner (convex/moves.ts).
 const MOVES_API_VERSION = 64;
@@ -1226,9 +1224,6 @@ export type SyncDeps = {
   // Whether the Mac app is connected, so the other runners' threads are
   // watched only while something shows them (thread-index.ts).
   appConnected?: () => boolean;
-  // Whether the virtualRunners experiment is on (experiments.ts): the virtual
-  // runners are watched for the app's Runs on only then (RemoteThreads.services).
-  virtualRunners?: () => boolean;
   // Where the sync keeps what it has sent once and for all (the full history
   // backfill), per deployment. Tests leave it out and get a backfill each start.
   statePath?: string;
@@ -2743,7 +2738,6 @@ export class ConvexSync {
         takesTurnStart: () => (this.backendApiVersion ?? 0) >= TURN_START_API_VERSION,
         takesSince: () => (this.backendApiVersion ?? 0) >= INDEX_SINCE_API_VERSION,
         takesOrder: () => (this.backendApiVersion ?? 0) >= RUNNER_ORDER_API_VERSION,
-        takesServices: () => this.virtualRunnersReady(),
         seed: () => {
           const file = deps.cachePath;
           const url = deps.config.url;
@@ -3873,17 +3867,6 @@ export class ConvexSync {
   // asks the main Mac (create_thread on another runner files a request).
   ownerKey(): boolean {
     return Boolean(this.deps.key) && !this.deps.key!.startsWith('tbr_') && !this.deps.key!.startsWith('tbb_');
-  }
-
-  /** The settings changed (an experiment switched): the sidebar's watch takes in what it now may (thread-index.ts refresh). */
-  refreshIndex(): void {
-    this.index?.refresh();
-  }
-
-  // Virtual runners from the Mac (virtual-runners.ts): the experiment on, the
-  // main Mac's key, and a backend that has them.
-  virtualRunnersReady(): boolean {
-    return !this.off && this.ownerKey() && (this.deps.virtualRunners?.() ?? false) && (this.backendApiVersion ?? 0) >= VIRTUAL_RUNNERS_API_VERSION;
   }
 
   /** Setting up the owner's cloud runner (cloud-runner.ts): the main Mac's key, and a backend that can make one. */
