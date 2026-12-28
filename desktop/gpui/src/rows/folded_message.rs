@@ -23,7 +23,7 @@ use threadbear_core::reducer::{Row, UserMessage};
 impl ThreadPane {
     /// The message folds here: a schedule's or another thread's, and not the
     /// one the thread opened with.
-    pub(super) fn message_folds(&self, row: &Row, message: &UserMessage) -> bool {
+    pub(crate) fn message_folds(&self, row: &Row, message: &UserMessage) -> bool {
         message.folds() && self.feed.model().opening_message() != Some(row.id.as_str())
     }
 

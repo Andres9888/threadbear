@@ -12,7 +12,7 @@ mod lab_review;
 pub(crate) mod list;
 pub(crate) mod markdown;
 mod note;
-mod parts;
+pub(crate) mod parts;
 mod person_wait;
 mod review_note;
 pub(crate) use markdown::reading_style;
@@ -37,7 +37,6 @@ use threadbear_core::reducer::{
     cost_text, duration, short_tokens, AgentHeader, Pending, PlanEntry, PlanStatus, PlanSummary,
     Row, RowContent, TextItem, TurnCompletion, TurnErrorKind, TurnOutcome, TurnTokens, UserMessage,
 };
-use threadbear_core::seek::{Seek, Stopped};
 
 /// A `thread:` link was clicked: the app opens that thread.
 pub struct OpenThreadRequest(pub String);
@@ -93,8 +92,11 @@ pub(crate) struct RowsState {
     /// Where to go once older pages have brought its row in: the pane is new
     /// each time a thread opens, with only the newest page.
     pub(crate) pending_place: Option<Place>,
-    /// It stopped short of the event it was going to, for the app to say.
-    pub(crate) seek_stopped: Option<Stopped>,
+    /// The message a search opened the thread at, or why it isn't at it
+    /// (thread/found.rs).
+    pub(crate) opened_at: Option<crate::thread::found::OpenedAt>,
+    /// Go to latest is up: the end is out of view of a message opened so.
+    pub(crate) latest_shown: bool,
     /// The row just put at the top of the view is to sit a third of the way
     /// down it, a frame from now (`ThreadPane::show_step`).
     pub(crate) lower_top_row: bool,
@@ -120,8 +122,19 @@ pub struct ScrollMemory {
 pub(crate) enum Place {
     /// Where it was being read.
     Read(ScrollMemory),
-    /// An event search found (`ThreadPane::open_at`).
-    Event(Seek),
+    /// A message a search found (`ThreadPane::open_at`).
+    Event(crate::thread::found::Sought),
+}
+
+impl Place {
+    /// For a transcript read again, whose older pages all have to come again:
+    /// an event's page count starts over.
+    pub(crate) fn started_over(self) -> Self {
+        match self {
+            Place::Event(sought) => Place::Event(sought.started_over()),
+            read @ Place::Read(_) => read,
+        }
+    }
 }
 
 static SCROLL_MEMORY: LazyLock<Mutex<HashMap<String, ScrollMemory>>> =
@@ -363,6 +376,8 @@ impl ThreadPane {
             // The row with the find bar's picked match (thread/find.rs).
             .children(self.find_rail(&row.id, cx))
             .child(body)
+            // The message a search opened the thread at (thread/found.rs).
+            .children(self.found_mark(&row, cx))
             .context_menu(move |menu, window, cx| {
                 // An open tool or thinking row says Collapse, as a group does.
                 let open = weak
@@ -617,21 +632,30 @@ impl ThreadPane {
         cx: &mut Context<Self>,
     ) -> SelectableText {
         let links = threadbear_core::chips::web_links(&text);
-        let words = SelectableText::new(id, text);
-        if links.is_empty() {
-            return words;
-        }
-        let (weak, row_id) = (cx.weak_entity(), row_id.to_owned());
-        words.links(
-            links,
-            style::link_text(cx),
-            move |url, event, window, cx| {
+        let marks = self.found_marks(row_id, &text, cx);
+        let mut words = SelectableText::new(id, text);
+        let link_colour = style::link_text(cx);
+        if !links.is_empty() {
+            let (weak, row_id) = (cx.weak_entity(), row_id.to_owned());
+            words = words.links(links.clone(), link_colour, move |url, event, window, cx| {
                 let command = event.modifiers.secondary(cx);
                 let _ = weak.update(cx, |this, cx| {
                     this.follow_link(&url, &row_id, command, window, cx)
                 });
-            },
-        )
+            });
+        }
+        if marks.is_empty() {
+            return words;
+        }
+        // The links' colour again, as highlights take the place of it.
+        let links = links.into_iter().map(|r| {
+            let colour = HighlightStyle {
+                color: Some(link_colour),
+                ..Default::default()
+            };
+            (r, colour)
+        });
+        words.highlights(combine_highlights(links, marks).collect::<Vec<_>>())
     }
 
     /// A message just sent lifting off the composer into the thread: Return

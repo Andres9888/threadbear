@@ -95,6 +95,7 @@ mod icons;
 mod inbox_priority;
 mod inbox_tasks;
 mod input_probe;
+mod inside_threads;
 mod installed;
 mod key_hints;
 mod left_bar;

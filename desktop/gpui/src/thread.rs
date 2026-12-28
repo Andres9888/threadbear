@@ -2,6 +2,7 @@
 // its cards and the composer. Reads the newest page of events, then subscribes
 // from the last of them, as the Mac app's ThreadSession does.
 mod find;
+pub(crate) mod found;
 
 use crate::composer::Composer;
 use crate::rows::list::{transcript_list, TranscriptList};
@@ -26,7 +27,7 @@ use threadbear_core::reducer::{
     BackgroundTask, Event, EventsPage, FeedAction, ImageRef, PendingMessage, Row, RowContent,
     ThreadFeed, TranscriptChange, TranscriptModel,
 };
-use threadbear_core::seek::{Next as SeekNext, Seek, Stopped};
+use threadbear_core::seek::Stopped;
 use threadbear_core::thread_load::{Event as LoadEvent, Then as LoadThen, ThreadLoad, View};
 
 /// Streamed text arrives faster than it's worth drawing: flushed at most this
@@ -892,7 +893,8 @@ impl ThreadPane {
                 // A place still being paged back to wins: the page on its way
                 // to it is let go with the old rows (older_pages.rs), so
                 // paging back starts again from the new ones.
-                let place = this.rows.pending_place.take().or_else(|| {
+                let place = this.rows.pending_place.take();
+                let place = place.map(crate::rows::Place::started_over).or_else(|| {
                     this.load
                         .is_shown()
                         .then(|| crate::rows::Place::Read(this.capture_memory(cx)))
@@ -994,7 +996,7 @@ impl ThreadPane {
     /// front of Mike, so news to it doesn't mark it read, and the zoom it was
     /// measured at, so its rows are measured again if that's changed.
     pub(crate) fn set_kept(&mut self, cx: &mut Context<Self>) {
-        self.set_behind(true);
+        self.set_behind(true, cx);
         self.kept_zoom = Some(crate::style::layout_key());
         // Older pages paged in while it was read go, as Swift's sessions
         // do once hidden: it's kept for coming back to the end of it, and
@@ -1005,13 +1007,10 @@ impl ThreadPane {
     /// Whether it's out of sight behind another. An event it was still on its
     /// way to is let go as it goes: got to out of sight, or as it's shown
     /// again, it would move a thread opened again to read its end.
-    pub(crate) fn set_behind(&mut self, behind: bool) {
+    pub(crate) fn set_behind(&mut self, behind: bool, cx: &mut Context<Self>) {
         self.behind = behind;
         if behind {
-            self.rows.seek_stopped = None;
-            if matches!(self.rows.pending_place, Some(crate::rows::Place::Event(_))) {
-                self.rows.pending_place = None;
-            }
+            self.leave_found(cx);
         }
     }
 
@@ -2093,6 +2092,7 @@ impl ThreadPane {
                 cx,
             ))
             .children(self.asks_card_visibility_watch(cx))
+            .children(self.found_overlay(cx))
             // A small spinner in the middle of where the transcript
             // will be, and no words, from the moment it's opened
             // (DetailView's `ProgressView().controlSize(.small)`
@@ -2208,55 +2208,9 @@ impl ThreadPane {
     /// Goes to a place, or with none, to where the thread was last read.
     fn go_to_place(&mut self, place: Option<crate::rows::Place>, cx: &mut Context<Self>) {
         match place {
-            Some(crate::rows::Place::Event(seek)) => self.go_to_event(seek, cx),
+            Some(crate::rows::Place::Event(sought)) => self.go_to_event(sought, cx),
             Some(crate::rows::Place::Read(memory)) => self.restore_memory(Some(memory), cx),
             None => self.restore_memory(None, cx),
-        }
-    }
-
-    /// Goes to the event at `seq`, which search found: its row a third of the
-    /// way down the view and lit for a moment, with the group it's folded
-    /// into opened. One from before what the pane has waits for the older
-    /// pages to bring it in, and one asked for as the thread opens for its
-    /// first page. One it doesn't get to leaves the view where it is and
-    /// `seek_state` saying why; asked again, it goes on. An event with no row
-    /// of its own is the row before it (`TranscriptModel::row_at`).
-    pub(crate) fn open_at(&mut self, seq: i64, cx: &mut Context<Self>) {
-        self.go_to_event(Seek::new(seq), cx);
-    }
-
-    fn go_to_event(&mut self, seek: Seek, cx: &mut Context<Self>) {
-        self.rows.seek_stopped = None;
-        self.rows.pending_place = Some(crate::rows::Place::Event(seek));
-        if !self.load.is_shown() {
-            return;
-        }
-        match seek.next(self.feed.model().first_seq(), self.has_more_above()) {
-            SeekNext::Page => self.load_older(cx),
-            SeekNext::Stop => self.stop_seeking(Stopped::Further, cx),
-            SeekNext::Show => {
-                self.rows.pending_place = None;
-                if let Some((step, group)) = self.feed.model().row_at(seek.seq) {
-                    self.show_step(step, group, cx);
-                }
-            }
-        }
-    }
-
-    /// Gives up the place it was paging back to, saying why if it's an event.
-    fn stop_seeking(&mut self, why: Stopped, cx: &mut Context<Self>) {
-        if let Some(crate::rows::Place::Event(_)) = self.rows.pending_place.take() {
-            self.rows.seek_stopped = Some(why);
-            cx.notify();
-        }
-    }
-
-    /// Where opening it at an event has got to: "finding" it, or why it
-    /// stopped short. None once it's there, or when it wasn't asked.
-    pub(crate) fn seek_state(&self) -> Option<&'static str> {
-        match self.rows.pending_place {
-            Some(crate::rows::Place::Event(_)) => Some("finding"),
-            _ => self.rows.seek_stopped.map(Stopped::name),
         }
     }
 
@@ -2331,10 +2285,10 @@ impl ThreadPane {
             Some(_) => OlderAnswer::Arrived,
         };
         let then = self.older.answered(ask, answer);
-        if let (OlderThen::Skip | OlderThen::Prepend, Some(crate::rows::Place::Event(seek))) =
+        if let (OlderThen::Skip | OlderThen::Prepend, Some(crate::rows::Place::Event(sought))) =
             (then, &mut self.rows.pending_place)
         {
-            seek.page_read();
+            sought.seek.page_read();
         }
         match (then, page) {
             // Try again a few times, further apart each time.
@@ -2410,6 +2364,7 @@ impl ThreadPane {
         }
         self.keep_outbox(cx);
         self.find_rows_changed(cx);
+        self.stopped_short_no_more(cx);
         cx.notify();
         // Keeps paging if the place's row isn't here yet (`go_to_place`).
         self.load_older_if_wanted(cx);
@@ -2481,25 +2436,39 @@ impl ThreadPane {
     /// Opens the group a row is folded into, scrolls to the row and lights it
     /// up for a moment.
     fn show_step(&mut self, step: String, group: Option<String>, cx: &mut Context<Self>) {
-        if let Some(group) = group {
-            let closed = self
-                .feed
-                .model()
-                .row(&group)
-                .is_some_and(|r| matches!(&r.content, RowContent::Group(g) if !g.is_expanded));
-            if closed {
-                let change = self.feed.set_expanded(&group, true);
-                self.apply(change, cx);
-            }
-        }
-        // A third of the way down the view, not at its very top, so what led
-        // up to the step is in sight too (`openThreadLink`).
-        if let Some(index) = self.feed.model().index_of(&step) {
-            self.scroller
-                .update(cx, |s, cx| s.scroll_to_row(index, px(0.), cx));
-            self.rows.lower_top_row = true;
+        self.open_group(group, cx);
+        if self.scroll_to_step(&step, cx) {
             self.light_row(step, cx);
         }
+    }
+
+    /// Opens the group a row is folded into, if it is: it's no row till then.
+    fn open_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
+        let Some(group) = group else {
+            return;
+        };
+        let closed = self
+            .feed
+            .model()
+            .row(&group)
+            .is_some_and(|r| matches!(&r.content, RowContent::Group(g) if !g.is_expanded));
+        if closed {
+            let change = self.feed.set_expanded(&group, true);
+            self.apply(change, cx);
+        }
+    }
+
+    /// Puts a row a third of the way down the view, not at its very top, so
+    /// what led up to it is in sight too (`openThreadLink`). Whether there
+    /// was a row to go to.
+    fn scroll_to_step(&mut self, step: &str, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.feed.model().index_of(step) else {
+            return false;
+        };
+        self.scroller
+            .update(cx, |s, cx| s.scroll_to_row(index, px(0.), cx));
+        self.rows.lower_top_row = true;
+        true
     }
 
     /// Brings a row into view a third of the way down and lights it up, as a
@@ -2756,7 +2725,7 @@ impl ThreadPane {
             c.map(|c| json!({ "seq": c.seq, "count": c.ends.len() }))
         };
         let loose_ends = json!({ "summary": ends(self.summary.loose_ends_check().as_ref()), "transcript": ends(self.feed.model().loose_ends()) });
-        json!({ "threadId": self.summary.id, "state": self.load_state(), "error": self.error, "looking": self.looking_words(), "atBottom": scroller.at_bottom(), "hasMoreAbove": self.has_more_above(), "spinner": self.load.view() == View::Spinner, "timing": self.timing_json(), "looseEnds": loose_ends, "threadFind": self.find_dump(), "lit": self.rows.lit_row, "seek": self.seek_state(), "rows": rows })
+        json!({ "threadId": self.summary.id, "state": self.load_state(), "error": self.error, "looking": self.looking_words(), "atBottom": scroller.at_bottom(), "hasMoreAbove": self.has_more_above(), "spinner": self.load.view() == View::Spinner, "timing": self.timing_json(), "looseEnds": loose_ends, "threadFind": self.find_dump(), "lit": self.rows.lit_row, "seek": self.seek_state(), "found": self.found_dump(), "rows": rows })
     }
 
     /// The Swift dump's names, a failure with its message.
@@ -2955,11 +2924,15 @@ impl Render for ThreadPane {
         // Drawn this frame with the step at the top, so the rows above it have
         // their heights by the next.
         if std::mem::take(&mut self.rows.lower_top_row) {
-            let scroller = self.scroller.clone();
-            window.on_next_frame(move |_, cx| {
+            let (scroller, pane) = (self.scroller.clone(), cx.weak_entity());
+            window.on_next_frame(move |window, cx| {
                 scroller.update(cx, |s, cx| {
                     let down = s.viewport().size.height / 3.;
                     s.back_up(down, cx);
+                });
+                // Then to the words searched for, if they're further down it.
+                window.on_next_frame(move |_, cx| {
+                    pane.update(cx, |this, cx| this.reveal_found_words(cx)).ok();
                 });
             });
         }

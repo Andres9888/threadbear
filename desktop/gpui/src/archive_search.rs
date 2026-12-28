@@ -79,13 +79,13 @@ impl ArchivePage {
 }
 
 /// The amber behind a search's words, as a highlighter would mark them.
-fn mark_colour(cx: &App) -> Hsla {
+pub(crate) fn mark_colour(cx: &App) -> Hsla {
     let a = if cx.theme().is_dark() { 0.32 } else { 0.4 };
     hsla(42. / 360., 0.9, 0.55, a)
 }
 
 /// `text` with the search's words marked.
-fn marked_text(text: &str, query: &str, fg: Hsla, cx: &App) -> StyledText {
+pub(crate) fn marked_text(text: &str, query: &str, fg: Hsla, cx: &App) -> StyledText {
     let bg = mark_colour(cx);
     let marks = core::marks(text, query)
         .into_iter()
@@ -885,6 +885,8 @@ impl Threadbear {
             Vec::new()
         };
         let own: HashSet<&str> = own_ids.iter().map(String::as_str).collect();
+        let inside = self.inside_threads(&own, cx);
+        let own = Self::listed_above_archive(&own, &inside);
         let hits = if shown && self.archive.asking.is_none() {
             self.archive_hits_for(&query, &own)
         } else {

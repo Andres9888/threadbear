@@ -7,13 +7,14 @@
 // slow thing with no optimistic state, deleting a chat, shows a spinner in its
 // place and stops taking clicks until it lands.
 use crate::app::Threadbear;
+use crate::inside_threads::{self, Inside};
 use crate::section_drag::{DragSurface, HeadingDrag};
 use crate::shell::SidebarMode;
 use crate::spinner::Spinner;
 use crate::{call, icons, now_ms, style};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::dialog::DialogButtonProps;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Enter, Input, InputState, MoveDown};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -156,14 +157,18 @@ impl Threadbear {
                 self.with_group(&t.id, nesting.as_deref(), &mut out);
             }
         }
-        // Then the archive's sessions, as drawn under them (archive_search.rs).
+        // Then those with the words said in them (inside_threads.rs) and the
+        // archive's sessions (archive_search.rs), as drawn under them.
         if searching {
             let sections = self.shown_sections(cx, now);
             let own: HashSet<&str> = sections
                 .iter()
                 .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
                 .collect();
-            out.extend(self.archive_arrow_keys(&own, cx));
+            let inside = self.inside_threads(&own, cx);
+            out.extend(self.inside_threads_order(&own, cx));
+            let listed = Self::listed_above_archive(&own, &inside);
+            out.extend(self.archive_arrow_keys(&listed, cx));
         }
         out
     }
@@ -198,11 +203,32 @@ impl Threadbear {
         }
         // It comes in from the way the list was walked (open_motion.rs).
         self.opening.next = Some(crate::open_motion::Opening::Step(step.signum()));
-        self.open(next.clone(), window, cx);
+        self.open_found(&next, window, cx);
         // Opening puts the cursor in the thread's box; the arrows keep it here.
         window.focus(&self.sidebar.focus, cx);
         crate::web_panels::keyboard_to_app(window);
         self.reveal_row(&next, cx);
+    }
+
+    /// Return in the search: the first thread it found opens, as a click on
+    /// its row does.
+    fn open_first_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = self.arrow_order(cx).into_iter().next() else {
+            return;
+        };
+        if first.starts_with("archive:") {
+            self.step_to_archive(&first, window, cx);
+        } else {
+            self.open_found(&first, window, cx);
+        }
+    }
+
+    /// Opens a listed thread: one found by what was said in it, there.
+    fn open_found(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.inside_threads_hit(id, cx) {
+            Some(hit) => self.open_inside_thread(&hit, window, cx),
+            None => self.open(id.to_owned(), window, cx),
+        }
     }
 
     /// Esc in the Threads panel: the Scheduled, Projects or Librarian view
@@ -639,7 +665,7 @@ pub(crate) struct SidebarState {
     was_folded: HashSet<&'static str>,
     /// The selection's highlight is sliding to the open row this frame, so
     /// the row leaves its own off (row_motion.rs `selection`).
-    selection_sliding: bool,
+    pub(crate) selection_sliding: bool,
     pub(crate) scroll: ScrollHandle,
     /// The Threads panel's keyboard: a click in it takes it, and then the
     /// arrows move through the threads and Esc goes back to the Inbox
@@ -2521,17 +2547,31 @@ impl Threadbear {
             .child(motion.selection_marker(p.selected, CORNER))
             .child(far.marker());
         let loaded = self.sidebar.loaded;
+        // Those found by name, and under them those by what was said.
+        let own: HashSet<&str> = sections
+            .iter()
+            .filter(|_| searching)
+            .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
+            .collect();
+        let inside = if searching {
+            self.inside_threads(&own, cx)
+        } else {
+            Inside::Nothing
+        };
         if !loaded {
             list = list.child(render_loading_rows(&p));
         } else if searching && sections.iter().all(|s| s.rows.is_empty()) {
-            list = list.child(
-                div()
-                    .pl(px(LEADING))
-                    .pt(px(10.))
-                    .text_size(px(style::size::SIDEBAR_PREVIEW))
-                    .text_color(p.secondary)
-                    .child("No threads match."),
-            );
+            // Not while something said in one may match, or does.
+            list = list.when(!inside.shows(), |list| {
+                list.child(
+                    div()
+                        .pl(px(LEADING))
+                        .pt(px(10.))
+                        .text_size(px(style::size::SIDEBAR_PREVIEW))
+                        .text_color(p.secondary)
+                        .child("No threads match."),
+                )
+            });
         } else {
             let visible_count = sections
                 .iter()
@@ -2745,14 +2785,20 @@ impl Threadbear {
         if loaded && !searching && heading_order.is_empty() {
             list = list.child(self.render_no_sections_note(p.secondary));
         }
-        // Agent Archive's sessions with the words, after the app's own
-        // (archive_search.rs).
+        // The threads with the words said in them (inside_threads.rs), then
+        // Agent Archive's sessions with them (archive_search.rs), without the
+        // threads listed above.
         if loaded && searching {
-            let own: HashSet<&str> = sections
-                .iter()
-                .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
-                .collect();
-            for (key, row) in self.render_archive_rows(&own, &p, cx) {
+            if inside.shows() {
+                let (key, title) = inside_threads::HEADING;
+                heading_order.push((key, title, false));
+            }
+            for (key, row) in self.render_inside_threads(&inside, &p, cx) {
+                list = list.child(motion.row(&key, row));
+                drawn.push(key);
+            }
+            let listed = Self::listed_above_archive(&own, &inside);
+            for (key, row) in self.render_archive_rows(&listed, &p, cx) {
                 if key == "heading:archive" {
                     heading_order.push(("archive", "Agent Archive", false));
                 }
@@ -2949,7 +2995,7 @@ impl Threadbear {
         }
     }
 
-    fn render_search(&mut self, p: &Palette, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_search(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         use threadbear_core::shortcuts::ShortcutCommand as C;
         // A field, not a row: a lighter fill and a hairline (`SearchField`).
         // The glass and the prompt sit on the same columns as a button row's
@@ -2963,6 +3009,20 @@ impl Threadbear {
         };
         h_flex()
             .id("search-field")
+            // Down goes from the words into what they found, and Return
+            // opens the first of it.
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if !this.search.read(cx).value().trim().is_empty() {
+                    cx.stop_propagation();
+                    this.step_thread(1, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                if !this.search.read(cx).value().trim().is_empty() {
+                    cx.stop_propagation();
+                    this.open_first_found(window, cx);
+                }
+            }))
             .relative()
             .tip(tip)
             .flex_1()
@@ -3837,6 +3897,32 @@ impl Threadbear {
         )
     }
 
+    /// A thread's tile, with its project's picture or its machine's icon.
+    pub(crate) fn render_row_tile(
+        &self,
+        t: &ThreadSummary,
+        look: &RowLook,
+        behind: Hsla,
+        tile_size: f32,
+        p: &Palette,
+    ) -> impl IntoElement {
+        let project_icon = t
+            .projects
+            .as_ref()
+            .and_then(|ps| ps.first())
+            .and_then(|first| self.sidebar.project_icons.get(&first.id));
+        // Another runner's thread with no project shows its machine's icon
+        // where the folder would be (`ProjectTiles.runnerIcon`) and its name
+        // in the tile's tooltip, faded when that machine's offline
+        // (`ThreadRowView.body`).
+        let runner_tile = t
+            .runner_id
+            .as_deref()
+            .filter(|_| t.projects.as_ref().is_none_or(|ps| ps.is_empty()))
+            .map(|id| (self.runner_icon_symbol(Some(id)), self.runner_place_of(id)));
+        render_tile(t, look, behind, project_icon, runner_tile, tile_size, p)
+    }
+
     /// `ThreadRowView`: tile, title, place line, status or hover buttons.
     /// `nest`: as the head of a group of nested threads, or one of them.
     #[expect(
@@ -3927,26 +4013,10 @@ impl Threadbear {
         } else {
             p.tile_ring
         };
-        let project_icon = t
-            .projects
-            .as_ref()
-            .and_then(|ps| ps.first())
-            .and_then(|first| self.sidebar.project_icons.get(&first.id));
-        // Another runner's thread with no project shows its machine's icon
-        // where the folder would be (`ProjectTiles.runnerIcon`) and its name
-        // in the tile's tooltip, faded when that machine's offline
-        // (`ThreadRowView.body`).
-        let runner_tile = t
-            .runner_id
-            .as_deref()
-            .filter(|_| t.projects.as_ref().is_none_or(|ps| ps.is_empty()))
-            .map(|id| (self.runner_icon_symbol(Some(id)), self.runner_place_of(id)));
-        let tile = render_tile(
+        let tile = self.render_row_tile(
             t,
             &look,
             behind,
-            project_icon,
-            runner_tile,
             if nested_row { NEST_TILE } else { TILE },
             p,
         );
@@ -3998,12 +4068,15 @@ impl Threadbear {
             .text_color(fg)
             .when(look.emphasised, |s| s.font_semibold())
             // Fades over to a new name, as the agent names a new thread (open_motion.rs).
-            .child(crate::open_motion::title(
-                &t.id,
-                &format!("row-{section}"),
-                title.into(),
-                cx.reduce_motion(),
-            ));
+            .child(match self.marked_name(&title, fg, cx) {
+                Some(marked) => marked.into_any_element(),
+                None => crate::open_motion::title(
+                    &t.id,
+                    &format!("row-{section}"),
+                    title.into(),
+                    cx.reduce_motion(),
+                ),
+            });
 
         let question_colour = style::needs_you_text(cx);
         // The head of a group: its count after the place, which opens or
@@ -4644,6 +4717,16 @@ impl Threadbear {
                 (s.key, s.title, rendered_folded)
             })
             .collect();
+        if searching {
+            let own: HashSet<&str> = shown
+                .iter()
+                .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
+                .collect();
+            if self.inside_threads(&own, cx).shows() {
+                let (key, title) = inside_threads::HEADING;
+                heading_order.push((key, title, false));
+            }
+        }
         if searching
             && self.archive_on()
             && threadbear_core::archive_search::searchable(self.search.read(cx).value().trim())
@@ -5604,6 +5687,7 @@ pub(crate) fn section_symbol(key: &str) -> &'static str {
         "inbox" => "tray",
         "running" => "bolt",
         "hibernating" => "moon.zzz",
+        "inside" => "text.bubble",
         _ => "archivebox",
     }
 }
