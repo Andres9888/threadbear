@@ -13,7 +13,7 @@
 // drawing.
 use crate::inbox::fold;
 use crate::open_anything::{
-    flat, picked, score, thread_key, Catalog, Group, Item, Kind, Target, FOUND_MARK,
+    flat, picked, score, tab_for, thread_key, Catalog, Group, Item, Kind, Target, FOUND_MARK,
 };
 use serde_json::Value;
 
@@ -25,8 +25,6 @@ pub const PAUSE_MS: u64 = 700;
 pub const MAX_TEXT: usize = 500;
 /// The most threads an answer shows.
 pub const HITS_SHOWN: usize = 3;
-/// The group's heading, always the box's last.
-pub const GROUP: &str = Kind::Ask.group();
 /// The key of the librarian's own row, offered or looking.
 pub const ASK_KEY: &str = "ask";
 /// On the right of the offered row: the key that asks.
@@ -58,8 +56,10 @@ pub fn need(text: &str, groups: &[Group]) -> Need {
     if text.chars().count() < MIN_CHARS {
         return Need::No;
     }
-    // Named for what's typed: Return opens it, as it always has.
-    if picked(groups, None).is_some_and(|i| i.named > 0) {
+    // Named for what's typed, in the tab that shows: Return opens it. The
+    // start of a page's name while Threads shows is no reason to say nothing.
+    let shown = tab_for(groups, None, false);
+    if picked(groups, None).is_some_and(|i| i.named > 0 && i.kind == shown) {
         return Need::No;
     }
     let items = flat(groups);
@@ -214,6 +214,13 @@ impl Asking {
     /// Whether the row reads "Looking…".
     pub fn looking(&self) -> bool {
         matches!(self.state, State::Pausing | State::Looking { .. })
+    }
+
+    /// Whether it's looking for the words in the box or has answered: the
+    /// box shows Threads, where its rows are, if nothing better matched. The
+    /// offered row alone isn't worth going there for.
+    pub fn answering(&self) -> bool {
+        !matches!(self.state, State::Quiet | State::Offer)
     }
 
     /// The words changed: the wait is over, and an answer on its way is for
@@ -372,8 +379,9 @@ impl Asking {
             State::Failed(why) => (Vec::new(), Some(why.clone())),
         };
         Some(Group {
-            title: GROUP,
+            kind: Kind::Ask,
             items,
+            more: false,
             note,
         })
     }
@@ -427,7 +435,7 @@ pub fn pick_after(before: &[Group], selected: Option<&str>, after: &[Group]) -> 
     }
     after
         .last()
-        .filter(|g| g.title == GROUP)
+        .filter(|g| g.kind == Kind::Ask)
         .and_then(|g| g.items.first())
         .map(|i| i.key.clone())
 }
@@ -511,6 +519,11 @@ mod tests {
         let c = catalog();
         assert_eq!(need_for(&c, "usage"), Need::No, "a page named for it");
         assert_eq!(need_for(&c, "inbox"), Need::No);
+        assert_eq!(
+            need_for(&c, "usag"),
+            Need::Offer,
+            "only the start of a page's, and the box shows a thread"
+        );
         assert_eq!(need_for(&c, "inb"), Need::No, "too short to be anything");
         assert_eq!(
             need_for(&c, "upload sf office"),
@@ -583,7 +596,7 @@ mod tests {
         );
         let groups = box_for(&c, &a, "footage");
         assert_eq!(
-            groups.iter().map(|g| g.title).collect::<Vec<_>>(),
+            groups.iter().map(|g| g.title()).collect::<Vec<_>>(),
             ["Threads", "Librarian"]
         );
         assert_eq!(lines(&groups[1]), ["Ask the librarian | ⇥"]);
@@ -674,7 +687,7 @@ mod tests {
         );
         let after = box_for(&c, &a, SENTENCE);
         let found = after.last().unwrap();
-        assert_eq!(found.title, GROUP);
+        assert_eq!(found.kind, Kind::Ask);
         assert_eq!(
             found
                 .items

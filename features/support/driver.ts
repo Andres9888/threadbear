@@ -124,7 +124,9 @@ export type Dump = {
     query: string;
     /** The words the groups are for: behind `query` while a search is out. */
     matched?: string;
-    groups: { title: string; items: string[]; note?: string | null }[];
+    /** The tab showing. `groups` has every tab's entries, showing or not. */
+    tab: string;
+    groups: { title: string; showing: boolean; items: string[]; note?: string | null }[];
     /** The threads listed that something else started: the symbol in each
      *  one's icon (the sidebar's) and what hovering its row says. */
     startedBy?: { group: string; title: string; symbol: string; tip: string }[];

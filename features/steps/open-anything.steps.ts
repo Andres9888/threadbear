@@ -2,7 +2,7 @@ import { Then, When } from '@cucumber/cucumber';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 // ⌘K's box (desktop/gpui/src/open_anything.rs). The dump's `anything` has
-// each group's entries as their lines read: the title, a panel's count, then
+// each tab's entries (the librarian's too) as their lines read: the title, a panel's count, then
 // " | " and what's on the right ("Inbox | ⌘1").
 
 Then('the Open Anything box is up', async function (this: ThreadbearWorld) {
@@ -27,6 +27,16 @@ When('I press ⌘Return in the Open Anything box', async function (this: Threadb
 
 Then('the box lists {string} under {string}', async function (this: ThreadbearWorld, line: string, group: string) {
   await this.until(`"${line}" under ${group}`, (d) => d.anything?.groups.find((g) => g.title === group)?.items.includes(line));
+});
+
+// Settled: the search for what's typed is back, so an early tab isn't it.
+Then("the box's tab is {string}", async function (this: ThreadbearWorld, tab: string) {
+  await this.until(`the ${tab} tab showing in the box`, (d) => d.anything?.tab === tab && d.anything.matched === d.anything.query);
+});
+
+When("I click the box's {string} tab", async function (this: ThreadbearWorld, tab: string) {
+  const count = (await this.app.dump()).anything?.groups.find((g) => g.title === tab)?.items.length ?? 0;
+  await this.app.do({ cmd: 'click', title: `${tab}, ${count}` });
 });
 
 Then("the box's pick is {string}", async function (this: ThreadbearWorld, title: string) {
@@ -56,7 +66,7 @@ Then('the box has no mark on {string}', async function (this: ThreadbearWorld, t
 });
 
 // Describing a thread to the librarian (the rules are
-// desktop/core/src/ask_box.rs). Its group is the box's last, "Librarian":
+// desktop/core/src/ask_box.rs). Its group is the last under Threads, "Librarian":
 // one row to ask with or saying it's looking, then the threads it found, or
 // a line that can't be picked. The dump's `anything.librarian` has where
 // it's up to and what it found; the mock's `asked` what the runner heard.

@@ -170,13 +170,13 @@ Feature: Live pages
     And the right rail has no "This project's live pages" button
 
   @livepages.anything @live-pages
-  Scenario: Open Anything finds a page by its title once something is typed
+  Scenario: Open Anything finds a page by its title, in its Live pages tab
     When I press "k" with "cmd"
     Then the Open Anything box is up
-    And the box has no "Live pages" group
     When I type "rsvp" in the Open Anything box
     Then the box lists "Walk sharing RSVP | Walkies · Shared" under "Live pages"
-    When I press the down arrow until the box's pick is "Walk sharing RSVP"
+    When I click the box's "Live pages" tab
+    And I press the down arrow until the box's pick is "Walk sharing RSVP"
     And I press Return in the Open Anything box
     Then the sidebar shows the "livepages" view
     And the main panel shows the live page "Walk sharing RSVP" from "walk-rsvp.html"
@@ -187,7 +187,8 @@ Feature: Live pages
     When I open the thread "Rename the Settings tabs"
     And I press "k" with "cmd"
     And I type "release notes 0.4 preview" in the Open Anything box
-    And I press the down arrow until the box's pick is "Release notes 0.4 preview"
+    Then the box's tab is "Live pages"
+    When I press the down arrow until the box's pick is "Release notes 0.4 preview"
     And I press ⌘Return in the Open Anything box
     Then the open thread is "Rename the Settings tabs"
     And the page file "release-notes.html" is open in a tab beside the thread

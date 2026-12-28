@@ -510,8 +510,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   Turn on the activity log and create a separate file in the data folder to opt in.
   Put an `until` time in `activity/search-review.json`
   (Unix seconds) and choose the `detail` to keep in `activity/search-review.jsonl`.
-  With `counts` it records the result group and position, previous thread
-  rank, match type, query length, arrow presses and scrolling. With `titles`
+  With `counts` it records the result group and position, the open tab, previous
+  thread rank, match type, query length, arrow presses, tab changes and scrolling. With `titles`
   it adds the chosen title. With `searches` it also saves the final search
   if it's at most 120 characters. Dismissals only keep counts. These files
   stay local, outside `tb activity`. Recording stops at the deadline or

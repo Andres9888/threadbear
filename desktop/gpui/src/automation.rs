@@ -1137,10 +1137,9 @@ fn step(
             // With {"settings": true} this is the Settings window's, where its
             // list of sections has the keyboard.
             window.press(
-                if text(cmd, "dir") == "up" {
-                    "up"
-                } else {
-                    "down"
+                match text(cmd, "dir") {
+                    dir @ ("up" | "left" | "right") => dir,
+                    _ => "down",
                 },
                 cx,
             );
