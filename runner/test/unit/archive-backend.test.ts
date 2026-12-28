@@ -3022,6 +3022,14 @@ test('textMarks with `since` gives only the marks changed from then on, one that
   assert.deepEqual(await since(now), [T], 'what a move writes counts as a change');
   await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: C, fromSeq: 1, keep: true });
   assert.deepEqual((await since(now)).sort(), [T, C].sort());
+  // A mark from before 154, given its number now.
+  for (const r of await b.ctx.db.query('archiveNums').collect()) await b.ctx.db.delete('archiveNums', r._id);
+  now += 60_000;
+  await call(b.ctx, archive.nums, { key: OWNER, runnerId: LAPTOP, threadIds: [T] });
+  assert.deepEqual(await since(now), [T]);
+  now += 60_000;
+  await call(b.ctx, archive.nums, { key: OWNER, runnerId: LAPTOP, threadIds: [T] });
+  assert.deepEqual(await since(now), []);
 });
 
 test('every write to a mark says when, or a runner asking what changed would miss it', () => {

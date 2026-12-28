@@ -1292,8 +1292,12 @@ function fakeBackend(clock: { now(): number }, runners: { id: string; name: stri
       }
       if (p.request !== undefined && r.runRequestedAt === p.request) delete r.runRequestedAt;
       // As convex/sync.ts: the claim stays while the run leaves the slot due.
-      if (r.claim?.holder === holder && ((r.updatedAt === p.expectUpdatedAt && !older) || p.request !== undefined)) delete r.claim;
-      if (r.updatedAt === p.expectUpdatedAt && !older) {
+      const re = r as { postRearm?: string[]; supersededRunAt?: string };
+      const before = re.postRearm !== undefined && !re.postRearm.includes(p.expectUpdatedAt);
+      const superseded = before || re.supersededRunAt === p.lastRun.at;
+      if (before && !older) re.supersededRunAt = p.lastRun.at;
+      if (r.claim?.holder === holder && ((r.updatedAt === p.expectUpdatedAt && !older && !superseded) || p.request !== undefined)) delete r.claim;
+      if (r.updatedAt === p.expectUpdatedAt && !older && !superseded) {
         if (p.nextRunAt) r.nextRunAt = p.nextRunAt;
         else delete r.nextRunAt;
         if (p.finishedAt) r.finishedAt = p.finishedAt;
@@ -3116,5 +3120,87 @@ test('a schedule paused or deleted elsewhere during a quiet check is left as it 
   const claims = q.count('claim');
   await q.minutes(3);
   assert.deepEqual([q.sent(), q.count('claim')], [0, claims]);
+  q.sched.stop();
+});
+
+test('a check taken off while quiet runs wait is claimed and sent at its next time', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(3);
+  await q.sched.update({ scheduleId: q.sc.id, check: null });
+  await q.minutes(1);
+  assert.equal(q.sent(), 1);
+  q.sched.stop();
+});
+
+test('renamed elsewhere while quiet runs wait, none of their slots runs again', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(4);
+  const checks = q.checks();
+  const row = q.b.rows.get(q.sc.id)!;
+  row.title = 'Renamed';
+  row.updatedAt = iso(q.h.clock.now() + 1);
+  q.b.push();
+  await q.minutes(4);
+  assert.equal(q.checks(), checks + 4);
+  assert.ok(Date.parse(q.b.rows.get(q.sc.id)!.nextRunAt!) >= q.h.clock.now() - 4 * MIN, 'and its next time went in');
+  q.sched.stop();
+});
+
+test('rearmed elsewhere at a slot that quiet runs wait to tell of, it runs then', async () => {
+  const q = await quietSchedule(() => '', '*/5 * * * *');
+  await q.minutes(6);
+  const row = q.b.rows.get(q.sc.id)!;
+  const local = q.sched.list().find((s) => s.id === q.sc.id)!;
+  await q.minutes(5);
+  assert.equal(row.nextRunAt, local.nextRunAt, 'the backend is a slot behind');
+  const checks = q.checks();
+  // A one-off at the time the backend still has.
+  delete row.cron;
+  row.at = row.nextRunAt!;
+  row.updatedAt = iso(q.h.clock.now() + 1);
+  Object.assign(row, { postRearm: [row.updatedAt] });
+  q.b.push();
+  await q.minutes(2);
+  // The runner sees the rearm kept at the next rows it gets.
+  q.b.push();
+  await q.minutes(2);
+  assert.equal(q.checks(), checks + 1);
+  assert.ok(q.b.rows.get(q.sc.id)!.finishedAt);
+  q.sched.stop();
+});
+
+test("what a check printed is not sent by a schedule put in under its id meanwhile", async () => {
+  let during: (() => void) | undefined;
+  let says = '';
+  const q = await quietSchedule(() => {
+    const out = says;
+    says = '';
+    during?.();
+    return out;
+  });
+  await q.minutes(3);
+  says = 'news';
+  during = () => {
+    during = undefined;
+    const row = q.b.rows.get(q.sc.id)!;
+    q.b.rows.set(q.sc.id, { ...row, createdAt: iso(q.h.clock.now() - 1), text: 'Another' });
+    q.b.push();
+  };
+  await q.minutes(4);
+  assert.equal(q.sent(), 0);
+  assert.equal(q.h.events(q.sc.threadId!).filter((e) => e.type === 'user.message' && e.text?.includes('news')).length, 0);
+  q.sched.stop();
+});
+
+test('a run of quiet checks says every slot it stands for, from the first', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(4);
+  const dir = path.join(q.h.home, 'schedule-runs');
+  const files = fs.readdirSync(dir);
+  assert.equal(files.length, 1);
+  const run = JSON.parse(fs.readFileSync(path.join(dir, files[0]!), 'utf8')) as { slot: string; slots: string[] };
+  assert.equal(run.slots.length, 3);
+  assert.equal(run.slot, run.slots[0]);
+  assert.equal(run.slot, q.b.rows.get(q.sc.id)!.nextRunAt);
   q.sched.stop();
 });

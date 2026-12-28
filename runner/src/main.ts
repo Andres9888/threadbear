@@ -1997,10 +1997,7 @@ async function main(): Promise<void> {
             backend: () => sync.archiveText(),
             sha256: (bytes) => crypto.createHash('sha256').update(bytes).digest('hex'),
             kept: {
-              read: () => {
-                const k = readJsonSync<KeptMarks>(path.join(cfg.home, 'archive-marks.json'));
-                return k?.v === 1 && Array.isArray(k.marks) ? k : undefined;
-              },
+              read: () => readJsonSync<KeptMarks>(path.join(cfg.home, 'archive-marks.json')),
               write: (k) => atomicWriteFileSync(path.join(cfg.home, 'archive-marks.json'), JSON.stringify(k)),
             },
           },

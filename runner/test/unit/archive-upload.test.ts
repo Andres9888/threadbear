@@ -9519,3 +9519,67 @@ test('after the first read only the marks that changed are asked for, over a res
   }
   assert.equal(be.marksCalls, 5);
 });
+
+// The cross-lab review of it: what a mark's absence proves.
+function changing(be: FakeBackend, clock: { t: number }, o: { news?: () => TextMark[]; read?: () => void } = {}) {
+  return () => ({
+    ...be.api,
+    where: 'here',
+    marks: async () => ({ ...(await be.marksPage()), at: clock.t }),
+    changed: async () => (o.read?.(), { marks: o.news?.() ?? [], taken: be.taken, at: clock.t }),
+  });
+}
+
+test("a private thread's refused drop is never cleared by a read of only what changed: all the marks are read first", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 0;
+  let deltas = 0;
+  const kept: { k?: KeptMarks } = {};
+  const store = { read: () => structuredClone(kept.k), write: (k: KeptMarks) => void (kept.k = structuredClone(k)) };
+  const make = () => uploader({ index, backend: changing(be, clock, { read: () => deltas++ }), clock, mine: () => new Set([A]), kept: store });
+  await make().run();
+  // What was kept lacks A's mark, which Convex has, unchanged for hours.
+  kept.k = { ...kept.k!, marks: [] };
+  be.notMine.add(A);
+  index.exclude(A);
+  const u = make();
+  for (let i = 0; i < 3 * 120; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.ok(deltas > 0);
+  assert.ok(be.stored.has(A));
+  assert.ok(index.unclearedIds().includes(A), 'Convex still holds it');
+  be.notMine.clear();
+  for (let i = 0; i < 70 * 2 && be.stored.has(A); i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(be.stored.has(A), false, 'dropped within the hour');
+});
+
+test('marks kept on disk that are damaged, or of a runner since cleared, are not used', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 0;
+  let kept: unknown;
+  const make = () => uploader({ index, backend: changing(be, clock), clock, kept: { read: () => structuredClone(kept) as KeptMarks | undefined, write: (k) => void (kept = structuredClone(k)) } });
+  await make().run();
+  clock.t += 60 * 60_000 + 1;
+  const good = kept as KeptMarks;
+  assert.equal(be.marksCalls, 1);
+  let reads = 1;
+  for (const bad of [{ ...good, wholeAt: null }, { ...good, at: undefined }, { ...good, taken: 'x' }, { ...good, marks: [{ threadId: A }] }]) {
+    kept = bad;
+    await make().run();
+    assert.equal(be.marksCalls, ++reads);
+  }
+});
+

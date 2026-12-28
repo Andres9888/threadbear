@@ -293,6 +293,14 @@ export class ArchiveUploader {
   };
   private marks?: Map<string, TextMark>;
   private marksAt = 0;
+  // All of them last read by this process (readMarks), not only what changed:
+  // the one read that shows a thread has none, or still has one.
+  private wholeAt = 0;
+  // Something waits on that (allReadSince), so the hour's read is of all of them.
+  private wantWhole = false;
+  // The marks as Convex said them, whole: `marks` is changed as things go up
+  // and come down, with less in each, and what's read next is laid over this.
+  private said?: Map<string, TextMark>;
   // The last read of them, for the next to ask only what changed since (191).
   private lastRead?: Omit<KeptMarks, 'marks'>;
   // All of them read (not cut off at MARK_PAGES): a thread with none is one Convex has none for.
@@ -558,7 +566,7 @@ export class ArchiveUploader {
     // As often by one that shares by the main Mac's leave, with nothing to
     // send too: it may have been cleared and shared again meanwhile.
     const stale = this.now() - this.marksAt;
-    if (!this.marks || stale > MARKS_MS || (this.marksSoon && this.now() >= this.marksSoon)) await this.loadMarks(b, this.marksSoon !== 0 && this.now() >= this.marksSoon);
+    if (!this.marks || stale > MARKS_MS || (this.marksSoon && this.now() >= this.marksSoon)) await this.loadMarks(b, this.marksSoon !== 0 || this.wantWhole);
     else if ((this.marksDue && this.now() >= Math.max(this.pausedUntil, this.overUntil)) || ((this.backfillStopped() || this.byLeave()) && this.now() - this.usageAt > PAUSE_MS)) await this.loadUsage(b);
     // Something was taken out there that this hasn't heard of (tb runner archive clear, say): what's left is asked for before anything goes.
     if (this.marksComplete && this.known !== undefined && (this.stat.usage?.taken ?? 0) > Math.max(this.known, ...this.heard)) await this.loadMarks(b, true);
@@ -669,9 +677,17 @@ export class ArchiveUploader {
     if (!this.skips.size) delete this.stat.skipReason;
   }
 
+  // Whether every mark has been read since a refusal. What changed since the
+  // last read says nothing of a mark it leaves out.
+  private allReadSince(at: number): boolean {
+    if (this.wholeAt > at) return true;
+    this.wantWhole = true;
+    return false;
+  }
+
   // Nothing of this runner's is there to drop, as Convex says itself: every mark read since its refusal, and none for it.
   private noneThere(id: string, marks: Map<string, TextMark>, refusedAt: number | undefined): boolean {
-    return refusedAt !== undefined && this.marksComplete && !marks.has(id) && this.marksAt > refusedAt;
+    return refusedAt !== undefined && this.marksComplete && !marks.has(id) && this.allReadSince(refusedAt);
   }
 
   // What this look found still to be made sure of (Unclean).
@@ -744,14 +760,14 @@ export class ArchiveUploader {
     for (const id of due) {
       const later = this.dropLater.get(id);
       // Waiting, unless marks read since its refusal show Convex holds it as this runner's.
-      const woken = later !== undefined && marks.has(id) && this.marksAt > later.at;
+      const woken = later !== undefined && marks.has(id) && this.allReadSince(later.at);
       if (mine && !mine.has(id)) continue;
       // "Nothing of this runner's there" is only ever what Convex said, after
       // a refusal: every mark read since (a cut-off read vouches for
       // nothing) and none of this runner's for it. Never from the cache
       // alone, which may be an hour old (a thread moved here since, a mark
       // dropped on `stale`): a refusal never clears, even the first.
-      if (later && this.marksComplete && !marks.has(id) && this.marksAt > later.at) {
+      if (later && this.marksComplete && !marks.has(id) && this.allReadSince(later.at)) {
         await this.clearedPrivate(id, marks);
         continue;
       }
@@ -768,6 +784,7 @@ export class ArchiveUploader {
       if (r === 'refused') {
         const tries = (later?.tries ?? 0) + 1;
         this.dropLater.set(id, { until: Math.round(now + dropWait(tries) * (0.5 + spread(id, tries) / 2)), tries, at: now });
+        this.wantWhole = true;
         if (marks.has(id)) this.readMarksSoon(id, now);
         continue;
       }
@@ -780,6 +797,7 @@ export class ArchiveUploader {
     this.dropLater.delete(id);
     this.dropRead.delete(id);
     marks.delete(id);
+    this.said?.delete(id);
     await this.deps.source.cleared(id);
   }
 
@@ -829,7 +847,7 @@ export class ArchiveUploader {
     // is. A mark of this runner's for it read from Convex since (marks are
     // read by runner, into a new cache) says Convex holds it as this
     // runner's now: tried then, whatever the tries.
-    if (t.refusal?.drop && refused(t, now) && !(marks.has(t.id) && this.marksAt > t.refusal.at)) return false;
+    if (t.refusal?.drop && refused(t, now) && !(marks.has(t.id) && this.allReadSince(t.refusal.at))) return false;
     let from = t.redo ?? Infinity;
     let again: number | undefined;
     if (t.whole) {
@@ -871,8 +889,10 @@ export class ArchiveUploader {
     const mark = marks.get(id);
     // Kept at -1 with its `high` from 152 (what goes again is a re-send); gone before.
     const high = r.high ?? mark?.high;
-    if (r.throughSeq < 0 && r.high === undefined) marks.delete(id);
-    else marks.set(id, { threadId: id, throughSeq: r.throughSeq, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}), ...(high !== undefined ? { high } : {}) });
+    if (r.throughSeq < 0 && r.high === undefined) {
+      marks.delete(id);
+      this.said?.delete(id);
+    } else marks.set(id, { threadId: id, throughSeq: r.throughSeq, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}), ...(high !== undefined ? { high } : {}) });
     return true;
   }
 
@@ -881,6 +901,7 @@ export class ArchiveUploader {
   // has one, the marks are read again soon.
   private async dropRefused(t: UploadState, marks: Map<string, TextMark>, now: number): Promise<void> {
     await this.refuse(t, now, true);
+    this.wantWhole = true;
     if (marks.has(t.id)) this.readMarksSoon(t.id, now);
   }
 
@@ -1165,14 +1186,14 @@ export class ArchiveUploader {
   // them must be read: a day since they were, or something taken out that
   // what's held doesn't take in (a mark deleted by it isn't among these).
   private async readChanged(b: ArchiveTextBackend): Promise<boolean> {
-    const held = this.marks;
+    const held = this.marks && this.said;
     const kept = held ? undefined : this.keptMarks();
     const last = held ? this.lastRead : kept;
     if (!b.changed || !b.where || !last || last.where !== b.where) return false;
     if ((held && !this.marksComplete) || this.now() - last.wholeAt >= MARKS_WHOLE_MS || this.now() < last.wholeAt) return false;
     const changed = new Map<string, TextMark>();
     let cursor: string | undefined;
-    let first: { taken?: number; at?: number } | undefined;
+    let first: { taken?: number; at?: number; usage?: ArchiveUsage } | undefined;
     for (let page = 0; ; page++) {
       if (page >= MARK_PAGES) return false;
       const r = await b.changed(last.at - MARKS_OVERLAP_MS, cursor);
@@ -1184,9 +1205,11 @@ export class ArchiveUploader {
     }
     const { taken, at } = first;
     if (taken === undefined || at === undefined) return false;
-    // Held: every taking out there is one the index was told of. Kept: none since.
-    if (held ? this.known === undefined || taken < this.known || taken > Math.max(this.known, ...this.heard) : taken !== last.taken) return false;
-    const marks = held ?? new Map(kept!.marks.map((m) => [m.threadId, m]));
+    // Held: every taking out there is one this computer knows of. Kept: none since.
+    if (held ? taken !== this.known || this.heard.size : taken !== last.taken) return false;
+    const marks = new Map(held ?? kept!.marks.map((m) => [m.threadId, m]));
+    // Nothing there at all, with no taking out: cleared with the count of them.
+    if (first.usage?.files === 0 && [...marks.values()].some((m) => m.throughSeq >= 0)) return false;
     for (const [id, m] of changed) marks.set(id, m);
     this.usageAt = this.now();
     const news = held ? [...changed.values()] : [...marks.values()];
@@ -1198,7 +1221,8 @@ export class ArchiveUploader {
       this.knows(taken);
     }
     this.lastRead = { v: 1, where: last.where, at, wholeAt: last.wholeAt, taken };
-    this.marks = marks;
+    this.said = marks;
+    this.marks = new Map(marks);
     this.marksAt = this.now();
     this.marksDue = false;
     this.asked.clear();
@@ -1214,7 +1238,7 @@ export class ArchiveUploader {
 
   private keptMarks(): KeptMarks | undefined {
     try {
-      return this.deps.kept?.read();
+      return validMarks(this.deps.kept?.read());
     } catch (e) {
       this.deps.log.warn("archive upload: the marks kept from the last read couldn't be read, so all are read again", { error: String(e) });
       return undefined;
@@ -1224,11 +1248,11 @@ export class ArchiveUploader {
   // Written after a read, and once a taking out of this computer's own is
   // known of, or the next start would read all of them for it.
   private keep(): void {
-    const { marks, lastRead, known } = this;
-    if (!this.deps.kept || !marks || !lastRead || !this.marksComplete || known === undefined || this.heard.size) return;
+    const { said, lastRead, known } = this;
+    if (!this.deps.kept || !said || !lastRead || !this.marksComplete || known === undefined || this.heard.size) return;
     this.lastRead = { ...lastRead, taken: known };
     try {
-      this.deps.kept.write({ ...this.lastRead, marks: [...marks.values()] });
+      this.deps.kept.write({ ...this.lastRead, marks: [...said.values()] });
     } catch (e) {
       this.deps.log.warn("archive upload: the marks couldn't be kept for the next start", { error: String(e) });
     }
@@ -1267,8 +1291,11 @@ export class ArchiveUploader {
       this.toldMoved.clear();
     }
     this.lastRead = complete && b.where && at !== undefined && taken !== undefined ? { v: 1, where: b.where, at, wholeAt: this.now(), taken } : undefined;
-    this.marks = marks;
+    this.said = marks;
+    this.marks = new Map(marks);
     this.marksAt = this.now();
+    this.wholeAt = this.marksAt;
+    this.wantWhole = false;
     this.marksDue = false;
     this.asked.clear();
   }
@@ -1297,6 +1324,13 @@ export class ArchiveUploader {
     this.marks = undefined;
     this.stat = { ...this.stat, state: 'error', error, retryAt: new Date(this.failUntil).toISOString() };
   }
+}
+
+// What's on disk, if it can be used: a part missing would have it trusted
+// for good, or asked for with no time to ask from.
+function validMarks(k: KeptMarks | undefined): KeptMarks | undefined {
+  if (k?.v !== 1 || typeof k.where !== 'string' || ![k.at, k.wholeAt, k.taken].every(Number.isFinite) || !Array.isArray(k.marks)) return undefined;
+  return k.marks.every((m) => typeof m?.threadId === 'string' && Number.isFinite(m.throughSeq)) ? k : undefined;
 }
 
 function confirmOf(id: string, a: { throughSeq: number } & MarkExtra): Confirm {

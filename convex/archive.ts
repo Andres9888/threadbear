@@ -1167,6 +1167,8 @@ export const nums = mutation({
       if (!isThreadId(threadId)) continue;
       const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
       if (!mark || mark.runnerId !== runnerId || (await closedId(ctx, threadId))) continue;
+      // The marks say it too, so one given now is a change to its mark (textMarks' `since`).
+      if ((await numOf(ctx, threadId)) === undefined) await ctx.db.patch('archiveMarks', mark._id, { updatedAt: Date.now() });
       out.push({ threadId, num: await numFor(ctx, threadId) });
     }
     return out;

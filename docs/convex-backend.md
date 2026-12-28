@@ -985,7 +985,11 @@ confirmed and recorded for 25 to 40 KB, so one schedule every minute could
 pass the free plan's 33 MB a day by itself. Now such a run costs nothing in
 Convex but a record every ten minutes (`QUIET_TELL_MS`, runner/src/schedules.ts).
 `archive:textMarks` was 80 MB a day, every mark read again each hour and at
-each runner start; now it's those changed since, and all of them once a day.
+each runner start; now it's those changed since, and all of them once a day, when text was taken
+out that the runner didn't do, and when a refused drop waits on knowing a
+thread has no mark (a read of changes can't show that). After restoring a
+Convex backup, delete `archive-marks.json` in the runner's data folder, or the
+next day's read is what notices.
 
 ### The restart cost (5 Nov 2026, API 37)
 
