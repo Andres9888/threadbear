@@ -58,6 +58,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +84,7 @@ import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import com.mikerosoft.threadbear.kit.WorkedTurn
 import com.mikerosoft.threadbear.kit.agentHeader
+import com.mikerosoft.threadbear.kit.holdsMessage
 import com.mikerosoft.threadbear.kit.isFromSchedule
 import com.mikerosoft.threadbear.kit.scheduledCard
 import kotlinx.coroutines.delay
@@ -106,18 +108,20 @@ fun ItemView(item: ThreadItem, pinned: Map<Int, List<MessageImage>> = emptyMap()
         return
     }
     when (item) {
-        is ThreadItem.Message -> when {
-            item.message.plan -> PlanCard(item.message, planStatus)
-            nested && item.message.role == Role.ASSISTANT -> StepLine(item.message.seq) {
-                MarkdownText(item.message.text, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyMedium, seq = item.message.seq)
+        is ThreadItem.Message -> FoundLine(item.message.seq) {
+            when {
+                item.message.plan -> PlanCard(item.message, planStatus)
+                nested && item.message.role == Role.ASSISTANT -> StepLine(item.message.seq) {
+                    MarkdownText(item.message.text, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyMedium, seq = item.message.seq)
+                }
+                else -> MessageView(item.message, pinned[item.message.seq].orEmpty())
             }
-            else -> MessageView(item.message, pinned[item.message.seq].orEmpty())
         }
         is ThreadItem.Tools -> ToolRunView(item.items)
         is ThreadItem.Worked -> WorkedView(item.worked)
         is ThreadItem.Gap -> GapView(item.gap)
-        is ThreadItem.Note -> LoginNoteView(item.message)
-        is ThreadItem.Reply -> WokenByRow(item.message, unread)
+        is ThreadItem.Note -> FoundLine(item.message.seq) { LoginNoteView(item.message) }
+        is ThreadItem.Reply -> FoundLine(item.message.seq) { WokenByRow(item.message, unread) }
     }
 }
 
@@ -150,7 +154,7 @@ fun LoginNoteView(m: PhoneMessage) {
     val push = LocalPushThread.current
     NoteLine(
         view, m.at, "note-${m.seq}", buttons = buttons, press = { actions?.press?.invoke(it) },
-        link = m.startedThreadId?.let { id -> { push(id) } },
+        link = m.startedThreadId?.let { id -> { push(id) } }, startOpen = isFoundHere(),
     )
 }
 
@@ -219,12 +223,12 @@ fun ReviewRow(review: PhoneLabReview) {
 /**
  * A draft Mike changed on the Mac and sent with a message: "Your edited
  * email", whose Show opens the draft he sent (the Mac's bubble chip, the
- * iPhone's EditedDraftChip).
+ * iPhone's EditedDraftChip). `startOpen`: until it's hidden.
  */
 @Composable
-private fun EditedDraftChip(draft: DraftBlock) {
+private fun EditedDraftChip(draft: DraftBlock, startOpen: Boolean) {
     val colors = MaterialTheme.colorScheme
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(startOpen) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val shape = RoundedCornerShape(8.dp)
         Row(
@@ -269,7 +273,9 @@ private fun UserBubble(m: PhoneMessage) {
                 }
             }
         }
-        for (draft in edited.drafts) EditedDraftChip(draft)
+        // A search can have found it by the draft alone.
+        val open = isFoundHere()
+        for (draft in edited.drafts) EditedDraftChip(draft, open)
         when (m.origin) {
             "phone" -> PhoneMark()
             "runner" -> Text("From the runner", style = MaterialTheme.typography.labelSmall, color = LocalSignals.current.faint)
@@ -292,7 +298,7 @@ private fun ReviewLines(review: ReviewAnswer) {
                     }
                     Text(line.label, style = MaterialTheme.typography.labelMedium, color = faint)
                 }
-                Text(line.text, style = MaterialTheme.typography.bodyLarge)
+                SaidText(AnnotatedString(line.text), style = MaterialTheme.typography.bodyLarge)
             }
         }
     }
@@ -342,7 +348,7 @@ private fun ChipText(text: String) {
     val hasChip = pieces.any { it is InlinePictures.Piece.Picture || it is InlinePictures.Piece.Video } || allWordChips.isNotEmpty()
     val style = MaterialTheme.typography.bodyLarge
     if (!hasChip) {
-        Text(text, style = style)
+        SaidText(AnnotatedString(text), style = style)
         return
     }
     val push = LocalPushThread.current
@@ -382,7 +388,7 @@ private fun ChipText(text: String) {
             }
         }
     }
-    Text(annotated, style = style, inlineContent = chips)
+    SaidText(annotated, style = style, inlineContent = chips)
 }
 
 @Composable
@@ -423,7 +429,8 @@ private fun PhoneMark() {
 @Composable
 private fun UserMessageView(m: PhoneMessage) {
     val folds = FoldedMessage.folds(m) && LocalOpeningMessage.current != m.seq
-    var open by rememberSaveable(m.seq) { mutableStateOf(false) }
+    val found = isFoundHere()
+    var open by rememberSaveable(m.seq) { mutableStateOf(found) }
     val fold: (() -> Unit)? = if (folds) ({ open = false }) else null
     val schedule = m.scheduledCard
     val header = m.agentHeader
@@ -451,7 +458,7 @@ private fun ScheduledMessagePill(m: PhoneMessage) {
     val header = remember(m.text) { ScheduledHeader.parse(m.text) }
     val view = remember(m.text) { NoteView.schedule(header?.title.orEmpty(), header?.whenText.orEmpty(), FoldedMessage.checkFound(m)) }
     val words = (header?.body ?: m.text).trim()
-    NoteLine(view, m.at, "schedule-${m.seq}", body = if (words.isEmpty()) null else ({ MarkdownText(words, Modifier.fillMaxWidth(), seq = m.seq) }))
+    NoteLine(view, m.at, "schedule-${m.seq}", body = if (words.isEmpty()) null else ({ MarkdownText(words, Modifier.fillMaxWidth(), seq = m.seq) }), startOpen = isFoundHere())
 }
 
 /**
@@ -545,16 +552,24 @@ fun PinnedPicture(image: MessageImage) = ReplyPicture(image.url, "", image.width
 @Composable
 fun ToolRunView(lines: List<PhoneMessage>) {
     val lit = LocalLitStep.current
-    var open by remember { mutableStateOf(false) }
+    val found = LocalFound.current?.at?.seq
+    var open by rememberSaveable { mutableStateOf(lines.any { it.seq == found }) }
     LaunchedEffect(lit) { if (lit != null && lines.any { it.seq == lit }) open = true }
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     @Composable
     fun Lines() = Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (m in lines) StepLine(m.seq) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Line.tool(m.toolKind), null, Modifier.size(13.dp), tint = faint)
-                Spacer(Modifier.width(7.dp))
-                Text(middle(m.text), style = MaterialTheme.typography.bodySmall, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        for (m in lines) FoundLine(m.seq) {
+            // More of the one a search found, as its words can be in the part cut out.
+            val whole = isFoundHere()
+            StepLine(m.seq) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Line.tool(m.toolKind), null, Modifier.size(13.dp), tint = faint)
+                    Spacer(Modifier.width(7.dp))
+                    SaidText(
+                        AnnotatedString(if (whole) m.text else middle(m.text)), style = MaterialTheme.typography.bodySmall, color = faint,
+                        maxLines = if (whole) 8 else 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -594,7 +609,9 @@ private fun Disclosure(title: String, open: Boolean, toggle: () -> Unit) {
 /** A finished turn's work, folded into one line that opens to it, as the Mac shows it. */
 @Composable
 fun WorkedView(worked: WorkedTurn) {
-    var open by remember { mutableStateOf(false) }
+    // Open from the start when it has the message a search opened the thread at.
+    val found = LocalFound.current?.at?.seq
+    var open by rememberSaveable { mutableStateOf(found != null && ThreadItem.Worked(worked).holdsMessage(found)) }
     Column(Modifier.fillMaxWidth()) {
         Disclosure(worked.title, open) { open = !open }
         AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
@@ -739,7 +756,7 @@ fun WorkingSheet(hit: com.mikerosoft.threadbear.kit.ThreadLinks.Hit, close: () -
         lit = null
     }
     FullSheet(hit.turn.title, close) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalLitStep provides lit, LocalStepAt provides stepAt) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalLitStep provides lit, LocalStepAt provides stepAt, LocalFound provides null) {
             Column(
                 Modifier.fillMaxSize().onGloballyPositioned { top = it.positionInRoot().y }
                     .verticalScroll(scroll).padding(16.dp),

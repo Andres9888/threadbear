@@ -110,7 +110,7 @@ fun CodeBlockView(block: MarkdownBlock.Code, style: TextStyle) {
         }
         HorizontalDivider(color = colors.outlineVariant)
         Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp)) {
-            Text(coloured, style = style.copy(fontFamily = Mono, fontSize = 13.sp, lineHeight = 18.sp))
+            SaidText(coloured, style = style.copy(fontFamily = Mono, fontSize = 13.sp, lineHeight = 18.sp))
         }
     }
 }

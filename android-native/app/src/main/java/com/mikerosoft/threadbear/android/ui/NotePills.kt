@@ -150,7 +150,7 @@ object NotesStartOpen {
  * of the note's plain sentence, above its facts, as the Mac's `note_box`
  * does since 19 Dec 2026; it's only composed while the box is open.
  * `buttons` go bottom right in the box, and `press` is what tapping one
- * does (it doesn't fold the box).
+ * does (it doesn't fold the box). `startOpen`: until it's folded.
  */
 @Composable
 fun NoteLine(
@@ -158,9 +158,10 @@ fun NoteLine(
     buttons: List<NoteButton> = emptyList(), press: (NoteButton) -> Unit = {},
     // A follow-up's note opens the thread it was started in, in place of a box.
     link: (() -> Unit)? = null,
+    startOpen: Boolean = false,
 ) {
     val boxes = view.opens && link == null
-    var open by rememberSaveable(key) { mutableStateOf(NotesStartOpen.on) }
+    var open by rememberSaveable(key) { mutableStateOf(startOpen || NotesStartOpen.on) }
     val expanded = boxes && open
     val still = animationsOff()
     val t by animateFloatAsState(

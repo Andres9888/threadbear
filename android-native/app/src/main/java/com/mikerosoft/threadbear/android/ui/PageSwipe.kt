@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.mikerosoft.threadbear.android.LocalModel
+import com.mikerosoft.threadbear.android.THREAD_ROUTE
 import com.mikerosoft.threadbear.android.knownThread
 import com.mikerosoft.threadbear.kit.ForwardStack
 import com.mikerosoft.threadbear.kit.PageSwipe
@@ -68,7 +69,7 @@ val LocalPageForward = compositionLocalOf<PageForward?> { null }
 @Composable
 fun rememberPageForward(nav: NavController): PageForward? {
     val entries by nav.currentBackStack.collectAsStateWithLifecycle()
-    val path = entries.filter { it.destination.route == "thread/{id}" }.mapNotNull { it.arguments?.getString("id") }
+    val path = entries.filter { it.destination.route == THREAD_ROUTE }.mapNotNull { it.arguments?.getString("id") }
     var stack by remember { mutableStateOf(ForwardStack()) }
     var last by remember { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(path) {

@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,8 +76,8 @@ fun WokenByRow(m: PhoneMessage, unread: Boolean) {
                 // Plain text: a stranger's words are never Markdown.
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        by.subject?.let { Text(it, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold) }
-                        by.text?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                        by.subject?.let { SaidText(AnnotatedString(it), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)) }
+                        by.text?.let { SaidText(AnnotatedString(it), style = MaterialTheme.typography.bodyLarge) }
                         if (by.subject == null && by.text == null) Text(WokenBy.NO_WORDS, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
                     }
                 }

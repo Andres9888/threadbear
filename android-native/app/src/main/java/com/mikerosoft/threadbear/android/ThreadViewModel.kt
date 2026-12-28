@@ -1,9 +1,11 @@
 package com.mikerosoft.threadbear.android
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mikerosoft.threadbear.kit.Answers
 import com.mikerosoft.threadbear.kit.ApprovalOption
+import com.mikerosoft.threadbear.kit.Arrival
 import com.mikerosoft.threadbear.kit.AskAnswer
 import com.mikerosoft.threadbear.kit.BackendApi
 import com.mikerosoft.threadbear.kit.CarryOnRow
@@ -18,10 +20,13 @@ import com.mikerosoft.threadbear.kit.SecretSeal
 import com.mikerosoft.threadbear.kit.CommandKey
 import com.mikerosoft.threadbear.kit.CommandState
 import com.mikerosoft.threadbear.kit.CommandStatus
+import com.mikerosoft.threadbear.kit.FindState
 import com.mikerosoft.threadbear.kit.MarkSeenGate
+import com.mikerosoft.threadbear.kit.MessageFinder
 import com.mikerosoft.threadbear.kit.MessageHistory
 import com.mikerosoft.threadbear.kit.MessageImage
 import com.mikerosoft.threadbear.kit.MessagePage
+import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.PhoneMessage
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadDetail
@@ -29,7 +34,10 @@ import com.mikerosoft.threadbear.kit.TransportError
 import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +55,7 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the thread screen shows: still loading, the thread, or gone. */
 sealed class Loaded {
@@ -61,9 +70,10 @@ data class LocalSend(val key: Long, val text: String, val commandId: String? = n
 /**
  * One open thread (the iPhone's ThreadView state): the thread's row, its
  * newest messages live, what's waiting to send, and sending and stopping.
+ * [at]: the message a search opened it at.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewModel() {
+class ThreadViewModel(private val model: AppModel, val threadId: String, at: OpenAt?, saved: SavedStateHandle) : ViewModel() {
     private val markSeenGate = MarkSeenGate()
 
     val loaded: StateFlow<Loaded> = model.backend.flatMapLatest { b ->
@@ -132,9 +142,45 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
     /** Before API 2: the oldest seq when Load earlier was tapped, until older messages arrive or the runner says it couldn't. */
     val loadingBefore = MutableStateFlow<Int?>(null)
 
-    fun takeLive(page: MessagePage) {
+    /** The newest live page, while the rows before it are being read. */
+    private var newest: MessagePage? = null
+    private var joining: Job? = null
+
+    /**
+     * [reading]: the reader is further up. After a while away, with a whole
+     * page of new messages since, the ones between are read first, so what
+     * they're on stays where it is.
+     */
+    fun takeLive(page: MessagePage, reading: Boolean) {
+        newest = page
+        if (joining?.isActive == true) return
+        if (!reading || !h.leavesGap(page)) return take(page)
+        joining = viewModelScope.launch {
+            var next = page
+            while (h.leavesGap(next)) {
+                take(joined(next) ?: next)
+                next = newest ?: next
+            }
+            take(next)
+        }
+    }
+
+    private fun take(page: MessagePage) {
         h.takeLive(page)
         history.value = h.copy()
+    }
+
+    private suspend fun joined(page: MessagePage): MessagePage? {
+        val b = model.backend.value ?: return null
+        return try {
+            withTimeoutOrNull(MessageFinder.LATE_MS) {
+                h.joined(page) { before -> b.olderMessages(threadId, before, MORE_PER_PAGE, model.apiVersion >= BackendApi.LOGIN_NOTES) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -157,22 +203,55 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
 
     /** Older rows than the live page holds, read once (MessageHistory). */
     fun loadChunk() {
-        val b = model.backend.value ?: return
         if (loadingChunk.value) return
-        val before = h.nextBefore ?: return
+        viewModelScope.launch { older().exceptionOrNull()?.let(model::report) }
+    }
+
+    private var chunk: Deferred<Result<Unit>>? = null
+
+    /** Reads the next chunk, or waits for the one that's on its way, whoever asked for it. */
+    private suspend fun older(): Result<Unit> =
+        (chunk?.takeIf { it.isActive } ?: viewModelScope.async { readChunk() }.also { chunk = it }).await()
+
+    private suspend fun readChunk(): Result<Unit> {
+        val b = model.backend.value ?: return Result.failure(TransportError.Server("Not connected."))
+        val before = h.nextBefore ?: return Result.success(Unit)
         loadingChunk.value = true
-        viewModelScope.launch {
-            try {
-                val chunk = b.olderMessages(threadId, before, MORE_PER_PAGE, model.apiVersion >= BackendApi.LOGIN_NOTES)
-                if (h.takeOlder(chunk, before)) history.value = h.copy()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                model.report(e)
-            } finally {
-                loadingChunk.value = false
-            }
+        return try {
+            val rows = b.olderMessages(threadId, before, MORE_PER_PAGE, model.apiVersion >= BackendApi.LOGIN_NOTES)
+            if (h.takeOlder(rows, before)) history.value = h.copy()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            loadingChunk.value = false
         }
+    }
+
+    /** Who moves the view when a search opened this at a message, else null. Its end outlives the app being closed for memory. */
+    val arrival = at?.let { Arrival(over = saved.get<Boolean>("arrived") == true) { saved["arrived"] = true } }
+    private val finder = at?.let { MessageFinder(it.seq, history) { older().isSuccess } }
+    /** Null when there's none to look for, or it was gone to before. */
+    val find: StateFlow<FindState?> = finder?.state ?: MutableStateFlow(null)
+
+    init { if (arrival?.isGoing == true) look() }
+
+    private fun look() {
+        val finder = finder ?: return
+        viewModelScope.launch {
+            finder.look()
+            // Nowhere to go: the view follows new messages as in any thread.
+            if (finder.state.value != FindState.FOUND) arrival?.taken()
+        }
+    }
+
+    /** The reader asks for the message again. */
+    fun lookAgain() {
+        if (find.value == FindState.FINDING) return
+        arrival?.again()
+        look()
     }
 
     /**

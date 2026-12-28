@@ -48,6 +48,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -61,11 +64,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mikerosoft.threadbear.android.AppModel
@@ -83,6 +93,8 @@ import com.mikerosoft.threadbear.kit.BackendApi
 import com.mikerosoft.threadbear.kit.CarryOnOffer
 import com.mikerosoft.threadbear.kit.CarryOnRow
 import com.mikerosoft.threadbear.kit.DoneCardPicks
+import com.mikerosoft.threadbear.kit.FindState
+import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.PhoneRunner
 import com.mikerosoft.threadbear.kit.CardMentions
 import com.mikerosoft.threadbear.kit.FoldedMessage
@@ -111,9 +123,9 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
+fun ThreadScreen(threadId: String, at: OpenAt?, back: () -> Unit, open: (String) -> Unit) {
     val model = LocalModel.current
-    val vm: ThreadViewModel = viewModel(key = threadId) { ThreadViewModel(model, threadId) }
+    val vm: ThreadViewModel = viewModel(key = threadId) { ThreadViewModel(model, threadId, at, createSavedStateHandle()) }
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val runners by model.runners.collectAsStateWithLifecycle()
     val accounts by model.accounts.collectAsStateWithLifecycle()
@@ -173,6 +185,10 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
     val canChangeModel = model.canChangeThreadSettings
     CompositionLocalProvider(LocalPushThread provides push, LocalButtonThread provides threadId) {
     Scaffold(
+        // A finger down anywhere here and the view is the reader's.
+        Modifier.pointerInput(vm) {
+            awaitPointerEventScope { while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) vm.arrival?.taken() }
+        },
         snackbarHost = { SnackbarHost(LocalSnackbar.current) },
         topBar = { ThreadBar(thread, back) { openReview("") } },
         bottomBar = {
@@ -203,6 +219,8 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
                     onSend = send@{ message, photos ->
                         // A second tap before Send hides: the box is empty by then.
                         if (box.isEmpty) return@send
+                        // By a keyboard's own keys too, which are no touch.
+                        vm.arrival?.taken()
                         // Cleared at once, as the message shows below as it goes;
                         // a send that fails puts it all back if nothing's been typed since.
                         val typed = box.text.text.toString()
@@ -230,7 +248,7 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
                 }
             }
             is Loaded.Here -> Transcript(
-                vm, l.detail.thread, l.detail.messages, inner, back, gate, openReview,
+                vm, at, l.detail.thread, l.detail.messages, inner, back, gate, openReview,
                 // An Out of note's Move to… opens the composer's own picker, when its chip would.
                 pickModel = if (pickerContext != null && canChangeModel) ({ keyboard?.hide(); pickerOpen = true }) else null,
             ) { if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(it) }
@@ -425,9 +443,13 @@ private sealed class Row_ {
     data object Earlier : Row_() { override val key get() = "earlier" }
 }
 
+/** How far the list itself looks for the row it was on: about 100 rows, kept well inside. */
+private const val NEAR_ROWS = 40
+
 @Composable
 private fun Transcript(
     vm: ThreadViewModel,
+    at: OpenAt?,
     thread: PhoneThread,
     threadMessages: List<PhoneMessage>,
     inner: PaddingValues,
@@ -440,8 +462,10 @@ private fun Transcript(
     val model = LocalModel.current
     val extras = ThreadExtras.of(model, LocalContext.current)
     val push = LocalPushThread.current
+    val state = rememberLazyListState()
+    val arrival = vm.arrival
     val page by vm.page.collectAsStateWithLifecycle()
-    LaunchedEffect(page) { page?.let(vm::takeLive) }
+    LaunchedEffect(page) { page?.let { vm.takeLive(it, reading = state.firstVisibleItemIndex > 0 || arrival?.holds == true) } }
     val history by vm.history.collectAsStateWithLifecycle()
     val late by vm.lateImages.collectAsStateWithLifecycle()
     LaunchedEffect(late) { vm.takeLateImages(late) }
@@ -530,11 +554,51 @@ private fun Transcript(
             if (canLoadMore) add(Row_.Earlier)
         }
     }
-    val state = rememberLazyListState()
+    // The list keeps its own place when rows come in below it, by key, but
+    // only looks for that key near where it was: a whole page or more below
+    // (MessageHistory.joined) would leave it on something else.
+    val place = remember { arrayOfNulls<List<Row_>>(1) }
+    SideEffect {
+        val before = place[0]
+        place[0] = rows
+        if (before == null || before === rows) return@SideEffect
+        val key = before.getOrNull(state.firstVisibleItemIndex)?.key ?: return@SideEffect
+        val now = rows.indexOfFirst { it.key == key }
+        if (now - state.firstVisibleItemIndex > NEAR_ROWS) state.requestScrollToItem(now, state.firstVisibleItemScrollOffset)
+    }
+    val atEnd = { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset < 40 }
     val lastSeq = messages.lastOrNull()?.seq
     LaunchedEffect(lastSeq, pendingLocals.size) {
-        if (state.firstVisibleItemIndex <= 2) state.animateScrollToItem(0)
+        if (arrival?.follows(atEnd()) ?: (state.firstVisibleItemIndex <= 2)) state.animateScrollToItem(0)
     }
+
+    // Opened at a message a search found (FoundMessage.kt). The arrival takes
+    // the view to it once; the mark on it is drawn for as long as this is open.
+    val find by vm.find.collectAsStateWithLifecycle()
+    val found = remember(at) { at?.let(::FoundMark) }
+    val shownItems by rememberUpdatedState(items)
+    val under by rememberUpdatedState(rows.size - items.size - if (canLoadMore) 1 else 0)
+    val view = remember { floatArrayOf(0f, 0f) }
+    val pads = rememberUpdatedState(inner)
+    val density = LocalDensity.current
+    val coming = rememberCoroutineScope()
+    // Where the view was as it started looking: moved since without a touch (a
+    // screen reader's scroll), it's the reader's too.
+    val from = remember { arrayOf<Pair<Any, Int>?>(null) }
+    val spot = { state.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.key to state.firstVisibleItemScrollOffset } }
+    LaunchedEffect(found, find) {
+        if (find == FindState.FINDING) from[0] = spot()
+        if (found == null || find != FindState.FOUND || arrival?.isGoing != true) return@LaunchedEffect
+        val now = spot()
+        if (now != null && now != (from[0] ?: (Row_.Card.key to 0))) return@LaunchedEffect arrival.taken()
+        coming.launch { found.fade() }
+        state.goTo(
+            found, arrival, items = { shownItems }, rowsUnder = { under },
+            top = { view[0] + with(density) { pads.value.calculateTopPadding().toPx() } },
+            height = { view[1] - with(density) { (pads.value.calculateTopPadding() + pads.value.calculateBottomPadding()).toPx() } },
+        )
+    }
+    var closed by remember(find) { mutableStateOf(false) }
 
     // A note's Wake now or Should've shown me goes from the thread as shown
     // here, so a tap takes its button away at once (and back if refused).
@@ -562,12 +626,13 @@ private fun Transcript(
         LocalOpenPlan provides { planShown = it },
         LocalOpeningMessage provides opening,
         LocalNoteActions provides noteActions,
+        LocalFound provides found,
     ) {
         PageSwipes(back = leave) {
             LazyColumn(
                 state = state,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().onGloballyPositioned { view[0] = it.positionInWindow().y; view[1] = it.size.height.toFloat() },
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = inner.calculateTopPadding() + 8.dp, bottom = inner.calculateBottomPadding() + 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
             ) {
@@ -596,6 +661,16 @@ private fun Transcript(
                             LaunchedEffect(Unit) { if (items.size >= 20) loadMore() }
                         }
                     }
+                }
+            }
+            if (found != null) {
+                val top = Modifier.align(Alignment.TopCenter).padding(top = inner.calculateTopPadding() + 8.dp, start = 16.dp, end = 16.dp)
+                find?.takeIf { !closed }?.let { FindingPill(it, top, again = vm::lookAgain) { closed = true } }
+                Status(if (closed) "" else find?.let { it.says ?: "At the message" }.orEmpty(), top)
+                val away by remember { derivedStateOf { state.firstVisibleItemIndex > 2 } }
+                if (away) LatestPill(Modifier.align(Alignment.BottomCenter).padding(bottom = inner.calculateBottomPadding() + 10.dp)) {
+                    arrival?.taken()
+                    coming.launch { state.scrollToItem(0) }
                 }
             }
         }

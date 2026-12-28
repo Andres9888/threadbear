@@ -157,14 +157,15 @@ class ShellModel(private val app: AppModel, context: Context, private val scope:
     /**
      * What Convex finds for these words: threads by a word said in a message
      * (API 74), and archived ones past the den's newest 100 (API 16). Empty
-     * from an older backend. Waits for phone:me first, as until it answers no
+     * from an older backend. From API 185 each says which message had the
+     * words. Waits for phone:me first, as until it answers no
      * version is known. Throws when the call fails, for the search to say so.
      */
     suspend fun searchConvex(text: String): List<PhoneThread> {
         val b = app.backend.value ?: return emptyList()
         val api = app.identity.filterNotNull().first().apiVersion ?: 0
         if (api < BackendApi.SEARCH) return emptyList()
-        return b.search(text, everywhere = api >= BackendApi.SEARCH_EVERYWHERE)
+        return b.search(text, everywhere = api >= BackendApi.SEARCH_EVERYWHERE, why = api >= BackendApi.SEARCH_WHY)
     }
 
     /** The put-away lists a search looks through too, only while one's on. */
