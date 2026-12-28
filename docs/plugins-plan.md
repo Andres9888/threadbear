@@ -1,7 +1,7 @@
 # Plugins: the plan that replaces patches
 
-Status, 23 Dec 2026 (thread eef61e14): stages 1 and 2 are built and on for Mike
-as an experiment, and stage 3 is under way ("Built in stages"). Mike has
+Status, 28 Dec 2026 (thread eef61e14): stages 1 and 2 are built and on for Mike
+as an experiment, and stage 3 is nearly done ("Built in stages"). Mike has
 decided that patches go and plugins replace them. The rest is a proposal, from
 a council of Codex, Grok and Gemini, a look at Mike's own patches, and a read of
 Ghostex's public extension catalogue. Plugins get a page of their own on the left
@@ -398,7 +398,7 @@ about four months, some by outside authors, so a directory grows slowly.
    Windows, and other computers' threads.
 2. **After-turn checks** (built 23 Dec 2026), then **worktree setup** as a repo's own
    setting, not a plugin (above, built 23 Dec 2026). With both, this repo's
-   `checks.ts` goes, once every runner of Mike's reads the setting.
+   `checks.ts` went on 28 Dec, once every runner of Mike's read the setting.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
    built-in features and stop being "patches" underneath. Under way:
@@ -422,6 +422,13 @@ about four months, some by outside authors, so a directory grows slowly.
    - Built for the rest, 23 Dec 2026: a page on this computer whose port is worked
      out as it's shown (`storybook`), a picture for an icon (`tandem`), and his own
      list's `for` taking several folders or every project (`lint`, `storybook`).
+   - Most of it was the wrong thing to move. After a month Mike had opened three
+     project panels (YouTube, Storybook, Bruce) and pressed no project button, so on
+     28 Dec 2026 he kept YouTube, Lint and Storybook and had the rest deleted, their
+     patches too, this repo's two among them. A plugin earns its place by working
+     with nobody looking (a check), being where the work is done (comments,
+     Storybook), or showing up only when something's wrong. Don't offer to bring a
+     dashboard or a set of links back.
 4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
    listing, updates from it, reports and the block list. Under way:
    - Mike picked how you find one, 24 Dec 2026: the page asks "What would you like

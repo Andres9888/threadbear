@@ -673,16 +673,23 @@ export const patchesPart = {
         }
       }
       // A worktree.json's teardown, the same way: it runs in the worktree as
-      // the agent left it. Its setup and check don't, as a patch's don't.
-      for (const file of worktreePatchFiles(cwd, home)) {
+      // the agent left it. Its setup and check run what's committed, and
+      // elsewhere only as you approved them; here no version is ever asked
+      // about again, so the file and the scripts all three name count. One
+      // of those two that can't be followed doesn't make every edit ask.
+      const folders = new Set([cwd, ...projectRoots(cwd, this.projects?.foldersFor(rec) ?? []).map((r) => r.folder)]);
+      for (const file of new Set([...folders].flatMap((f) => worktreePatchFiles(f, home)))) {
         if (!isWorktreeJson(file) || !this.patchTrust.loadsUnhashed(file)) continue;
+        if (same(file)) return true;
         const parsed = parseWorktreeJson(readWorktreeJsonBytes(file));
-        const command = 'value' in parsed && Object.hasOwn(parsed.value, 'teardown') ? parsed.value.teardown : undefined;
-        if (typeof command !== 'string') continue;
-        // From the worktree's root, where one loaded without a hash runs.
-        const reach = commandFiles(command, repoTop(folderHolding(file)));
-        if (reach.files.some(same)) return true;
-        if (reach.problem) unsure ??= { patch: file, why: { file, command, problem: reach.problem } };
+        for (const part of ['teardown', 'setup', 'check'] as const) {
+          const command = 'value' in parsed && Object.hasOwn(parsed.value, part) ? parsed.value[part] : undefined;
+          if (typeof command !== 'string') continue;
+          // From the worktree's root, where one loaded without a hash runs.
+          const reach = commandFiles(command, repoTop(folderHolding(file)));
+          if (reach.files.some(same)) return true;
+          if (reach.problem && part === 'teardown') unsure ??= { patch: file, why: { file, command, problem: reach.problem } };
+        }
       }
       if (!unsure) return checkUnsure ? 'unsure' : false;
       this.noteEditsAsk(rec.id, unsure.patch, unsure.why);

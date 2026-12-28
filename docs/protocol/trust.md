@@ -573,7 +573,7 @@ access list's mask is the group bits, so the mode covers it; on anything else
 it's refused. What that script imports isn't checked, so it's held to where
 it is. If the check fails, Walkies' and StashIt's App Store chips (which run
 `node ~/dev/me/poddle/scripts/asc-status.mjs`) hide. Before each run, for
-every patch's live command (Threadbear's own `app-store.ts` and home's
+every patch's live command (home's
 too), that script and what it runs or imports must also be as approved in
 its own repo, by that repo's patch that runs it (Poddle's), or it's
 refused: an agent below Full access working in Poddle could otherwise
@@ -897,7 +897,9 @@ command, the first time an edit asks for it) and the patch's entry in
 Patches has `editsAsk`: which file, the line and command, why, and what to
 change. A patch's or a worktree.json's setup or check doesn't count either: setup runs what's committed, in a new
 worktree, and the check when a land is asked for, so neither runs what an agent
-just wrote until it has got past a step that's asked about. Land itself runs
+just wrote until it has got past a step that's asked about. In Threadbear's own
+checkout, where a changed script is never asked about again, an edit to its
+worktree.json, or to a script its setup, check or teardown names, does ask. Land itself runs
 nothing else from the branch on this Mac: a format command in the branch's
 `.git-blame-ignore-revs` runs only when main's list has the same command,
 paths and config, with config the branch didn't change, and stops the land

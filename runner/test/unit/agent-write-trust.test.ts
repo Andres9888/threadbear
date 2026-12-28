@@ -850,12 +850,12 @@ test('patch fixtures include new files in snapshots and checkouts, without local
 
 test("Threadbear's own patches don't make every edit ask, from a project folder or its own checkout", async () => {
   const root = tmpDir();
-  // Keep the real patch, but scan it in a fixture checkout: trust scans
+  // Keep the real worktree.json, but scan it in a fixture checkout: trust scans
   // ancestor .claude folders too, which must never be this user's own.
   const main = path.join(root, 'repo');
   fs.mkdirSync(main);
   for (const file of listPatchFixtureFiles()) put(path.join(main, file), fs.readFileSync(path.join(REPO, file), 'utf8'));
-  for (const file of ['worktree-setup.sh', 'check.sh']) put(path.join(main, file), fs.readFileSync(path.join(REPO, file), 'utf8'));
+  for (const file of ['.threadbear/worktree.json', 'worktree-setup.sh', 'check.sh']) put(path.join(main, file), fs.readFileSync(path.join(REPO, file), 'utf8'));
   const git = (...args: string[]) => execFileSync('git', ['-C', main, '-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
   git('add', '-A');
@@ -876,8 +876,8 @@ test("Threadbear's own patches don't make every edit ask, from a project folder 
     // What they really do run still asks, and says it runs.
     assert.equal(runsAsCode(path.join(repo, 'worktree-setup.sh')), true, cwd);
     assert.equal(runsAsCode(path.join(repo, 'check.sh')), true, cwd);
-    assert.equal(runsAsCode(path.join(repo, '.threadbear/patches/checks.ts')), true, cwd);
-    assert.equal(runsAsCode(path.join(repo, '.threadbear/patches/app-store.ts')), true, cwd);
+    assert.equal(runsAsCode(path.join(repo, '.threadbear/worktree.json')), true, cwd);
+    assert.equal(runsAsCode(path.join(repo, '.threadbear/patches/new.ts')), true, cwd);
   }
 });
 

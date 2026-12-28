@@ -145,7 +145,12 @@ test('an agent that asks first is asked about before it edits a teardown that wo
   const h = makeHarness(undefined, {}, { panelsRoot: root, patchTrust: new PatchTrust({ always: [main] }) });
   const rec = h.store.load(h.runner.create({ text: 'Go', accountId: 'claude-3', cwd: main, permissionMode: 'ask', worktree: false }).thread.id)!;
   const asks = (name: string) => h.runner.writeRunsAsCode(rec, path.join(main, name));
-  assert.deepEqual(['down.sh', 'lib.sh', 'setup.sh', 'other.sh'].map(asks), [true, true, false, false]);
+  // Its setup too, as here a changed script is never asked about again, and
+  // the file that names them. In any other repo you approve the script itself.
+  assert.deepEqual(['down.sh', 'lib.sh', 'setup.sh', JSON_AT, 'other.sh'].map(asks), [true, true, true, true, false]);
+  const elsewhere = makeHarness(undefined, {}, { panelsRoot: root, patchTrust: new PatchTrust() });
+  const other = elsewhere.store.load(elsewhere.runner.create({ text: 'Go', accountId: 'claude-3', cwd: main, permissionMode: 'ask', worktree: false }).thread.id)!;
+  assert.equal(elsewhere.runner.writeRunsAsCode(other, path.join(main, 'setup.sh')), false);
   // One in a folder further in runs from the worktree's root all the same.
   fs.renameSync(path.join(main, '.threadbear'), path.join(main, 'aside'));
   write(main, { [`pkg/${JSON_AT}`]: '{ "teardown": "./other.sh" }' });
