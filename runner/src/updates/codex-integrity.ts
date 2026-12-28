@@ -347,7 +347,7 @@ const LOOK_TIMEOUT_MS = 30_000;
 // A cloud runner's disk: about 600 MB at 16 MB a second, and no launch.mjs waiting on it.
 const SLOW_LOOK_TIMEOUT_MS = 120_000;
 type Job = { flag: Int32Array; port: MessagePort; worker: Worker; done: Promise<CopyLook>; result?: CopyLook | Error; end: (e: Error) => void };
-function startJob(folder: string, pins: Record<string, string>): Job {
+export function startJob(folder: string, pins: Record<string, string>): Job {
   const flag = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
   let worker: Worker;
