@@ -303,8 +303,9 @@ answer included (`placeFound`).
   of it with who said it: the `hit` that `why: true` gives, from API 185
   (`searchArgs`). Its link opens the thread at that message. The words marked
   are the ones the search matches (`wordSpans`).
-- They keep the answer's order, best match first, and aren't moved by what
-  happens in a thread. One with no `hit` goes last, without a line, and opens
+- Those whose line has every word searched for come first, then those with only
+  some, as Convex's search finds a message by any one of them. Within each it's
+  the answer's order, and nothing that happens in a thread moves them. One with no `hit` goes last, without a line, and opens
   as usual: all of them on an older backend, else a thread whose name has only
   some of the words.
 - "Searching messages" until the first answer, then "Offline, so older messages

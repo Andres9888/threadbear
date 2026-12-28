@@ -3,7 +3,7 @@
 // "Wait state"); this draws it, with the same map as every app, kept to it by
 // shared/cases/wait-states.json. No React here, so the tests can run it bare.
 import { folderName } from './format.ts';
-import { hasWords, wordSpans } from './open-at.ts';
+import { hasWords, searchWords, wordSpans } from './open-at.ts';
 
 export type SectionKey = 'starred' | 'inbox' | 'running' | 'hibernating' | 'archived';
 export const SECTIONS: SectionKey[] = ['starred', 'inbox', 'running', 'hibernating', 'archived'];
@@ -266,20 +266,34 @@ function placeKeysOf(r: ThreadRow): { key: string; label: string }[] {
   return r.projects?.length ? r.projects.map((p) => ({ key: `project\n${r.runnerId ?? ''}\n${p.id}`, label: p.title })) : [{ key: `folder\n${folderName(r.cwd)}`, label: folderName(r.cwd) }];
 }
 
+// What's typed in the search box, read once for all the threads: its words as
+// phone:search has them (searchWords), and the whole of it and its words folded.
+export type Search = { words: string[]; folded: string; foldedWords: string[] };
+export function readSearch(query: string): Search {
+  const q = folded(query.trim());
+  return { words: searchWords(query), folded: q, foldedWords: searchWords(q) };
+}
+
 // Part of the title or last reply, as on the Mac, the librarian's search words
 // ("dentist" for a wisdom tooth appointment), or the place, as on the phone. Or
 // all its words apart, as phone:search finds one by name (namedFor in
 // convex/phone.ts), so its answer never adds a row among these.
 // Case and accent insensitive.
-export function matches(r: ThreadRow, query: string): boolean {
-  const q = folded(query.trim());
-  if (!q || [r.title, r.preview, r.keywords ?? '', ...placesOf(r)].some((s) => folded(s).includes(q))) return true;
-  return hasWords(folded(`${r.title} ${r.keywords ?? ''} ${r.preview}`), q);
+export function matches(r: ThreadRow, { folded: q, foldedWords }: Search): boolean {
+  if (!q) return true;
+  const own: string[] = [];
+  for (const s of [r.title, r.preview, r.keywords ?? '']) {
+    const f = folded(s);
+    if (f.includes(q)) return true;
+    own.push(f);
+  }
+  if (placesOf(r).some((s) => folded(s).includes(q))) return true;
+  // One word and nothing else has been looked for already.
+  return foldedWords[0] !== q && hasWords(own.join(' '), foldedWords);
 }
 
 // Where a title has what was searched for, to mark: as `matches` finds it.
-export function titleSpans(title: string, query: string): [number, number][] {
-  const q = folded(query.trim());
+export function titleSpans(title: string, { folded: q, foldedWords }: Search): [number, number][] {
   if (!q) return [];
   // The folded title, and where in the title each of its characters is.
   let text = '';
@@ -294,8 +308,8 @@ export function titleSpans(title: string, query: string): [number, number][] {
     if (!f && spots.length) spots[spots.length - 1]![1] = at;
   }
   const spans: [number, number][] = [];
-  for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) spans.push([spots[i]![0], spots[i + q.length - 1]![1]]);
-  return spans.length ? spans : wordSpans(title, query);
+  for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) spans.push([i, i + q.length]);
+  return (spans.length ? spans : wordSpans(text, foldedWords)).map(([from, to]) => [spots[from]![0], spots[to - 1]![1]]);
 }
 
 // `place` is a placeKeysOf key, `placeLabel` its words for the menu.
@@ -321,21 +335,31 @@ export function passes(r: ThreadRow, f: Filter, now = Date.now()): boolean {
 const letsIn = (r: ThreadRow, f: Filter, selected?: string) => passes(r, f) || (r.threadId === selected && passes(r, { show: 'all', place: f.place }));
 
 // Whether a row is drawn under its own heading.
-export function shows(r: ThreadRow, query: string, f: Filter, selected?: string): boolean {
-  return matches(r, query) && letsIn(r, f, selected);
+export function shows(r: ThreadRow, search: Search, f: Filter, selected?: string): boolean {
+  return matches(r, search) && letsIn(r, f, selected);
 }
 
 // The rows of "Inside threads", the last section: what phone:search found that
 // doesn't match by name, so the answer coming in moves nothing above it.
-// `found`: the answer's threads in its order, best match first, which is kept
-// whatever happens in them. `rows`: the lists' own rows, then the answer's for
-// those no list has. Ones with no `hits` go last: the search doesn't say why
-// it found them (an older backend, or a name with only some of the words).
-export function insideThreads<T extends ThreadRow>(found: string[], rows: T[], hits: ReadonlyMap<string, unknown>, query: string, f: Filter, selected?: string): T[] {
+// `found`: the answer's threads in its order. `lists`: the lists' own rows,
+// then the answer's for those no list has. First those whose line has every
+// word searched for, as the search also finds a message with only one of them
+// and can put it higher; then the other lines. Ones with no `hits` go last:
+// the search doesn't say why it found them (an older backend, or a name with
+// only some of the words). Within each the answer's order is kept, whatever
+// happens in the threads.
+export function insideThreads<T extends ThreadRow>(found: string[], lists: (T[] | undefined)[], hits: ReadonlyMap<string, { line: string }>, search: Search, f: Filter, selected?: string): T[] {
+  if (!found.length) return [];
   const byId = new Map<string, T>();
-  for (const r of rows) if (!byId.has(r.threadId)) byId.set(r.threadId, r);
-  const inside = found.flatMap((id) => byId.get(id) ?? []).filter((r) => !matches(r, query) && letsIn(r, f, selected));
-  return [...inside.filter((r) => hits.has(r.threadId)), ...inside.filter((r) => !hits.has(r.threadId))];
+  for (const rows of lists) for (const r of rows ?? []) if (!byId.has(r.threadId)) byId.set(r.threadId, r);
+  const groups: [T[], T[], T[]] = [[], [], []];
+  for (const id of found) {
+    const r = byId.get(id);
+    if (!r || matches(r, search) || !letsIn(r, f, selected)) continue;
+    const hit = hits.get(id);
+    groups[!hit ? 2 : hasWords(hit.line, search.words) ? 0 : 1].push(r);
+  }
+  return groups.flat();
 }
 
 // What phone:search found that no list here has (unlisted in search-once.ts),

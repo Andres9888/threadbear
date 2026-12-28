@@ -15,7 +15,7 @@ import { messagePath } from './route-path';
 import { lineNear, wordSpans } from './open-at';
 import { ago } from './format';
 import { MenuChoice, Pop } from './menu';
-import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, insideThreads, isFiltering, neighbour, NO_FILTER, placeChoices, placeFound, placesOf, readFolded, readOrder, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, titleSpans, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
+import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, insideThreads, isFiltering, neighbour, NO_FILTER, placeChoices, placeFound, placesOf, readFolded, readOrder, readSearch, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, titleSpans, wakesOf, type Filter, type InboxOrder, type Search, type SectionKey } from './sections';
 import { InboxTaskRows, ThreadTaskTag, useInboxTaskCount } from './inbox-tasks-view';
 import * as Icon from './icons';
 
@@ -54,6 +54,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   useTick();
 
   const q = query.trim();
+  const search = readSearch(q);
   // Searching or filtering looks in the put-away threads too, so they're
   // loaded for it. Otherwise only while their heading is open.
   const narrowing = !!q || isFiltering(filter);
@@ -96,7 +97,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   // A thread can sit in two lists for a moment while the runner moves it, so
   // the first one drawn has it.
   const seen = new Set<string>();
-  const keep = (rows: Row[]) => rows.filter((r) => shows(r, q, filter, selected) && !seen.has(r.threadId) && seen.add(r.threadId));
+  const keep = (rows: Row[]) => rows.filter((r) => shows(r, search, filter, selected) && !seen.has(r.threadId) && seen.add(r.threadId));
   const starred = keep(split.starred);
   const inInbox = keep(split.inbox);
   const running = keep(split.running);
@@ -105,7 +106,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   const allArchived = keep([...archived(den ?? []), ...more.archived]);
   const archive = archiveShown(allArchived, archiveLimit, narrowing, selected);
   const hits = found?.hits ?? NO_HITS;
-  const inside = insideThreads([...foundIds], [...(inbox ?? []), ...(snoozed ?? []), ...(den ?? []), ...fromAnswer], hits, q, filter, selected).filter((r) => !seen.has(r.threadId));
+  const inside = insideThreads([...foundIds], [inbox, snoozed, den, fromAnswer], hits, search, filter, selected).filter((r) => !seen.has(r.threadId));
 
   const count: Record<SectionKey, number> = {
     starred: starred.length,
@@ -126,6 +127,14 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   const asking = !!q && !trouble && !found?.rows;
   const settling = narrowing && !trouble && (!snoozed || !den || (!!q && (!found || found.asking)));
   const nothing = narrowing && !settling && !trouble && drawn.length === 0;
+  // How the search stands, for a screen reader.
+  const says = () => {
+    if (!q) return '';
+    if (trouble) return TROUBLE[trouble];
+    if (inside.length) return `${inside.length} ${inside.length === 1 ? 'thread' : 'threads'} found inside`;
+    if (settling) return 'Searching messages';
+    return nothing ? 'No threads found' : 'Nothing found inside threads';
+  };
 
   // Up and down move through the rows, as on the Mac, from the search box or
   // the list, but not while a menu is open under the focus.
@@ -143,7 +152,7 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
       {isOpen(key) ? (
         <>
           {before}
-          {rows[key].length ? <Rows rows={rows[key]} query={q} selected={selected} inInbox={key === 'inbox'} focusList={focusList} /> : null}
+          {rows[key].length ? <Rows rows={rows[key]} search={search} selected={selected} inInbox={key === 'inbox'} focusList={focusList} /> : null}
           {after}
         </>
       ) : null}
@@ -167,6 +176,10 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
         >
           <Icon.Pencil />
         </a>
+      </div>
+      {/* Always here, as one that comes with its words in it often isn't read out. */}
+      <div className="sr-only" role="status">
+        {says()}
       </div>
       {!ready ? (
         <div className="lists muted pad">Loading…</div>
@@ -198,18 +211,14 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
           {asking || trouble || inside.length ? (
             <>
               <Heading icon={<Icon.Said />} title="Inside threads" count={inside.length} collapsed={false} />
-              {inside.length ? <InsideRows rows={inside} hits={hits} query={q} selected={selected} focusList={focusList} /> : null}
+              {inside.length ? <InsideRows rows={inside} hits={hits} query={q} search={search} selected={selected} focusList={focusList} /> : null}
               {asking ? (
-                <div className="list note waiting" role="status">
+                <div className="list note waiting">
                   <span className="spinner" />
                   Searching messages
                 </div>
               ) : null}
-              {trouble ? (
-                <div className="list note" role="status">
-                  {TROUBLE[trouble]}
-                </div>
-              ) : null}
+              {trouble ? <div className="list note">{TROUBLE[trouble]}</div> : null}
             </>
           ) : settling && drawn.length === 0 ? (
             <div className="list note">Searching…</div>
@@ -341,11 +350,11 @@ function OrderMenu({ order, pick }: { order: InboxOrder; pick: (o: InboxOrder) =
   );
 }
 
-function Rows({ rows, query, selected, inInbox, focusList }: { rows: Row[]; query: string; selected?: string; inInbox: boolean; focusList: () => void }) {
+function Rows({ rows, search, selected, inInbox, focusList }: { rows: Row[]; search: Search; selected?: string; inInbox: boolean; focusList: () => void }) {
   return (
     <ul className="list">
       {rows.map((r) => (
-        <RowLink key={r.threadId} row={r} path={threadPath(r.threadId)} query={query} selected={selected} focusList={focusList} when={<When row={r} />}>
+        <RowLink key={r.threadId} row={r} path={threadPath(r.threadId)} marks={search} selected={selected} focusList={focusList} when={<When row={r} />}>
           {/* Its place, as on the Mac and the phone, with the last thing
               Mike said to it on hover. While it works, what it's doing. */}
           <span className="sub" title={r.asked ? `You: ${r.asked}` : undefined}>
@@ -359,25 +368,27 @@ function Rows({ rows, query, selected, inInbox, focusList }: { rows: Row[]; quer
 }
 
 const NO_HITS: ReadonlyMap<string, Hit> = new Map();
-const WHO = { you: 'You: ', agent: 'Agent: ', tool: 'Tool: ' };
+// A newer backend may say someone this build doesn't know.
+const WHO: Partial<Record<string, string>> = { you: 'You: ', agent: 'Agent: ', tool: 'Tool: ' };
 
 // Opens at the message, in a new tab too. Without one to go to, as usual.
 const insidePath = (threadId: string, hit: Hit | undefined, query: string) => (hit ? messagePath(threadId, hit.seq, query) : threadPath(threadId));
 
 // Threads found by what was said in them: the line, and when it was said.
-function InsideRows({ rows, hits, query, selected, focusList }: { rows: Row[]; hits: ReadonlyMap<string, Hit>; query: string; selected?: string; focusList: () => void }) {
+function InsideRows({ rows, hits, query, search, selected, focusList }: { rows: Row[]; hits: ReadonlyMap<string, Hit>; query: string; search: Search; selected?: string; focusList: () => void }) {
   return (
     <ul className="list">
       {rows.map((r) => {
         const hit = hits.get(r.threadId);
         const said = hit && Date.parse(hit.at);
-        const line = hit && lineNear(hit.line, query);
+        const who = hit?.who && WHO[hit.who];
+        const line = hit && lineNear(hit.line, search.words);
         return (
           <RowLink
             key={r.threadId}
             row={r}
             path={insidePath(r.threadId, hit, query)}
-            query={query}
+            marks={line ? undefined : search}
             selected={selected}
             focusList={focusList}
             when={
@@ -393,8 +404,8 @@ function InsideRows({ rows, hits, query, selected, focusList }: { rows: Row[]; h
             <span className="sub">{placesOf(r).join(', ')}</span>
             {line ? (
               <span className="sub line">
-                {hit.who ? <b>{WHO[hit.who]}</b> : null}
-                <Marked text={line} spans={wordSpans(line, query)} />
+                {who ? <b>{who}</b> : null}
+                <Marked text={line} spans={wordSpans(line, search.words)} />
               </span>
             ) : null}
           </RowLink>
@@ -404,7 +415,8 @@ function InsideRows({ rows, hits, query, selected, focusList }: { rows: Row[]; h
   );
 }
 
-function RowLink({ row: r, path, query, selected, focusList, when, children }: { row: Row; path: string; query: string; selected?: string; focusList: () => void; when: ReactNode; children: ReactNode }) {
+// `marks`: the search to mark in its title, when that's what it was found by.
+function RowLink({ row: r, path, marks, selected, focusList, when, children }: { row: Row; path: string; marks?: Search; selected?: string; focusList: () => void; when: ReactNode; children: ReactNode }) {
   return (
     <li>
       <a
@@ -420,7 +432,7 @@ function RowLink({ row: r, path, query, selected, focusList, when, children }: {
       >
         <span className="row-top">
           {r.needsYou ? <span className="mark needs" title="Needs you" /> : r.unread ? <span className="mark unread" title="Unread" /> : null}
-          <span className="title">{r.title ? <Marked text={r.title} spans={titleSpans(r.title, query)} /> : 'Untitled'}</span>
+          <span className="title">{r.title ? <Marked text={r.title} spans={marks ? titleSpans(r.title, marks) : []} /> : 'Untitled'}</span>
           {r.share?.access === 'link' ? (
             <span className="shared" title="Shared by link">
               <Icon.Link />
@@ -535,9 +547,10 @@ function useFound(token: string, text: string, listed: ReadonlySet<string>) {
   // Whose answer it is too: another deployment's or sign-in's is never shown.
   const [found, setFound] = useState<Found<Row> & { convex: typeof convex; token: string }>();
   const search = useRef<SearchOnce<Row>>(undefined);
+  // Kept live, so each search has the version at hand and asks for nothing more.
+  useQuery(api.phone.me, { token });
   useEffect(() => {
     const once = new SearchOnce<Row>(
-      // The page has the version already, so this asks nothing more.
       async (words) => convex.query(api.phone.search, searchArgs(token, words, (await convex.query(api.phone.me, { token })).apiVersion)),
       (f) => setFound({ ...f, convex, token }),
     );

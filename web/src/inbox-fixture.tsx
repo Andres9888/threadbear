@@ -188,7 +188,7 @@ const client = {
     }
     console.info(`asked ${name} ${JSON.stringify(args)}`);
     if (args.why && on('old')) throw new Error('ArgumentValidationError: Object contains extra field `why`');
-    return name === 'phone:search' && args.text && 'walnut'.startsWith(args.text) ? said() : [];
+    return name === 'phone:search' && args.text && 'walnut'.startsWith(args.text.split(' ').at(-1)!) ? said() : [];
   },
   mutation: async (mutation: FunctionReference<'mutation'>, args: { taskId?: string; state?: TaskState }) => {
     await new Promise((r) => setTimeout(r, 600));
