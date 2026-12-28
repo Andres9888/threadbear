@@ -17,7 +17,7 @@ import { RunnerNotProvedError, threadKey } from '../../src/rpc-auth.ts';
 import { GATED_READS, CallerGate } from '../../src/rpc-gate.ts';
 import { Scheduler, scheduleMethods } from '../../src/schedules.ts';
 import type { PermissionMode } from '../../src/protocol.ts';
-import type { PeerCaller } from '../../src/peer.ts';
+import { HANDING_OVER, type PeerCaller } from '../../src/peer.ts';
 
 const TB = path.join(import.meta.dirname, '..', '..', 'bin', 'tb');
 
@@ -1275,6 +1275,32 @@ test("tb runner's check: can't tell is refused, a thread needs its own runner to
     const refused = { call: async () => { tries++; throw new Error('connection closed (4403): caller does not match its process'); }, close: () => {} } as unknown as RunnerClient;
     assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => refused })) ?? '', /didn't answer/);
     assert.equal(tries, 1);
+    // Closing as it's asked: what it closed for says whether to ask again.
+    const closing = (code: number, reason = '', known = false) => {
+      const closeInfo = { code, reason };
+      const c = { call: async () => { throw new Error(`connection not open (${known ? `closed ${code}` : 'state 2'})`); }, close: () => {}, closeInfo: known ? closeInfo : undefined as typeof closeInfo | undefined, waitClosed: async () => (c.closeInfo = closeInfo) };
+      return c as unknown as RunnerClient;
+    };
+    for (const known of [false, true]) {
+      for (const [code, asked] of [[4503, 2], [1001, 2], [1006, 2], [4403, 1], [4401, 1]] as const) {
+        tries = 0;
+        const said = await ownerOnly(cfg, {}, { ...quick, connect: async () => (++tries < 2 ? closing(code, '', known) : answers) });
+        assert.equal(tries, asked, `${code} ${known}`);
+        if (asked === 2) assert.equal(said, undefined, `${code} ${known}`);
+        else assert.match(said ?? '', /didn't answer/, `${code} ${known}`);
+      }
+    }
+    // A lookup that never works is given up on after three; one handing over isn't.
+    tries = 0;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, retryMs: 25_000, connect: async () => (tries++, closing(4503)) })) ?? '', /didn't answer/);
+    assert.equal(tries, 3);
+    tries = 0;
+    assert.equal(await ownerOnly(cfg, {}, { ...quick, retryMs: 25_000, connect: async () => (++tries < 6 ? closing(4503, HANDING_OVER) : answers) }), undefined);
+    assert.equal(tries, 6);
+    // Asked again, a thread that turns out to be limited is still turned away.
+    tries = 0;
+    const isLimited = { call: async () => ({ threadId: limited.id, limited: true, mode: 'auto' }), close: () => {} } as unknown as RunnerClient;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => (++tries < 2 ? closing(4503) : isLimited) })) ?? '', /on auto/);
     // An older runner with no auth.whoami: fine from a terminal only.
     const old = { call: async () => { throw Object.assign(new Error('Method not found'), { code: -32601 }); }, close: () => {} } as unknown as RunnerClient;
     assert.equal(await ownerOnly(cfg, {}, { ...terminal, connect: async () => old }), undefined);

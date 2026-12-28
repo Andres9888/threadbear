@@ -507,6 +507,8 @@ export async function ownerOnly(cfg: Config, env: NodeJS.ProcessEnv = process.en
   // On a loaded Mac the runner's process lookup times out (4503) or its
   // proof comes late, and asking again soon gets an answer.
   const until = now() + (deps.retryMs ?? CONNECT_RETRY_MS);
+  // Times it connected and then got no answer, limited as connectTb limits hello.
+  let unanswered = 0;
   for (let attempt = 1; ; attempt++) {
     let transient = false;
     let client: RunnerClient | undefined;
@@ -524,7 +526,10 @@ export async function ownerOnly(cfg: Config, env: NodeJS.ProcessEnv = process.en
       } else {
         // An older runner has no auth.whoami: fine from a terminal, not otherwise.
         if (terminal && (e as { code?: unknown })?.code === ErrorCode.methodNotFound) return undefined;
-        transient = isTransientCloseMessage(e) || (e instanceof RunnerNotProvedError && e.timedOut);
+        // The close can still be on its way when the call is refused.
+        const code = await resolveCloseCode(client, e, Math.min(CLOSE_INFO_WAIT_MS, Math.max(0, until - now())));
+        if (!(code === 4503 && client.closeInfo?.reason === HANDING_OVER)) unanswered++;
+        transient = unanswered < MAX_HELLO_ATTEMPTS && isTransientHelloError(e, code);
       }
     } finally {
       client?.close();
