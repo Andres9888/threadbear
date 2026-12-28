@@ -336,6 +336,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   lately refused on and when (ids, times and, for Codex, `auth.json`'s
   modification time only, never its contents), so pools still skip them after a
   restart,
+  `token-tally.json` and `token-history.json`, how many tokens each login
+  spent each hour (numbers only; the second is kept for good),
   `usage.json`, local usage readings and shared Claude spend-limit retry
   times by login, so an update can resume waits before the next sync,
   `shared-pools.json`, the last pools your Convex backend had, which every

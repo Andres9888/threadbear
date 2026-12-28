@@ -162,8 +162,9 @@ impl UsageState {
 }
 
 /// `usage.stats` (or `usage.refresh`, with `force`) for `days` days. A
-/// runner from before 9 Dec 2026 takes up to 14 and answers `-32602` for
-/// more: it gets 14, and the 30 and 90 days' charts show what it has.
+/// runner from before 28 Dec 2026 takes up to 92 and one from before 9 Dec up
+/// to 14, answering `-32602` for more: it's asked for that, and the longer
+/// charts show what it has.
 async fn usage_call(
     client: Arc<threadbear_client::runner::Client>,
     method: &'static str,
@@ -174,10 +175,13 @@ async fn usage_call(
         Some(force) => json!({ "days": days, "force": force }),
         None => json!({ "days": days }),
     };
-    match call(client.clone(), method, params(days)).await {
-        Err(e) if e.code == -32602 && days > 14 => call(client, method, params(14)).await,
-        other => other,
+    let mut res = call(client.clone(), method, params(days)).await;
+    for most in [92, 14] {
+        if days > most && matches!(&res, Err(e) if e.code == -32602) {
+            res = call(client.clone(), method, params(most)).await;
+        }
     }
+    res
 }
 
 async fn fetch_usage(
@@ -200,8 +204,8 @@ async fn fetch_usage(
 }
 
 impl Threadbear {
-    /// Loads up to 92 days of hourly token counts for the new-thread stats
-    /// horizon when the Usage panel hasn't already fetched them recently.
+    /// Loads 92 days of hourly token counts, or as many as the Usage panel's
+    /// chart shows (they share them), for the new-thread stats horizon when the Usage panel hasn't already fetched them recently.
     pub(crate) fn ensure_new_thread_usage_stats(&mut self, cx: &mut Context<Self>) {
         if !self.connected()
             || self.usage.supported == Some(false)
@@ -218,8 +222,9 @@ impl Threadbear {
         }
         self.usage.new_thread_fetched_at = Some(Instant::now());
         let client = self.client.clone();
+        let days = self.usage.range.stats_days().max(92);
         self.usage.new_thread_fetch = Some(cx.spawn(async move |this, cx| {
-            let res = usage_call(client, "usage.stats", 92, None).await;
+            let res = usage_call(client, "usage.stats", days, None).await;
             this.update(cx, |t, cx| {
                 t.usage.new_thread_fetch = None;
                 match res {
@@ -278,7 +283,7 @@ impl Threadbear {
                     }
                     // Two weeks at least: the charts show one, and both tell
                     // whether a login keeps its weekends quiet
-                    // (`usage::quiet_weekends`); 30 or 90 days when the chart
+                    // (`usage::quiet_weekends`); more when the chart
                     // shows those.
                     let (res, refresh_missing) =
                         fetch_usage(client, try_refresh, false, days).await;
@@ -873,7 +878,7 @@ fn tokens_chart(
     // A menu rather than segments since 9 Dec, when 30 and 90 days came in
     // (Mike's pick, option C): four wouldn't fit the docked panel.
     const RANGE_TIP: &str =
-        "Show today by the hour, the last 7 or 30 days by the day, or 90 days by the week";
+        "Show today by the hour, the last 7 or 30 days by the day, 90 or 365 days by the week, or all of it";
     let app = cx.entity().downgrade();
     let segments = div()
         .id("usage-range")
@@ -3097,7 +3102,8 @@ pub(crate) fn automation(
         };
     }
     if let Some(range) = cmd["range"].as_str() {
-        let range = Range::from_name(range).ok_or("range is today, week, month or quarter")?;
+        let range =
+            Range::from_name(range).ok_or("range is today, week, month, quarter, year or all")?;
         app.update(cx, |t, cx| t.set_usage_range(range, cx));
         return Ok(json!(format!("ok {}", range.name())));
     }

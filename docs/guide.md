@@ -3148,8 +3148,11 @@ minutes old, the row says when it was taken ("Numbers from 11:55 am").
 At the top it shows what you've spent: tokens today (and what a usual day
 had spent by this time), in the last hour and over the last 7 days, with a
 chart by the hour or by the day, each login in its own colour. The menu on
-the chart picks Today, 7, 30 or 90 days (90 days by the week), and the third
-number follows it. Hover a bar
+the chart picks Today, 7, 30, 90 or 365 days, or All time, and the third
+number follows it. 90 and 365 days go by the week, and All time does too
+until there's more than a year, then by the month. Token counts are kept for
+good, starting with what your agents' files still had when Threadbear first
+read them (up to 91 days). Hover a bar
 to see who spent what. The tokens are read from the Claude, Codex,
 OpenCode, Grok and Gemini (Antigravity) files on your Mac, so work done
 outside Threadbear counts too; the first read takes a minute or so after the runner updates.

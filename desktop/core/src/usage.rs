@@ -566,7 +566,7 @@ pub fn by_day<Tz: TimeZone>(
     merge(bars)
 }
 
-/// One bar per login per slot, for the 30 and 90 days' charts: `slots` are
+/// One bar per login per slot, for the charts of 30 days and longer: `slots` are
 /// (start, length), in order and not overlapping.
 pub fn by_slot(stats: &Stats, accounts: &[impl AsRef<str>], slots: &[(i64, i64)]) -> Vec<Bar> {
     let mut bars = Vec::new();
@@ -889,7 +889,7 @@ fn runs_out<Tz: TimeZone>(
 /// whole days count: from the day after its first hour with tokens (the
 /// history may begin part way through it) to yesterday, and no more than the
 /// last `WEEKEND_DAYS_BACK` of them, so the verdict doesn't change when the
-/// chart's 30 or 90 days bring in a longer history.
+/// chart's longer ranges bring in a longer history.
 pub fn quiet_weekends<Tz: TimeZone>(hours: &[Hour], now: i64, zone: &Tz) -> Option<f64> {
     let first = hours
         .iter()
@@ -1786,7 +1786,7 @@ pub struct Tile {
 }
 
 /// Today's tokens, the last hour's and the chart's range's (`SpendSection`):
-/// the week's, or 30 or 90 days' when the chart shows those (Mike's pick, 9
+/// the week's, or a longer one's when the chart shows that (Mike's pick, 9
 /// Dec). One short line under each number, the sentence in its tip: two
 /// lines of "Usually 120M by n..." in the docked panel read as clutter (Mike,
 /// 2 Nov).
@@ -1801,7 +1801,17 @@ pub fn tiles<Tz: TimeZone>(
     let today_sum = today(stats, &ids, now, zone);
     let last = last_hour(stats, &ids, now, zone);
     let usual = usual_by_now(stats, &ids, now, 7, zone);
-    let days = range.days();
+    // A day's share over the days there are, for the ranges that reach back
+    // further than most Macs have numbers for.
+    let days = match range {
+        Range::Year | Range::All => {
+            let first = first_day(stats, &ids, zone).unwrap_or(now);
+            (1..range.days())
+                .find(|d| day_start_after(now, 1 - d, zone) <= first)
+                .unwrap_or(range.days())
+        }
+        _ => range.days(),
+    };
     let span = total(
         stats,
         &ids,
@@ -1828,8 +1838,9 @@ pub fn tiles<Tz: TimeZone>(
 }
 
 /// Which the chart shows: today by the hour, the last 7 or 30 days by the
-/// day, or the last 13 weeks by the week (90 days, as daily bars there turn
-/// into slivers). Remembered as the Swift app's `usage.chartRange` is.
+/// day, the last 13 or 52 weeks by the week (90 or 365 days, as daily bars
+/// there turn into slivers), or everything the runner has, by the week for a
+/// year and by the month after that. Remembered as the Swift app's `usage.chartRange` is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Range {
     #[default]
@@ -1837,10 +1848,19 @@ pub enum Range {
     Week,
     Month,
     Quarter,
+    Year,
+    All,
 }
 
 impl Range {
-    pub const ALL: [Range; 4] = [Range::Today, Range::Week, Range::Month, Range::Quarter];
+    pub const ALL: [Range; 6] = [
+        Range::Today,
+        Range::Week,
+        Range::Month,
+        Range::Quarter,
+        Range::Year,
+        Range::All,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -1848,6 +1868,8 @@ impl Range {
             Range::Week => "week",
             Range::Month => "month",
             Range::Quarter => "quarter",
+            Range::Year => "year",
+            Range::All => "all",
         }
     }
 
@@ -1869,32 +1891,57 @@ impl Range {
             Range::Today | Range::Week => "7 days",
             Range::Month => "30 days",
             Range::Quarter => "90 days",
+            Range::Year => "365 days",
+            Range::All => "All time",
         }
     }
 
-    /// The days the third tile adds up.
+    /// The days the third tile adds up, at most.
     pub fn days(self) -> i64 {
         match self {
             Range::Today | Range::Week => 7,
             Range::Month => 30,
             Range::Quarter => 90,
+            Range::Year => 365,
+            Range::All => 36_500,
         }
     }
 
     /// The days of `usage.stats` the panel asks for: two weeks at least
     /// (`quiet_weekends`), or enough for the chart's first whole day; 13
-    /// weeks for 90 days.
+    /// weeks for 90 days, 52 for 365.
     pub fn stats_days(self) -> i64 {
         match self {
             Range::Today | Range::Week => 14,
             Range::Month => 31,
             Range::Quarter => 92,
+            Range::Year => 367,
+            Range::All => 36_500,
         }
     }
 }
 
 /// How many weeks the 90 days' chart has.
 const QUARTER_WEEKS: i64 = 13;
+/// And the 365 days', which is also as far as All time goes by the week.
+const YEAR_WEEKS: i64 = 52;
+
+/// The start of the first day any of these logins spent something.
+fn first_day<Tz: TimeZone>(stats: &Stats, accounts: &[&str], zone: &Tz) -> Option<i64> {
+    accounts
+        .iter()
+        .flat_map(|id| stats.hours(id))
+        .filter(|h| h.total() > 0)
+        .map(|h| h.start)
+        .min()
+        .map(|at| start_of_day(at, zone))
+}
+
+/// The start of the month the day `ms` is in.
+fn start_of_month<Tz: TimeZone>(ms: i64, zone: &Tz) -> i64 {
+    let day = local(ms, zone).map_or(1, |d| i64::from(d.day()));
+    day_start_after(ms, 1 - day, zone)
+}
 
 /// The chart over the cards (`TokensChart`): tokens by the hour today or by
 /// the day for the last week, stacked by login.
@@ -1955,9 +2002,21 @@ impl Chart {
             Range::Week => day_label(slot, now, zone),
             Range::Month if same_day(slot, now, zone) => "Today".to_owned(),
             Range::Month => format!("{} {}", weekday(slot, zone), date_words(slot, zone)),
-            Range::Quarter => format!("Week from {}", date_words(slot, zone)),
+            _ if self.title == BY_MONTH => month_words(slot, zone),
+            Range::Quarter | Range::Year | Range::All => {
+                format!("Week from {}", date_words(slot, zone))
+            }
         }
     }
+}
+
+const BY_MONTH: &str = "Tokens by month";
+
+/// "Nov 2026".
+fn month_words<Tz: TimeZone>(at: i64, zone: &Tz) -> String {
+    local(at, zone).map_or_else(String::new, |d| {
+        format!("{} {}", MONTHS[d.month0() as usize], d.year())
+    })
 }
 
 /// "24 Nov".
@@ -1986,14 +2045,35 @@ pub fn chart<Tz: TimeZone>(
     let ids: Vec<&str> = accounts.iter().map(|a| a.id.as_str()).collect();
     let midnight = start_of_day(now, zone);
     let end = day_start_after(midnight, 1, zone);
+    // The weeks the bars go back, counting to the end of today; none by the month.
+    let weeks = match range {
+        Range::Quarter => Some(QUARTER_WEEKS),
+        Range::Year => Some(YEAR_WEEKS),
+        Range::All => {
+            let first = first_day(stats, &ids, zone).unwrap_or(midnight);
+            (1..=YEAR_WEEKS).find(|w| day_start_after(midnight, 1 - 7 * w, zone) <= first)
+        }
+        _ => None,
+    };
+    let months: Vec<i64> = if range == Range::All && weeks.is_none() {
+        let first = first_day(stats, &ids, zone).unwrap_or(midnight);
+        let mut out = vec![start_of_month(midnight, zone)];
+        while let Some(&at) = out.last().filter(|at| **at > first) {
+            out.push(start_of_month(day_start_after(at, -1, zone), zone));
+        }
+        out.reverse();
+        out
+    } else {
+        Vec::new()
+    };
     let (title, start) = match range {
         Range::Today => ("Tokens by hour", midnight),
         Range::Week => ("Tokens by day", day_start_after(midnight, -6, zone)),
         Range::Month => ("Tokens by day", day_start_after(midnight, -29, zone)),
-        Range::Quarter => (
-            "Tokens by week",
-            day_start_after(midnight, 1 - 7 * QUARTER_WEEKS, zone),
-        ),
+        Range::Quarter | Range::Year | Range::All => match weeks {
+            Some(w) => ("Tokens by week", day_start_after(midnight, 1 - 7 * w, zone)),
+            None => (BY_MONTH, months.first().copied().unwrap_or(midnight)),
+        },
     };
     let slots: Vec<(i64, i64)> = match range {
         Range::Today => (0..)
@@ -2013,10 +2093,18 @@ pub fn chart<Tz: TimeZone>(
             .map(|d| day_start_after(start, d, zone))
             .map(|s| (s, day_start_after(s, 1, zone) - s))
             .collect(),
-        Range::Quarter => (0..QUARTER_WEEKS)
-            .map(|w| day_start_after(start, 7 * w, zone))
-            .map(|s| (s, day_start_after(s, 7, zone) - s))
-            .collect(),
+        Range::Quarter | Range::Year | Range::All => match weeks {
+            Some(n) => (0..n)
+                .map(|w| day_start_after(start, 7 * w, zone))
+                .map(|s| (s, day_start_after(s, 7, zone) - s))
+                .collect(),
+            // This month's runs to the end of today.
+            None => months
+                .iter()
+                .zip(months.iter().skip(1).chain([&end]))
+                .map(|(s, next)| (*s, next - s))
+                .collect(),
+        },
     };
     let bars = match range {
         Range::Today => today_by_hour(stats, &ids, now, zone),
@@ -2034,15 +2122,27 @@ pub fn chart<Tz: TimeZone>(
             .iter()
             .map(|(s, _)| (*s, day_label(*s, now, zone)))
             .collect(),
-        // A date every week, or every four, from the first slot: none near
-        // the right edge, where its words wouldn't fit.
-        Range::Month | Range::Quarter => {
-            let every = if range == Range::Month { 7 } else { 4 };
+        // A date every week, every four, or four or five over anything longer,
+        // from the first slot: none near the right edge, where its words
+        // wouldn't fit.
+        Range::Month | Range::Quarter | Range::Year | Range::All => {
+            let every = match range {
+                Range::Month => 7,
+                Range::Quarter => 4,
+                _ => slots.len().div_ceil(5),
+            };
             slots
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| i % every == 0 && i + 3 <= slots.len())
-                .map(|(_, (s, _))| (*s, date_words(*s, zone)))
+                .map(|(_, (s, _))| {
+                    let words = if title == BY_MONTH {
+                        month_words(*s, zone)
+                    } else {
+                        date_words(*s, zone)
+                    };
+                    (*s, words)
+                })
                 .collect()
         }
     };
@@ -5363,6 +5463,12 @@ mod tests {
         let month = tiles(&s, &l.accounts, Range::Month, now, &z);
         assert_eq!(month[2].value, "9.5M");
         assert_eq!(month[2].detail.as_deref(), Some("317k a day"));
+        // Over the four days there are, not a year of them.
+        for (range, title) in [(Range::Year, "365 days"), (Range::All, "All time")] {
+            let long = &tiles(&s, &l.accounts, range, now, &z)[2];
+            assert_eq!((long.title, long.value.as_str()), (title, "9.5M"));
+            assert_eq!(long.detail.as_deref(), Some("2.4M a day"));
+        }
         assert_eq!(
             t[1].tip,
             "Tokens in the last 60 minutes, across every login. Today has averaged 172k an hour."
@@ -5473,6 +5579,50 @@ mod tests {
             "two weeks for quiet weekends"
         );
         assert!(Range::Quarter.stats_days() * DAY >= now - quarter.start);
+        let year = chart(&s, &l.accounts, Range::Year, now, &z);
+        assert_eq!((year.title, year.slots.len()), ("Tokens by week", 52));
+        assert_eq!(year.slots[51], quarter.slots[12]);
+        assert_eq!(year.ticks.len(), 5);
+        assert!(Range::Year.stats_days() * DAY >= now - year.start);
+    }
+
+    #[test]
+    fn all_time_goes_by_the_week_for_a_year_then_by_the_month() {
+        let z = zone();
+        let now = at(14, 30);
+        let l = logins();
+        let all = |first: i64| {
+            let s = stats(vec![(
+                "claude-main",
+                vec![hour_of(first, 5), hour_of(at(9, 0), 7)],
+            )]);
+            let c = chart(&s, &l.accounts, Range::All, now, &z);
+            // Every token is in some bar, and the slots leave no gaps.
+            assert_eq!(c.bars.iter().map(|b| b.tokens).sum::<i64>(), 12);
+            assert!(c.slots.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0));
+            assert_eq!(c.slots.last().map(|(s, len)| s + len), Some(c.end));
+            assert_eq!(c.start, c.slots[0].0);
+            c
+        };
+        assert_eq!(all(at(8, 0)).slots.len(), 1);
+        assert_eq!(all(at(9, 0) - 10 * DAY).slots.len(), 2);
+        let year = all(at(0, 0) - 363 * DAY);
+        assert_eq!((year.title, year.slots.len()), ("Tokens by week", 52));
+        // 29 October 2026, back to 30 October 2025.
+        let months = all(at(0, 0) - 364 * DAY);
+        assert_eq!((months.title, months.slots.len()), ("Tokens by month", 13));
+        assert_eq!(months.slot_words(months.start, now, &z), "Oct 2025");
+        assert_eq!(
+            months
+                .ticks
+                .iter()
+                .map(|(_, w)| w.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Oct 2025", "Jan 2026", "Apr 2026", "Jul 2026"]
+        );
+        assert!(all(at(0, 0) - 2000 * DAY).ticks.len() <= 5);
+        let none = chart(&Stats::default(), &l.accounts, Range::All, now, &z);
+        assert_eq!((none.slots.len(), none.bars.len()), (1, 0));
     }
 
     #[test]

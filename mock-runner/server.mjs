@@ -221,7 +221,8 @@ function seeded(seed) {
 function mockUsageStats(days) {
   const HOUR = 3_600_000;
   const now = Date.now();
-  const since = now - days * 24 * HOUR;
+  // It has been going for 200 days.
+  const since = now - Math.min(days, 200) * 24 * HOUR;
   const firstHour = Math.floor(since / HOUR) * HOUR;
   const tokens = [];
   const limits = [];
@@ -1953,7 +1954,7 @@ async function dispatch(client, method, p) {
     case 'usage.stats': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const days = p.days ?? 8;
-      if (!Number.isInteger(days) || days < 1 || days > 92) throw rpcError(-32602, 'days must be a whole number from 1 to 92');
+      if (!Number.isInteger(days) || days < 1 || days > 36600) throw rpcError(-32602, 'days must be a whole number from 1 to 36600');
       return mockUsageStats(days);
     }
     // The Usage panel's refresh (docs/protocol/settings.md): a moment's wait
@@ -1964,7 +1965,7 @@ async function dispatch(client, method, p) {
     case 'usage.refresh': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const days = p.days ?? 8;
-      if (!Number.isInteger(days) || days < 1 || days > 92) throw rpcError(-32602, 'days must be a whole number from 1 to 92');
+      if (!Number.isInteger(days) || days < 1 || days > 36600) throw rpcError(-32602, 'days must be a whole number from 1 to 36600');
       if (!p.force) await new Promise((r) => setTimeout(r, 20_000));
       if (p.force) {
         await new Promise((r) => setTimeout(r, 1200));

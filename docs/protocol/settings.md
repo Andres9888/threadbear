@@ -627,7 +627,7 @@ type UsageStats = {
   // Per login, hourly estimated USD spend and tokens by upstream provider
   // and model, oldest first: [startMs, provider, model, costUsd, totalTokens].
   // `startMs` is the start of the UTC hour, so the app buckets today and
-  // the last 7, 30 or 90 days in its own time zone, as it does for `tokens`.
+  // any longer range in its own time zone, as it does for `tokens`.
   spend?: { accountId: string, hours: [number, string, string, number, number][] }[]
 }
 ```
@@ -658,14 +658,17 @@ type UsageStats = {
   look, once a minute, and keeps the hourly totals and where it got to in
   each file in `<data dir>/token-tally.json`, so a restart doesn't read
   everything again. The first read goes back 91 days and takes a while
-  (`ready: false` until it's done). Hours older than 92 days are dropped.
+  (`ready: false` until it's done). Hours older than 92 days move to
+  `<data dir>/token-history.json` and stay there for good
+  (`runner/src/token-history.ts`): `token-tally.json` can be read again from
+  the transcripts, but by then those may be gone.
   A `token-tally.json` kept for fewer days (15, before 9 Dec 2026) is read
   again from scratch, so the Usage panel's 90 days fill in at once.
   `THREADBEAR_TOKEN_TALLY=off` turns the reading off (dev runners and the
   e2e tests set it): `tokens` stays empty and `ready` false.
 - **Limit readings** are whatever `accounts.updated` would show, sampled
   as above into `<data dir>/usage-history.json`, kept for 8 days.
-- A draining runner (Handovers) keeps neither file: both are the new
+- A draining runner (Handovers) writes none of these files: they're the new
   runner's to write.
 
 ## Pools

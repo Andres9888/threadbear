@@ -172,17 +172,83 @@ test('tally: old files are skipped on the first read, old hours are dropped, row
   assert.deepEqual(hoursOf(t, 'claude-a'), [[H('2026-10-29T08:00:00Z'), 3, 0, 0, 0]]);
   s.clock.advance(93 * 24 * HOUR_MS);
   await t.pass();
-  assert.deepEqual(t.rows(0), [], 'everything is older than 92 days now');
+  const kept = [[H('2026-10-29T08:00:00Z'), 3, 0, 0, 0]];
+  assert.deepEqual(hoursOf(t, 'claude-a'), kept, 'older than 92 days, and still there');
   await t.flushed();
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.data, 'token-tally.json'), 'utf8')).hours, {}, 'out of the tally');
   const t2 = s.make();
   await t2.pass();
-  assert.deepEqual(t2.rows(0), []);
+  assert.deepEqual(hoursOf(t2, 'claude-a'), kept);
+  // The transcript goes on: its old lines aren't counted again.
+  fs.appendFileSync(f, assistant('a3', '2027-01-30T08:00:00Z', { input: 4 }) + '\n');
+  await t2.pass();
+  const both = [...kept, [H('2027-01-30T08:00:00Z'), 4, 0, 0, 0]];
+  assert.deepEqual(hoursOf(t2, 'claude-a'), both);
+  await t2.flushed();
+  // Nor with the tally lost and the transcripts read again, or gone.
+  fs.rmSync(path.join(s.data, 'token-tally.json'));
+  const t4 = s.make();
+  await t4.pass();
+  assert.deepEqual(hoursOf(t4, 'claude-a'), both);
+  await t4.flushed();
+  fs.rmSync(path.join(s.data, 'token-tally.json'));
+  fs.rmSync(f);
+  const t5 = s.make();
+  await t5.pass();
+  assert.deepEqual(hoursOf(t5, 'claude-a'), kept);
+  assert.deepEqual(t5.rows(s.clock.now() - 24 * HOUR_MS).flatMap((r) => r.hours), []);
   // rows(since) keeps an hour that ends after `since`.
   const s2 = setup();
   fs.writeFileSync(path.join(s2.claudeDir, 'projects', 'proj', 'b.jsonl'), assistant('b1', '2026-10-29T08:59:00Z', { input: 1 }) + '\n' + assistant('b2', '2026-10-29T10:00:00Z', { input: 2 }) + '\n');
   const t3 = s2.make();
   await t3.pass();
   assert.deepEqual(t3.rows(H('2026-10-29T09:30:00Z'))[0].hours, [[H('2026-10-29T10:00:00Z'), 2, 0, 0, 0]]);
+});
+
+test('history: old hours stay in the tally when they cannot be kept, and a bad file is left alone', async () => {
+  for (const bad of ['{"version":1,"hours":', '{"version":2}']) {
+    const s = setup();
+    const file = path.join(s.data, 'token-history.json');
+    fs.writeFileSync(file, bad);
+    fs.writeFileSync(path.join(s.claudeDir, 'projects', 'proj', 'a.jsonl'), assistant('a1', '2026-10-29T08:00:00Z', { input: 3 }) + '\n');
+    const t = s.make();
+    await t.pass();
+    s.clock.advance(93 * 24 * HOUR_MS);
+    await t.pass();
+    await t.flushed();
+    const kept = [[H('2026-10-29T08:00:00Z'), 3, 0, 0, 0]];
+    assert.equal(fs.readFileSync(file, 'utf8'), bad);
+    assert.deepEqual(hoursOf(t, 'claude-a'), kept);
+    // Mended, they go in at the next look, beside what it had.
+    fs.writeFileSync(file, JSON.stringify({ version: 1, hours: { gone: [[H('2025-01-01T00:00:00Z'), 1, 0, 0, 0]] }, spend: {} }));
+    const t2 = s.make();
+    await t2.pass();
+    assert.deepEqual(hoursOf(t2, 'claude-a'), kept);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).hours).sort(), ['claude-a', 'gone']);
+  }
+});
+
+test('history: a write that fails is tried again, and a runner handing over writes none', async () => {
+  const s = setup();
+  const file = path.join(s.data, 'token-history.json');
+  fs.writeFileSync(path.join(s.claudeDir, 'projects', 'proj', 'a.jsonl'), assistant('a1', '2026-10-29T08:00:00Z', { input: 3 }) + '\n');
+  const t = s.make();
+  await t.pass();
+  await t.flushed();
+  const old = s.make();
+  old.stopWriting();
+  s.clock.advance(93 * 24 * HOUR_MS);
+  await old.pass();
+  assert.equal(fs.existsSync(file), false);
+  fs.mkdirSync(path.join(file, 'in-the-way'), { recursive: true });
+  await t.pass();
+  const kept = [[H('2026-10-29T08:00:00Z'), 3, 0, 0, 0]];
+  await t.flushed();
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.data, 'token-tally.json'), 'utf8')).hours, { 'claude-a': kept });
+  fs.rmSync(file, { recursive: true });
+  await t.pass();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).hours, { 'claude-a': kept });
+  assert.deepEqual(hoursOf(t, 'claude-a'), kept);
 });
 
 test('tally: two logins on the same folder count it once; a stopped tally writes nothing', async () => {
@@ -316,7 +382,8 @@ test('usage.stats: the shape, days filtering both, and bad days', async () => {
   ]);
   const one = m({ days: 1 }) as { tokens: { hours: unknown[] }[] };
   assert.equal(one.tokens[0].hours.length, 1);
-  for (const days of [0, 93, 2.5, '3']) {
+  assert.deepEqual((m({ days: 36_500 }) as { tokens: unknown }).tokens, all.tokens);
+  for (const days of [0, 36_601, 2.5, '3']) {
     assert.throws(() => m({ days }), (e: unknown) => e instanceof RpcError && e.code === -32602);
   }
 });
@@ -457,10 +524,13 @@ test('tally: OpenCode v2 db counts tokens and spend, catches streaming completio
   const stats = usageStatsMethods({ tally: t2, history, clock })['usage.stats']({ days: 1 }) as { spend?: unknown };
   assert.deepEqual(stats.spend, t2.spendRows(NOW - 24 * HOUR_MS));
 
-  // Prunes after 92 days.
+  // Kept past 92 days, by a new runner too.
+  const spent = t2.spendRows(0);
   clock.advance(93 * 24 * HOUR_MS);
   await t2.pass();
-  assert.deepEqual(t2.spendRows(0), []);
+  assert.deepEqual(t2.spendRows(0), spent);
+  await t2.flushed();
+  assert.deepEqual(make().spendRows(0), spent);
 });
 
 test('tally: OpenCode v1 message table fallback and missing db do not throw', async () => {
