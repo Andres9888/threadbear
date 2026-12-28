@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeHarness } from '../helpers/fakes.ts';
 import { nullLogger } from '../../src/log.ts';
-import { JobStates, LOOK_MS, queuedSince, type JobProbe, type Output } from '../../src/job-state.ts';
+import { JobStates, LOOK_MS, queuedSince, worksElsewhere, type JobProbe, type Output } from '../../src/job-state.ts';
 import { joinQueue, readLanding, setRunning, type Landing } from '../../src/land-queue.ts';
 import { parseWhere, type BackgroundShell, type TaskFile } from '../../src/stuck-jobs.ts';
 
@@ -85,7 +85,7 @@ function setUp(tasks = [job('b1')]) {
   const iso = (ms: number) => new Date(ms).toISOString();
   // A shell with this much CPU, writing to its task file at `wrote`.
   const shell = (cpu: number, more: { command?: string; files?: string[]; cwd?: string } = {}, id = 'b1'): BackgroundShell =>
-    ({ taskId: id, cpuSeconds: cpu, commands: ['zsh'], processes: [{ pid: 10, cpuSeconds: cpu, startedAt: began, command: more.command ?? 'ssh box run', files: more.files, cwd: more.cwd }] });
+    ({ taskId: id, cpuSeconds: cpu, commands: ['zsh'], processes: [{ pid: 10, cpuSeconds: cpu, startedAt: began, command: more.command ?? 'npm test', files: more.files, cwd: more.cwd }] });
   const wrote = (text: string, when = h.clock.now(), id = 'b1') => {
     probe.files.set(id, { startedAt: began, lastOutputAt: when });
     probe.own.set(id, { text, writtenAt: when });
@@ -255,6 +255,45 @@ test('output that goes down a pipe where nobody can see it is never called quiet
   h.clock.advance(40 * MIN);
   await states.look();
   assert.equal(state(), undefined);
+});
+
+// Both from 28 Dec 2026, 36 minutes in with nothing in their output: one in
+// line on the cloud machine, one behind it on remote.sh's own lock.
+test('a job waiting on another machine with no line to read is left as today', async () => {
+  const shapes = [
+    ['/bin/bash desktop/scripts/remote.sh cloud -- bash -c cd desktop && cargo clippy', "ssh -o ServerAliveInterval=30 cloud env THREADBEAR_PERF_LOCK_LABEL='remote.sh from slot-16' bash"],
+    ['/bin/bash desktop/scripts/remote.sh cloud -- desktop/scripts/spec.sh', 'perl -e use Fcntl ":flock"; flock($f, LOCK_EX) or exit 1 1'],
+    ['/bin/bash /w/scripts/check-remote.sh cloud,tinker-desk --quick'],
+    ['ssh tinker-desk ~/.local/bin/heavy bash encode.sh'],
+  ];
+  for (const commands of shapes) {
+    const { h, probe, states, began, state, shell, wrote } = setUp();
+    wrote('', began);
+    // Copying the checkout over takes some CPU here, which isn't its turn.
+    for (const [minute, cpu] of [[1, 3], [36, 3.1], [6, 3.1], [30, 3.2]]) {
+      h.clock.advance(minute * MIN);
+      const tree = shell(cpu, { command: "/bin/zsh -c 'x' > /tmp/x.log" });
+      tree.processes!.push(...commands.map((command, i) => ({ command, pid: 20 + i, cpuSeconds: 0, startedAt: began })));
+      probe.bySession = [tree];
+      await states.look();
+      assert.equal(state(), undefined, `${commands[0]} after ${minute}m`);
+    }
+    // Back on this Mac, its half hour starts over.
+    probe.bySession = [shell(3.2)];
+    for (let i = 0; i < 5; i++) {
+      h.clock.advance(5 * MIN);
+      await states.look();
+      assert.equal(state(), undefined);
+    }
+    h.clock.advance(6 * MIN);
+    await states.look();
+    assert.equal(state()?.is, 'quiet');
+  }
+});
+
+test('waiting on another machine is told by the process, not by text that mentions it', () => {
+  for (const line of ['ssh box ls', '/usr/bin/ssh -T box', 'bash scripts/check-remote.sh cloud', 'perl /w/scripts/perf-lock.pl - bash x', '/bin/bash /Users/m/.local/bin/heavy make']) assert.equal(worksElsewhere(line), true, line);
+  for (const line of ['/bin/zsh -c desktop/scripts/remote.sh cloud -- x; sleep 9999', 'grep ssh notes.txt', 'node server.mjs ssh', 'sleep 60', '']) assert.equal(worksElsewhere(line), false, line);
 });
 
 test("a landing's place is read from the queue's files, which are left alone", () => {

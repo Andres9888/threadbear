@@ -125,6 +125,19 @@ function matchQueueLine(text: string): { line: QueueLine; match: RegExpMatchArra
   return undefined;
 }
 
+// Whether a process waits on another machine: ssh, or one of the scripts that
+// queue for one and run a command there. Its work, and its place in line,
+// happen where this Mac's CPU says nothing of them. On 28 Dec 2026 two such
+// jobs sat 36 minutes with nothing in their output, behind a landing's check,
+// and the stuck-job check took both for stuck. Only a process that is one,
+// never a shell whose -c text mentions it.
+const SHELL = /(?:^|\/)(?:ba|z|da)?sh$/;
+const ELSEWHERE = /(?:^|\/)(?:ssh|heavy|remote\.sh|check-remote\.sh|host-turn\.sh|perf-lock\.pl)$/;
+export function worksElsewhere(commandLine: string): boolean {
+  const [first = '', second = ''] = commandLine.trim().split(/\s+/);
+  return ELSEWHERE.test(first) || ((SHELL.test(first) || /(?:^|\/)perl$/.test(first)) && ELSEWHERE.test(second));
+}
+
 // What's remembered of a job between looks.
 type Memory = {
   state?: BackgroundState;
@@ -135,6 +148,8 @@ type Memory = {
   cpu?: { look: CpuLook; at: number };
   // Whether it stayed idle over a whole CPU window (SWEEP_MS).
   idle: boolean;
+  // The last look that found it waiting on another machine.
+  elsewhereAt?: number;
   handoffUntil?: number;
 };
 
@@ -163,16 +178,21 @@ export function judgeJob(memory: Memory, look: Look): BackgroundState | undefine
   // A sub-agent's file is its transcript, so its time is enough.
   const wroteAt = task.kind === 'agent' ? file.lastOutputAt : newest && !findQueueEnd(newest.text) ? newest.writtenAt : undefined;
   if (wroteAt !== undefined) memory.activeAt = Math.max(memory.activeAt ?? 0, wroteAt);
-  if (shell) lookAtCpu(memory, shell, file, now);
+  const processes = shell?.processes ?? [];
+  const elsewhere = processes.some((p) => worksElsewhere(p.command));
+  if (elsewhere) {
+    memory.elsewhereAt = now;
+    memory.cpu = undefined;
+    memory.idle = false;
+  } else if (shell) lookAtCpu(memory, shell, file, now);
 
   const seenAt = memory.activeAt;
   if (seenAt !== undefined && now - seenAt < QUIET_MS) return say('working', memory.workSince);
 
   // Quiet: only where output would have shown and nothing means it to be.
-  const since = Math.max(seenAt ?? 0, memory.workSince, file.lastOutputAt);
+  const since = Math.max(seenAt ?? 0, memory.workSince, file.lastOutputAt, memory.elsewhereAt ?? 0);
   if (now - since < QUIET_MS) return undefined;
   if (task.kind === 'agent') return say('quiet', since);
-  const processes = shell?.processes ?? [];
   if (!shell || !memory.idle || landingStarted(processes) !== undefined || processes.some((p) => p.piped)) return undefined;
   // The first wait on Mike sets it, as in stuck-jobs.ts.
   memory.handoffUntil ??= waitDeadline(processes);

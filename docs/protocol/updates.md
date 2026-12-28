@@ -827,7 +827,9 @@ sets each `BackgroundTask`'s `state`:
 - `quiet`: 30 minutes of neither, where the runner could have seen
   either. `since` is when it was last seen doing something. Never said
   of output that goes through a pipe, which can be held back, a landing,
-  a monitor or a wait for Mike in BrowserBear.
+  a monitor, a wait for Mike in BrowserBear, or a job waiting on another
+  machine (ssh, `remote.sh`, `check-remote.sh`, `heavy`), whose queue and
+  work this one can't see: without a line to read, that has no state.
 
 Anything else has no `state` and clients say "1 job", as before: a guess
 here would send someone to stop a job that's fine. Codex and Windows
