@@ -44,6 +44,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     public var changeDelay: Duration = .zero
     /// And then it refuses them, to see one put back with why.
     public var changesFail = false
+    /// How long a change to a thread takes to send, before the "runner" hears of it.
+    public var sendDelay: Duration = .zero
     /// The "runner" never takes changes, reply buttons or Stop, as with the
     /// Mac asleep, to see them time out.
     public var holdsCommands = false
@@ -1505,6 +1507,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
 
     public func update(threadId: String, change: ThreadChange) async throws -> String {
         lock.withLock { updates += 1 }
+        if sendDelay > .zero, (try? await Task.sleep(for: sendDelay)) == nil { throw TransportError.noConnection }
         return runnerDoes { fake in fake.apply(threadId, change) }
     }
 

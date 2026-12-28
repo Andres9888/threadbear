@@ -135,6 +135,40 @@ private final class KeepingTransport: ConvexTransport, @unchecked Sendable {
         #expect(transport.went == [])
     }
 
+    /// Letting go of one that hasn't gone would stop it, so the next waits for it.
+    @Test @MainActor func aSettingTappedWhileTheLastIsSendingDoesNothing() async throws {
+        let transport = KeepingTransport(), backend = backend(transport), commands = PendingCommands()
+        let login = ThreadSettingsChange(accountId: "codex-1"), model = ThreadSettingsChange(model: .set("opus"))
+        commands.use(backend)
+        #expect(commands.changeSettings("a", login))
+        #expect(!commands.changeSettings("a", model))
+        #expect(commands.settings["a"] == [login])
+        transport.connect()
+        for _ in 0..<250 where commands[.settings("a")].id == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(transport.changes == [login.json])
+        // Convex has it: the next goes on its own, shown on top of it.
+        #expect(commands.changeSettings("a", model))
+        #expect(commands.settings["a"] == [login, model])
+        for _ in 0..<250 where commands[.settings("a")].id == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(transport.changes == [login.json, model.json])
+    }
+
+    @Test @MainActor func aSettingThatFailedIsNoLongerShownAndTheNextGoes() async throws {
+        let transport = KeepingTransport(), backend = backend(transport, wait: shortly), commands = PendingCommands()
+        let login = ThreadSettingsChange(accountId: "codex-1"), model = ThreadSettingsChange(model: .set("opus"))
+        var said: String?
+        commands.use(backend)
+        commands.changeSettings("a", login) { said = $0.failure("") }
+        for _ in 0..<250 where said == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(said == PendingCommand.outOfReach)
+        #expect(commands.settings["a"] == nil)
+        transport.connect()
+        #expect(commands.changeSettings("a", model))
+        #expect(commands.settings["a"] == [model])
+        for _ in 0..<250 where commands[.settings("a")].id == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(transport.changes == [model.json])
+    }
+
     /// One the server had already is heard, however late it answers.
     @Test @MainActor func anAnswerAfterTheTimeOutIsStillHeard() async throws {
         let transport = KeepingTransport(up: true, slow: true), backend = backend(transport), commands = PendingCommands()

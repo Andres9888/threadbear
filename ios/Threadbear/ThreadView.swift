@@ -210,6 +210,7 @@ struct ThreadView: View {
                     now: model.now,
                     initiallyExpandedLogin: model.expandsLoginAtLaunch,
                     starredModels: model.starredModels,
+                    sending: model.isSendingSettings(thread.threadId),
                     onToggleStar: { provider, id in
                         model.toggleStarredModel(provider: provider, id: id)
                     },
@@ -229,6 +230,8 @@ struct ThreadView: View {
                         }
                     }
                 )
+                // Why one didn't go: the thread's own is behind the sheet.
+                .safeAreaInset(edge: .bottom, spacing: 0) { ConnectionToast() }
             }
         }
         // model.connection in each id: a fresh Convex client after the app

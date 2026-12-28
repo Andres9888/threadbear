@@ -146,6 +146,12 @@ public enum PendingCommand: Equatable, Sendable {
         }
     }
 
+    /// Not known to have reached the backend yet.
+    public var isSending: Bool {
+        if case .sending = self { return true }
+        return false
+    }
+
     public var isTimedOut: Bool {
         if case .timedOut = self { return true }
         return false

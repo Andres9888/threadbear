@@ -26,8 +26,6 @@ final class AppModel {
     /// `-ThreadbearRunnerOrder`: Settings' runner order screen, for screenshots.
     let opensRunnerOrderAtLaunch = ProcessInfo.processInfo.arguments.contains("-ThreadbearRunnerOrder")
     private(set) var inbox: [PhoneThread] = []
-    /// Optimistic thread model/pool/effort/login changes until Convex catches up or the runner refuses.
-    private var pendingSettings: [String: [ThreadSettingsChange]] = [:]
     /// Every command sent from this phone and waited on (archive, hibernate,
     /// rename, star, wake, mark read, bring back, Stop, reply buttons, card
     /// answers), by what it's about: the one place a control reads whether
@@ -244,25 +242,17 @@ final class AppModel {
         commands[.settings(threadId)].locked
     }
 
+    /// Its last settings tap is still being sent: the picker takes no more until it has gone.
+    func isSendingSettings(_ threadId: String) -> Bool {
+        commands[.settings(threadId)].isSending
+    }
+
     /// Changes a thread's model, effort, pool or login optimistically (`shown`),
     /// rolling back with an error if the runner refuses it.
     func updateSettings(threadId: String, change: ThreadSettingsChange) {
-        guard backend != nil, canChangeThreadSettings else { return }
-        let key = CommandKey.settings(threadId)
-        if commands[key].holdsChange {
-            pendingSettings[threadId, default: []].append(change)
-            commands.forget(key)
-        } else {
-            pendingSettings[threadId] = [change]
-        }
-        let started = commands.start(key, send: { try await $0.update(threadId: threadId, change: .settings(change)) }) { [weak self] state in
-            if !state.holdsChange {
-                self?.pendingSettings.removeValue(forKey: threadId)
-            }
+        guard canChangeThreadSettings else { return }
+        commands.changeSettings(threadId, change) { [weak self] state in
             self?.said(state, failing: "The runner couldn't change that thread's model.")
-        }
-        if !started {
-            pendingSettings.removeValue(forKey: threadId)
         }
     }
     /// Each thread's slash commands once its runner has answered (SlashPaletteList).
@@ -1405,6 +1395,8 @@ final class AppModel {
             if args.contains("-ThreadbearRefuseChanges") { fake.changeDelay = .seconds(3); fake.changesFail = true }
             // -ThreadbearNeverTaken: the "runner" never takes them, as with the Mac asleep, to see them time out.
             if args.contains("-ThreadbearNeverTaken") { fake.holdsCommands = true }
+            // -ThreadbearSlowSend <seconds>: a change to a thread takes that long to send, as with no connection.
+            fake.sendDelay = .seconds(UserDefaults.standard.double(forKey: "ThreadbearSlowSend"))
             if args.contains("-ThreadbearFinishSoon") { fake.finishRunningThread(after: .seconds(14)) }
             // -ThreadbearNewReply <text> -ThreadbearNewTurn <seconds>: what a new thread's first turn says and how long it works, for filming one.
             if let reply = UserDefaults.standard.string(forKey: "ThreadbearNewReply") { fake.newThreadReply = reply }
@@ -1522,8 +1514,8 @@ final class AppModel {
             t.waitState = nil
         }
         if commands[.rename(id)].holdsChange, let title = commands.value(.rename(id)) { t.title = title }
-        if commands[.settings(id)].holdsChange, let pending = pendingSettings[id] {
-            for item in pending {
+        if commands[.settings(id)].holdsChange {
+            for item in commands.settings[id] ?? [] {
                 t = modelPickerContext(for: t).applyingOptimistic(item, to: t, now: now)
             }
         }
@@ -2378,7 +2370,6 @@ final class AppModel {
         slidingOff = []
         sinking = []
         starting = []
-        pendingSettings = [:]
         pairing = nil
         authProblem = nil
         backendProblem = nil

@@ -9,6 +9,8 @@ struct ModelPickerSheet: View {
     var now: Date = .now
     var initiallyExpandedLogin = false
     var starredModels: [String] = []
+    /// The last pick is still being sent: another does nothing.
+    var sending = false
     var onToggleStar: ((_ provider: String, _ id: String) -> Void)? = nil
     var onPickModel: (_ row: PickerModelRow, _ column: String, _ provider: String) -> Void
     var onPickEffort: (_ level: String) -> Void
@@ -21,6 +23,9 @@ struct ModelPickerSheet: View {
     @State private var selectedProvider: String?
     @State private var query = ""
     @State private var loginExpanded = false
+    /// Sending for long enough to say so: online it's gone in a tenth of a second.
+    @State private var sendingShows = false
+    private var dimmed: Bool { sending && sendingShows }
 
     private var activeColumn: String {
         context.resolvePickerPool(picked: selectedPool)
@@ -77,6 +82,11 @@ struct ModelPickerSheet: View {
         .presentationBackground(sheetBackground)
         .onAppear {
             if initiallyExpandedLogin { loginExpanded = true }
+        }
+        .task(id: sending) {
+            sendingShows = false
+            guard sending, (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            sendingShows = true
         }
     }
 
@@ -316,6 +326,7 @@ struct ModelPickerSheet: View {
         }()
         return HStack(spacing: 4) {
             Button {
+                guard !sending else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
                 onPickModel(row, activeColumn, provider)
                 dismiss()
@@ -366,6 +377,7 @@ struct ModelPickerSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(dimmed)
             .accessibilityAddTraits(row.isSelected ? .isSelected : [])
 
             if let onToggleStar {
@@ -403,6 +415,7 @@ struct ModelPickerSheet: View {
             ForEach(levels, id: \.self) { level in
                 let isOn = selected == level
                 Button {
+                    guard !sending else { return }
                     UISelectionFeedbackGenerator().selectionChanged()
                     onPickEffort(level)
                 } label: {
@@ -422,6 +435,7 @@ struct ModelPickerSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(dimmed)
                 .accessibilityLabel("\(ModelPicker.effortTitle(level)) effort")
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
@@ -495,6 +509,7 @@ struct ModelPickerSheet: View {
     private func loginRowView(_ row: PickerLoginRow) -> some View {
         let provider = row.accountId.flatMap { context.account($0)?.provider }
         return Button {
+            guard !sending else { return }
             UISelectionFeedbackGenerator().selectionChanged()
             onPickLogin(row.accountId, activeColumn)
             withAnimation(.snappy(duration: 0.2)) {
@@ -553,6 +568,7 @@ struct ModelPickerSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(dimmed)
         .accessibilityAddTraits(row.isSelected ? .isSelected : [])
     }
 
