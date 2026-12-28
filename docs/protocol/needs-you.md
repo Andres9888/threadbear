@@ -938,7 +938,14 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   (Pictures in a message), and the agent gets it right there; one with
   no chip goes at the end of its answer. Until 1 Nov 2026 an answer
   ended "See picture 1." instead. A box he closes again keeps
-  what's in it until the card is answered, but sends none of it. Words
+  what's in it until the card is answered, but sends none of it. When a
+  later turn's card replaces one with words in a box he hasn't sent, the
+  desktop app moves them to the same question's box on the new card, or to
+  the composer when it isn't asked again (`desktop/core/src/card_carry.rs`),
+  under its question when it would be a `!` or `/` command there. Never once
+  he's replied to that card, on any device. What he sends while the turn that
+  closed it (a schedule's, another thread's) is still running isn't a reply to
+  it, and an ask settled by `asks.ticked` has nothing to move. Words
   or pictures in a box hold up the app's restart onto a new build, as a
   draft does. The runner
   keeps `answers` on the `user.message` and otherwise treats it as a

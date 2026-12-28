@@ -2257,6 +2257,10 @@ async function dispatch(client, method, p) {
       // As the runner has it once the CLI starts a session (the app's
       // Finish setting up counts that as a login that works).
       t.summary.nativeSessionId ??= 'mock-session-' + t.summary.id;
+      if (t.steppedTurn) {
+        persist(t.summary.id, { type: 'user.message', text: p.text ?? '', images: p.images ?? [], ...extra }, t.steppedTurn);
+        return { turnId: t.steppedTurn };
+      }
       setTimeout(() => fakeTurn(t.summary.id, p.text ?? '', p.images ?? [], turnId, p.origin === 'phone' ? 'phone' : undefined, extra), 10 + slow.queueMs);
       wakeForTopics(t.summary.id, p.text ?? '');
       return { turnId };
@@ -4059,6 +4063,29 @@ async function dispatch(client, method, p) {
     }
     case 'mock.stream':
       return startStream(need(p.threadId).summary.id, p);
+    // A turn a step at a time, for what happens while one runs. `start`
+    // ({ text, origin }) is the message that starts it, a schedule's or the
+    // phone's, and `end` what it ends with, as `completed` is above. A message
+    // sent in between goes into it, as the runner steers a running turn.
+    case 'mock.turn': {
+      const t = need(p.threadId);
+      const { id } = t.summary;
+      if (p.start) {
+        t.steppedTurn = 'turn_' + crypto.randomBytes(4).toString('hex');
+        const { text = '', origin } = p.start;
+        persist(id, { type: 'user.message', text, images: [], ...(origin ? { origin } : {}) }, t.steppedTurn);
+        persist(id, { type: 'turn.started', turnId: t.steppedTurn }, t.steppedTurn);
+        setStatus(id, 'running');
+      }
+      const turnId = t.steppedTurn;
+      if (p.end) {
+        delete t.steppedTurn;
+        persist(id, { type: 'assistant.text', itemId: 'm_' + crypto.randomBytes(4).toString('hex'), text: 'The agreement is sorted.' }, turnId);
+        persist(id, { type: 'turn.completed', turnId, outcome: 'completed', durationMs: 1000, ...p.end }, turnId);
+        setStatus(id, 'idle');
+      }
+      return { turnId };
+    }
     // A thread's state changed by itself, for the live marks before links to
     // it (thread_link_marks.rs): `status`, and `needsYou` and `needs` when given,
     // and `reviewed` for a waiting design review that's been answered.

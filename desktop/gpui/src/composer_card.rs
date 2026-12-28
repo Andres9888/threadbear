@@ -17,6 +17,7 @@ use crate::tips::Tip as _;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
+use threadbear_core::card_carry;
 use threadbear_core::card_keys;
 use threadbear_core::composer::{self, OWN_ANSWER};
 use threadbear_core::reducer::{Ask, AskNote, AskRule, AsksCard, RowContent};
@@ -27,7 +28,8 @@ use threadbear_core::reducer::{Ask, AskNote, AskRule, AsksCard, RowContent};
 #[derive(Default)]
 pub(crate) struct CardState {
     pub(crate) source_seq: Option<i64>,
-    // Unsent notes belong to the question, even if the next turn moves it.
+    /// What it asks: a typed answer goes with its question to the next card
+    /// (composer_carry.rs).
     questions: Vec<Ask>,
     /// The card these are for.
     pub(crate) seq: Option<i64>,
@@ -74,6 +76,42 @@ pub(crate) struct CardState {
     /// Where each box is on screen, measured as it's drawn.
     box_bounds: BoxBounds,
     subs: Vec<Subscription>,
+}
+
+/// The answers typed on a card and not sent, and what they answer.
+pub(crate) struct TypedAnswers {
+    pub(crate) source_seq: i64,
+    pub(crate) asked: Vec<Ask>,
+    pub(crate) notes: BTreeMap<i64, AskNote>,
+}
+
+impl CardState {
+    /// What's typed on it, none of it sent (`clear_picks`). None before any
+    /// card's been up.
+    pub(crate) fn typed_answers(&self) -> Option<TypedAnswers> {
+        Some(TypedAnswers {
+            source_seq: self.source_seq?,
+            asked: self.questions.clone(),
+            notes: card_carry::typed_answers(&self.picks, &self.notes),
+        })
+    }
+
+    /// The state once a card's gone and what was typed on it has been moved.
+    pub(crate) fn after(source_seq: i64, last: &CardState) -> CardState {
+        CardState {
+            seq: Some(source_seq),
+            source_seq: Some(source_seq),
+            offscreen: last.offscreen,
+            ..Default::default()
+        }
+    }
+
+    /// Something else's box for an ask, made again with the words it has now.
+    pub(crate) fn forget_box(&mut self, ask: i64) {
+        if let Ok(ask) = usize::try_from(ask) {
+            self.inputs.remove(&ask);
+        }
+    }
 }
 
 /// A follow-up's Start it in a new thread, from the click to the runner's
@@ -312,7 +350,8 @@ impl Composer {
     /// The card's state, reset when a new card turns up: it opens on its
     /// first unanswered ask.
     /// The words in its Something else boxes from before a restart come
-    /// back (drafts.rs).
+    /// back (drafts.rs), and those typed on the last card and not sent come
+    /// over (composer_carry.rs).
     fn sync_card(&mut self, card: &AsksCard, cx: &mut Context<Self>) {
         if self.card.source_seq != Some(card.source_seq) {
             let previous = std::mem::take(&mut self.card);
@@ -324,41 +363,18 @@ impl Composer {
                 ..Default::default()
             };
             let restored = self.restore_card_notes(card.source_seq);
-            // Keep only drafts for identical, unambiguous open questions. Never
-            // carry an approval or overwrite an answer saved for this card.
-            for (&index, note) in &previous.notes {
-                let Some(question) = previous.questions.get(index as usize) else {
-                    continue;
-                };
-                if note.is_empty()
-                    || previous.picks.get(&index) != Some(&OWN_ANSWER)
-                    || previous.questions.iter().filter(|q| *q == question).count() != 1
-                {
-                    continue;
-                }
-                let mut matches = card.asks.iter().enumerate().filter(|(_, q)| *q == question);
-                let Some((i, _)) = matches.next() else {
-                    continue;
-                };
-                let target = i as i64;
-                if matches.next().is_some()
-                    || card.resolved.contains(&target)
-                    || card.ticked.contains(&target)
-                    || self.card.picks.contains_key(&target)
-                    || card.picks.contains_key(&target)
-                {
-                    continue;
-                }
-                self.card.notes.insert(target, note.clone());
-                self.card.picks.insert(target, OWN_ANSWER);
-            }
-            if restored || !self.card.notes.is_empty() {
-                // Told to the transcript once this draw is done.
-                let this = cx.weak_entity();
-                cx.defer(move |cx| {
-                    this.update(cx, |c, cx| c.push_card_state(cx)).ok();
-                });
-            }
+            // Once this draw is done: the transcript may be what's drawing
+            // it, and both of these read or change that.
+            let (this, last) = (cx.weak_entity(), previous.typed_answers());
+            cx.defer(move |cx| {
+                this.update(cx, |c, cx| {
+                    if restored {
+                        c.push_card_state(cx);
+                    }
+                    c.carry_typed_answers(last, cx);
+                })
+                .ok();
+            });
         }
         self.card.seq = Some(card.seq);
         self.card
@@ -412,7 +428,7 @@ impl Composer {
             );
             self.card.picks.insert(ask, OWN_ANSWER);
             // A box made empty while a handover waited is made again with them.
-            self.card.inputs.remove(&(ask as usize));
+            self.card.forget_box(ask);
             any = true;
         }
         any
@@ -426,6 +442,8 @@ impl Composer {
                 self.push_card_state(cx);
                 cx.notify();
             }
+            // Or its last card's, if that went while the other app was up.
+            self.carry_typed_answers(None, cx);
         }
         if let Some(pane) = self.pane.upgrade() {
             pane.update(cx, |p, cx| p.restore_question_boxes(cx));
@@ -433,8 +451,9 @@ impl Composer {
     }
 
     /// The card's and questions' boxes for the drafts file: the open card's
-    /// boxes answered with Something else, or none once it's answered.
-    /// Nothing said until the transcript's in, or the card's been drawn.
+    /// boxes answered with Something else, or the last card's until what's
+    /// typed there has gone somewhere, and none once it's answered.
+    /// Nothing said until the transcript's in, or a card's been drawn.
     pub(crate) fn box_drafts(&self, cx: &App) -> crate::drafts::ThreadBoxes {
         let (Some(thread), Some(pane)) = (self.thread_id.as_deref(), self.pane.upgrade()) else {
             return Default::default();
@@ -442,24 +461,16 @@ impl Composer {
         if !pane.read(cx).is_loaded() {
             return Default::default();
         }
+        // What's typed on the last card, still to go somewhere.
+        let unsent = || {
+            self.unsent_answers(cx)
+                .map(|typed| crate::drafts::card_boxes(thread, typed.source_seq, typed.notes))
+        };
         let card = match self.open_card(cx).filter(|c| !c.is_done()) {
-            None => Some(Vec::new()),
+            None => Some(unsent().unwrap_or_default()),
             Some(card) if self.card.source_seq == Some(card.source_seq) => {
-                let mut boxes: Vec<(String, crate::drafts::Draft)> = self
-                    .card
-                    .notes
-                    .iter()
-                    .filter(|(ask, _)| self.card.picks.get(ask) == Some(&OWN_ANSWER))
-                    .map(|(ask, note)| {
-                        (
-                            crate::drafts::card_key(thread, card.source_seq, *ask),
-                            crate::drafts::Draft {
-                                text: note.text.clone(),
-                                images: note.images.clone(),
-                            },
-                        )
-                    })
-                    .collect();
+                let typed = card_carry::typed_answers(&self.card.picks, &self.card.notes);
+                let mut boxes = crate::drafts::card_boxes(thread, card.source_seq, typed);
                 let key = crate::drafts::card_picks_key(thread, card.source_seq);
                 boxes.extend(
                     crate::drafts::picks_draft(&self.card.picks, self.card.picks.is_empty())
@@ -476,6 +487,9 @@ impl Composer {
                 }
                 Some(boxes)
             }
+            // Another card's come and this hasn't been drawn since: the last
+            // keys on the one before may not be in the file yet.
+            Some(_) if self.card.source_seq.is_some() => unsent(),
             Some(_) => None,
         };
         let (questions, open) = pane.read(cx).question_box_drafts(cx);

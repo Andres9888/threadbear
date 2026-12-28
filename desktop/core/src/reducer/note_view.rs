@@ -111,7 +111,8 @@ fn fact(label: &str, value: &str) -> NoteFact {
     }
 }
 
-fn clip(text: &str, chars: usize) -> String {
+/// `text` in at most `chars` characters, cut at a word, with "…" when it was.
+pub(crate) fn clip(text: &str, chars: usize) -> String {
     let text = text.trim().trim_end_matches('.').trim();
     if text.chars().count() <= chars {
         return text.to_owned();

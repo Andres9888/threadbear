@@ -600,3 +600,67 @@ Then('the rule card takes out {string}', async function (this: ThreadbearWorld, 
 Then('the rule card puts in {string}', async function (this: ThreadbearWorld, line: string) {
   await this.until(`the rule card putting in "${line}"`, ruleLine('in', line));
 });
+
+// The agent's next turn, with a card of these questions ("a | b"), or no card
+// at all. The options are its own, so a question that's come back has others.
+async function nextTurn(world: ThreadbearWorld, threadId: string | undefined, questions: string | null): Promise<void> {
+  await world.app.do({ cmd: 'mock', method: 'stream', params: {
+    threadId, text: 'The agreement is sorted.', hz: 10, completed: questions === null ? {} : cardAsking(questions),
+  } });
+}
+
+function cardAsking(questions: string): { needs: 'you'; asks: { action: string; options: string[] }[] } {
+  return { needs: 'you', asks: questions.split(' | ').map((action) => ({ action, options: ['Go with your pick', 'Leave it for now'] })) };
+}
+
+async function openThreadAtRest(world: ThreadbearWorld): Promise<string | undefined> {
+  const { selection } = await world.until('the last turn over', (d) => d.selection?.status !== 'running' && d);
+  return selection?.id;
+}
+
+When('the next turn asks {string}', async function (this: ThreadbearWorld, questions: string) {
+  await nextTurn(this, await openThreadAtRest(this), questions);
+});
+
+When('the next turn ends without a card', async function (this: ThreadbearWorld) {
+  await nextTurn(this, await openThreadAtRest(this), null);
+});
+
+When('the next turn in {string} asks {string}', async function (this: ThreadbearWorld, title: string, questions: string) {
+  const thread = await this.until(`a thread called "${title}"`, (d) => this.thread(d, title));
+  await nextTurn(this, thread.id, questions);
+  await this.until(`"${title}" running`, (d) => this.thread(d, title)?.status === 'running');
+  await this.until(`"${title}" done`, (d) => this.thread(d, title)?.status !== 'running');
+});
+
+// A turn that's still running until the spec ends it.
+async function startTurn(world: ThreadbearWorld, start: { text: string; origin: string }): Promise<void> {
+  const threadId = await openThreadAtRest(world);
+  await world.app.do({ cmd: 'mock', method: 'turn', params: { threadId, start } });
+  await world.until('the turn running', (d) => d.selection?.status === 'running');
+}
+
+When("a schedule's message starts a turn", async function (this: ThreadbearWorld) {
+  await startTurn(this, { text: 'Check on the review.', origin: 'schedule' });
+});
+
+When('my reply from the phone starts a turn', async function (this: ThreadbearWorld) {
+  await startTurn(this, { text: 'Everyone can have it.', origin: 'phone' });
+});
+
+When('that turn ends asking {string}', async function (this: ThreadbearWorld, questions: string) {
+  const { selection } = await this.until('the turn still running', (d) => d.selection?.status === 'running' && d);
+  await this.app.do({ cmd: 'mock', method: 'turn', params: { threadId: selection?.id, end: cardAsking(questions) } });
+});
+
+// In one step, with nothing looked at in between: that would take longer than
+// the half second.
+When('I write {string} as my own answer to ask {int}, and open {string} as a schedule\'s turn asks {string}', async function (this: ThreadbearWorld, words: string, ask: number, title: string, questions: string) {
+  const threadId = await openThreadAtRest(this);
+  const other = await this.until(`a thread called "${title}"`, (d) => this.thread(d, title));
+  await this.app.do({ cmd: 'decide', write: `${ask}:${words}` });
+  await this.app.do({ cmd: 'open', id: other.id });
+  await this.app.do({ cmd: 'mock', method: 'turn', params: {
+    threadId, start: { text: 'Check on the review.', origin: 'schedule' }, end: cardAsking(questions),
+  } });
+});

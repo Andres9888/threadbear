@@ -457,6 +457,16 @@ anything you wrote in the message box at the end. Return in an empty
 message box does the same with your picks. To send with some left
 unanswered, press ⌘Return.
 
+If the agent finishes another turn before you've sent what you wrote, your words
+stay. When the new card asks the same thing, even as "Still open: ..." or
+with other answers to pick, they're in that ask's box. Any whose question
+has gone move to the message box, each on its own line after what you'd
+typed there. One that would start the message with ! or / gets its question
+on the line above, so it isn't run as a command. Your words stay too if you
+send something else while that other turn is still running, and go once
+you've replied to the card, here or on your phone. An answer you only ticked isn't kept, so tick it again if it's
+still right.
+
 You can answer with the number keys too. While the message box is empty and
 the card's on screen, each answer shows its number: press it to pick that
 answer, or 0 for Something else, then Return to send. With several asks the

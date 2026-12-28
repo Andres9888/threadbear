@@ -386,6 +386,107 @@ Feature: The open card in the composer
     And the card in the composer asks "2. When should the beta go out?"
     And ask 1 on the card is answered "something else: \"Only internal testers\""
 
+  # Agents ask again in other words, and reword the answers they offer: the
+  # words went when they did (issue 170).
+  @card.somethingelse @card.answers
+  Scenario: A question asked again in other words keeps my draft
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Only internal testers" as my own answer to ask 2
+    And the next turn asks "When should the beta go out? | Still open from an hour ago: check who gets the beta?"
+    Then the card in the composer asks "2. Still open from an hour ago: check who gets the beta?"
+    And ask 2 on the card is answered "something else: \"Only internal testers\""
+    And the composer is empty
+
+  @card.somethingelse @card.answers
+  Scenario: An answer whose question is gone moves to the message box
+    When I open the thread "Ship the beta to TestFlight"
+    And I pick answer 0 of ask 1 on the card
+    And I write "Only internal testers" as my own answer to ask 2
+    And I type "Also this" in the composer
+    And the next turn asks "When should the beta go out?"
+    Then the card in the composer asks "When should the beta go out?"
+    And the composer says the lines "Also this\nOnly internal testers"
+
+  @card.somethingelse @card.answers
+  Scenario: An answer moves to the message box when the next turn has no card
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Only internal testers" as my own answer to ask 2
+    And the next turn ends without a card
+    Then the composer says "Only internal testers"
+
+  # On its own in the message box it would be a command, and Return would run
+  # it in the Terminal.
+  @card.somethingelse @card.answers
+  Scenario: An answer that looks like a command doesn't become one
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "!pwd" as my own answer to ask 2
+    And the next turn ends without a card
+    Then the composer says the lines "Check who gets the beta\n!pwd"
+    When I press Return
+    Then the transcript shows my message "Check who gets the beta"
+    And the composer is empty
+    And no shell is running
+
+  @card.somethingelse @card.answers
+  Scenario: Something else I say while a schedule's turn runs leaves my answer alone
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Only internal testers" as my own answer to ask 2
+    And a schedule's message starts a turn
+    And I send "How is it going?"
+    Then the transcript shows my message "How is it going?"
+    When that turn ends asking "Still open: Check who gets the beta"
+    Then the card in the composer asks "Still open: Check who gets the beta"
+    And ask 1 on the card is answered "something else: \"Only internal testers\""
+    And the composer is empty
+
+  @card.somethingelse @card.answers
+  Scenario: An answer I gave on my phone instead isn't asked of me again
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Only internal testers" as my own answer to ask 2
+    And my reply from the phone starts a turn
+    And that turn ends asking "Check who gets the beta | When should the beta go out?"
+    Then the card in the composer asks "2. When should the beta go out?"
+    And ask 1 on the card is answered "no answer"
+    And the composer is empty
+
+  @card.somethingelse @card.answers
+  Scenario: An answer I've sent doesn't come back
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Only internal testers" as my own answer to ask 2
+    And I send my picks
+    Then the transcript shows my message "2. Check who gets the beta"
+    When the next turn asks "Check who gets the beta | When should the beta go out?"
+    Then the card in the composer asks "2. When should the beta go out?"
+    And ask 1 on the card is answered "no answer"
+    And the composer is empty
+
+  # The card went while the app was shut, or the thread was: the drafts file
+  # still has the words.
+  @card.somethingelse @card.answers
+  Scenario: Answers to a card that went while I was away are kept
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "I've accepted it" as my own answer to ask 1
+    And I write "Only internal testers" as my own answer to ask 2
+    And I wait a moment
+    And I open the thread "Rename the Settings tabs"
+    And the app is quit and opened again
+    And the next turn in "Ship the beta to TestFlight" asks "Still open: Check who gets the beta"
+    And I open the thread "Ship the beta to TestFlight"
+    Then the card in the composer asks "Still open: Check who gets the beta"
+    And ask 1 on the card is answered "something else: \"Only internal testers\""
+    And the composer says "I've accepted it"
+
+  # All inside the half second a draft waits before it's saved.
+  @card.somethingelse @card.answers
+  Scenario: An answer is saved when I leave as its card is replaced
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Only internal testers" as my own answer to ask 2, and open "Rename the Settings tabs" as a schedule's turn asks "When should the beta go out?"
+    And I wait a moment
+    And the app is quit and opened again
+    And I open the thread "Ship the beta to TestFlight"
+    Then the card in the composer asks "When should the beta go out?"
+    And the composer says "Only internal testers"
+
   # A rule an agent wants changed (propose_rule with the line it replaces):
   # a short question, the old line in a block struck through, the new one in
   # a block under it, and the rule's own button beside Skip.

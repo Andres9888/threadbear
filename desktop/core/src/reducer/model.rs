@@ -59,6 +59,32 @@ impl TranscriptChange {
     }
 }
 
+/// A message that leaves the card up: the runner's own, or a schedule's or
+/// another thread's while the card asks about a project's `tasks`.
+fn leaves_card_open(origin: Option<&str>, text: &str, tasks: bool) -> bool {
+    let project_wake = origin == Some("schedule")
+        || (origin.is_none()
+            && (text.starts_with("[Sent by the agent in the thread ")
+                || text.starts_with("[Sent by the agent before moving to ")));
+    origin == Some("runner") || (tasks && project_wake)
+}
+
+fn asks_about_tasks(card: &AsksCard) -> bool {
+    card.asks.iter().any(|ask| ask.task_id.is_some())
+}
+
+/// What's come after a card (`TranscriptModel::after_card`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterCard {
+    /// Mike wrote to the thread with the card up, here or on the phone, or
+    /// once a later turn had ended: his reply to it.
+    Answered,
+    /// A later turn ended without him, so the card went and he never replied.
+    Replaced,
+    /// Neither yet: it's still up, or what closed it is still running.
+    Waiting,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum StreamKind {
     Assistant,
@@ -297,6 +323,62 @@ impl TranscriptModel {
         } else {
             None
         }
+    }
+
+    /// The card first asked at `source_seq`, open or not.
+    pub fn card_from(&self, source_seq: i64) -> Option<&AsksCard> {
+        match &self.item(&format!("ak:{source_seq}"))?.content {
+            RowContent::Asks(card) => Some(card),
+            _ => None,
+        }
+    }
+
+    /// What came after a card that's no longer open, by what first closed it.
+    /// When that was a schedule's or another thread's message, what Mike says
+    /// while its turn runs isn't about the card: it had gone by then.
+    pub fn after_card(&self, source_seq: i64) -> AfterCard {
+        let card = self.card_from(source_seq);
+        // A card carried on by later turns is as late as the last of them.
+        let seq = card.map_or(source_seq, |c| c.seq);
+        let tasks = card.is_some_and(asks_about_tasks);
+        let mut closed_by_other = false;
+        let mut after = AfterCard::Waiting;
+        for row in self.items.iter().filter(|row| row.seq > seq) {
+            match &row.content {
+                RowContent::User(message) if message.is_mike() => {
+                    if !closed_by_other {
+                        return AfterCard::Answered;
+                    }
+                }
+                RowContent::User(message) if after == AfterCard::Waiting => {
+                    closed_by_other |=
+                        !leaves_card_open(message.origin.as_deref(), &message.text, tasks);
+                }
+                RowContent::Footer(_) => {
+                    after = AfterCard::Replaced;
+                    closed_by_other = false;
+                }
+                _ => {}
+            }
+        }
+        after
+    }
+
+    /// Of the answers `typed` on a card that's gone and never sent, by ask,
+    /// those still wanted: none once Mike's replied to it, and never one to a
+    /// question that was settled as it went.
+    pub fn still_wanted(
+        &self,
+        source_seq: i64,
+        mut typed: BTreeMap<i64, AskNote>,
+    ) -> BTreeMap<i64, AskNote> {
+        if self.after_card(source_seq) == AfterCard::Answered {
+            return BTreeMap::new();
+        }
+        if let Some(card) = self.card_from(source_seq) {
+            typed.retain(|ask, _| !card.resolved.contains(ask));
+        }
+        typed
     }
 
     /// An item, shown or folded away in a closed group.
@@ -1032,13 +1114,14 @@ impl TranscriptModel {
                 reply,
             } => {
                 // Mike's reply answers the open card, so it goes, picked or not.
-                let project_wake = (origin.as_deref() == Some("schedule")
-                    || (origin.is_none() && (text.starts_with("[Sent by the agent in the thread ")
-                        || text.starts_with("[Sent by the agent before moving to "))))
-                    && self.open_asks_row.as_deref().and_then(|id| self.item(id)).is_some_and(|row| {
-                        matches!(&row.content, RowContent::Asks(card) if card.asks.iter().any(|ask| ask.task_id.is_some()))
+                let tasks = self
+                    .open_asks_row
+                    .as_deref()
+                    .and_then(|id| self.item(id))
+                    .is_some_and(|row| {
+                        matches!(&row.content, RowContent::Asks(card) if asks_about_tasks(card))
                     });
-                if origin.as_deref() != Some("runner") && !project_wake {
+                if !leaves_card_open(origin.as_deref(), text, tasks) {
                     self.close_open_asks();
                 }
                 let mut message = UserMessage {

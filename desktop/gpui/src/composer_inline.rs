@@ -376,6 +376,20 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.place_pieces(target, pieces, images, window, cx);
+        target.update(cx, |s, cx| s.focus(window, cx));
+        crate::web_panels::keyboard_to_app(window);
+    }
+
+    /// `insert_pieces_in`, with the keyboard left where it is.
+    pub(crate) fn place_pieces(
+        &mut self,
+        target: &Entity<TextareaState>,
+        pieces: Vec<DraftPiece>,
+        images: &[ImageRef],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut tokens: Vec<Option<InlineToken>> = Vec::new();
         for piece in &pieces {
             tokens.push(match piece {
@@ -419,8 +433,6 @@ impl Composer {
                     _ => {}
                 }
             }
-            s.focus(window, cx);
-            crate::web_panels::keyboard_to_app(window);
         });
         cx.notify();
     }
