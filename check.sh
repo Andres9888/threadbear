@@ -1021,9 +1021,9 @@ fi
 # --quick runs the small crates' tests (the core logic, the golden
 # transcripts, the open-gate source check, the client against the mock),
 # which build without GPUI, and a cargo check of the GPUI app when
-# something it builds from changed. The full check also builds everything else
-# (cargo check of the GPUI app, the dock and every test), a few minutes from
-# cold. On a check host cargo's target folder is kept between runs
+# something it builds from changed. The full check does the same, and where
+# Clippy hasn't already compiled everything else (the dock and every test) it
+# cargo checks that too ("desktop build"), a few minutes from cold. On a check host cargo's target folder is kept between runs
 # (scripts/check-remote.sh), so --quick stays about a minute.
 DESKTOP_NEEDS='^desktop/|^rust-toolchain\.toml$|^features/support/sample\.png$|^site/app-doc-slugs\.json$|^mock-runner/|^runner/src/|^shared/cases/|^shared/art/|^shared/rich/|^shared/icons/'
 # What cargo builds from outside desktop/ (include_bytes!, include_str!), folders
@@ -1234,7 +1234,7 @@ fi
 if [ "$RUNNER_ONLY" = 0 ]; then
   if ! needed "$DESKTOP_NEEDS"; then
     skip "desktop core tests" "nothing desktop/ reads changed"
-  elif ! in_part "desktop core tests" && { [ "$PART" != mac ] || [ "$QUICK" = 0 ] || [ "$(uname -s)" != Darwin ] || [ "$FALLBACK" = 1 ] || [ "$E2E" = 1 ]; }; then
+  elif ! in_part "desktop core tests" && { [ "$PART" != mac ] || [ "$(uname -s)" != Darwin ] || [ "$FALLBACK" = 1 ] || [ "$E2E" = 1 ]; }; then
     # The other part's: nothing here builds Rust (but the Mac part's macOS
     # check of the app, below, on a check host).
     :
@@ -1293,14 +1293,22 @@ if [ "$RUNNER_ONLY" = 0 ]; then
     else
       skip "desktop lint" "nothing in desktop/ changed"
     fi
+    # The same crates, targets and features as the lint above, so only where
+    # that didn't compile them, or --only asks for it.
+    if [ "$QUICK" = 0 ] && { ! needed '^desktop/|^rust-toolchain\.toml$' || { [ -n "$ONLY" ] && only_entry "desktop build" >/dev/null; }; }; then
+      cargo_step "desktop build" check --locked --workspace --all-targets
+    fi
     # The GPUI app itself, which the core tests never build: main's app
     # stopped compiling twice in the week to 13 Nov (tour.rs's
     # panel_available, fixed in 92c48ee73) with every landing's --quick
     # green. With automation on, as the specs and dev apps build it, and its
     # tests, so a test module that stopped compiling fails here too. Only
     # when something it builds from changed: the runner code the mock
-    # imports can't break it.
-    if [ "$QUICK" = 1 ] && needed '^desktop/|^shared/(art|rich)/|^features/support/sample\.png$'; then
+    # imports can't break it. In the full check too: until 28 Dec 2026 only
+    # --quick had these, so the ./check.sh --all a fork runs on a release
+    # never built the app as it's installed, and two found an error there
+    # only later (23 and 26 Dec).
+    if needed '^desktop/|^shared/(art|rich)/|^features/support/sample\.png$'; then
       cargo_step "desktop app check" check --locked -p threadbear-gpui --features automation --all-targets
       # And as it's installed (install-app.sh, stage-update.sh: frame-stats,
       # no automation), so code that slips out of its automation cfg fails
@@ -1331,7 +1339,6 @@ if [ "$RUNNER_ONLY" = 0 ]; then
         done
       fi
     fi
-    [ "$QUICK" = 1 ] || cargo_step "desktop build" check --locked --workspace --all-targets
   fi
 fi
 # The iPhone app's logic and source checks (ios/ThreadbearKit), on the Mac.
