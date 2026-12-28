@@ -879,9 +879,26 @@ done
 # npm writes the hidden lock at the end. An interrupted install can leave
 # the directory behind without any binaries. Never run ci through a link.
 packages_ready() {
-  [ -f "$1/node_modules/.package-lock.json" ] && return 0
+  if [ -f "$1/node_modules/.package-lock.json" ]; then
+    if [ ! -f "$1/package-lock.json" ] || packages_match "$1"; then return 0; fi
+    echo "${1##*/}: node_modules isn't what package-lock.json asks for, so its own npm ci"
+  fi
   if [ -L "$1/node_modules" ]; then rm "$1/node_modules"; fi
   return 1
+}
+# packages_match <folder>: whether its node_modules holds what its lock asks for, by npm's record of what it installed. One from before a release
+# changed the lock was taken as ready, and the checks ran on the old packages
+# (a fork, 23 Dec 2026). An optional package may be missing (another
+# system's). The same rule as packagesInstalled in runner/src/worktrees.ts.
+packages_match() {
+  "$NODE" -e '
+    const read = (f) => JSON.parse(require("fs").readFileSync(process.argv[1] + "/" + f, "utf8")).packages;
+    try {
+      const asked = read("package-lock.json"), installed = read("node_modules/.package-lock.json");
+      process.exitCode = Object.entries(installed).every(([k, p]) => asked[k] && asked[k].version === p.version
+          && (!p.integrity || !asked[k].integrity || p.integrity === asked[k].integrity))
+        && Object.entries(asked).every(([k, p]) => !k || installed[k] || p.optional) ? 0 : 1;
+    } catch { process.exitCode = 1; }' "$1"
 }
 if ! packages_ready "$ROOT/runner"; then
   step "runner packages" "$ROOT/runner" npm ci --no-audit --no-fund

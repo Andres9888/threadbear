@@ -268,6 +268,54 @@ test('an interrupted package install is retried before the next check', { skip: 
   }
 });
 
+// Installed by the real npm from a lock that needs no registry: a folder of
+// the checkout, and an optional package for a system that isn't this one.
+test("packages that aren't what the lock asks for are installed again, and ones that are, are left", { skip: process.platform === 'win32' }, () => {
+  const c = checkout();
+  try {
+    const lock = (version: string) => {
+      c.put('runner/dep/package.json', JSON.stringify({ name: 'dep', version }));
+      c.put('runner/package.json', JSON.stringify({ name: 'r', scripts: { typecheck: 'true' }, dependencies: { dep: 'file:dep' }, optionalDependencies: { other: '1.0.0' } }));
+      c.put('runner/package-lock.json', JSON.stringify({ name: 'r', lockfileVersion: 3, requires: true, packages: {
+        '': { name: 'r', dependencies: { dep: 'file:dep' }, optionalDependencies: { other: '1.0.0' } },
+        dep: { version },
+        'node_modules/dep': { resolved: 'dep', link: true },
+        'node_modules/other': { version: '1.0.0', resolved: 'http://127.0.0.1:9/other.tgz', optional: true, os: ['none'] },
+      } }));
+    };
+    const installs = () => {
+      const r = run(c.root, ['--quick', '--only', 'runner typecheck']);
+      assert.equal(r.status, 0, r.out);
+      return step(r.out, 'runner packages') !== undefined;
+    };
+    lock('1.0.0');
+    assert.equal(installs(), true, "an install from before the lock's packages");
+    assert.equal(installs(), false, 'a healthy one, with an optional package missing');
+    lock('2.0.0');
+    assert.equal(installs(), true, 'another version');
+    assert.equal(installs(), false);
+    // Another checkout's, linked and behind the lock both have: the link
+    // goes, and npm never runs through it.
+    const real = path.join(c.root, 'main-runner');
+    fs.mkdirSync(real);
+    fs.renameSync(path.join(c.root, 'runner/node_modules'), path.join(real, 'node_modules'));
+    const link = () => fs.symlinkSync(path.join(real, 'node_modules'), path.join(c.root, 'runner/node_modules'));
+    const relock = () => fs.copyFileSync(path.join(c.root, 'runner/package-lock.json'), path.join(real, 'package-lock.json'));
+    const theirs = () => fs.readFileSync(path.join(real, 'node_modules/.package-lock.json'), 'utf8');
+    const before = theirs();
+    link();
+    relock();
+    assert.equal(installs(), false);
+    lock('3.0.0');
+    relock();
+    assert.equal(installs(), true);
+    assert.equal(theirs(), before);
+    assert.ok(!fs.lstatSync(path.join(c.root, 'runner/node_modules')).isSymbolicLink());
+  } finally {
+    fs.rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
 test('a clean checkout installs the root packages before typechecking runner tests that import Convex code', { skip: process.platform === 'win32' }, () => {
   const c = checkout();
   try {

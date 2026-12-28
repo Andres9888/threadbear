@@ -2851,13 +2851,14 @@ async function stillAsAsked(t: LandTarget, ready: { base: string; commit: string
 // Whether `dir`'s node_modules is what its package-lock.json asks for, by the
 // copy of it npm leaves there. The full check installs them first; the quick
 // tests don't, and a worktree's are often the main checkout's, linked.
+// check.sh's packages_match is the same rule: change both.
 function packagesInstalled(dir: string): boolean {
   try {
-    type Packages = Record<string, { version?: string; optional?: boolean }>;
+    type Packages = Record<string, { version?: string; integrity?: string; optional?: boolean }>;
     const read = (f: string) => (JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { packages: Packages }).packages;
     const asked = read('package-lock.json');
     const installed = read('node_modules/.package-lock.json');
-    return Object.entries(installed).every(([k, p]) => asked[k] && asked[k].version === p.version) &&
+    return Object.entries(installed).every(([k, p]) => asked[k] && asked[k].version === p.version && (!p.integrity || !asked[k].integrity || p.integrity === asked[k].integrity)) &&
       Object.entries(asked).every(([k, p]) => !k || installed[k] || p.optional);
   } catch {
     return false;
