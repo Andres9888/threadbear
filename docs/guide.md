@@ -168,7 +168,19 @@ said, who said it and when, with your words marked, and a click opens the thread
 at that message. Offline, Android and the website search the
 threads they have loaded and say older messages weren't searched.
 
-With the [Thread search](#experiments) experiment on, agents can search
+On the Mac, with the [Thread search](#experiments) experiment on, the search
+also looks inside this computer's threads. Under the threads that match by
+name, **Inside threads** lists those where your words were said, archived ones
+too: when it was said, who said it (you, the agent or a tool) and the line
+itself, your words marked. It starts from three letters. Click one, or press
+Return for the first, and the thread opens at that message with a bar beside
+it; the up and down arrows go through the rows. In a long thread it says
+"Finding the message" while the older part loads, and if that's a lot it stops
+and asks whether to keep looking. **Go to latest** takes you back to the end.
+When a search runs out of time it says there may be more. The ⌘P box looks at
+names only.
+
+With the same experiment on, agents can search
 every word of this computer's threads, tool output included, with
 `search_threads`, and open what they find with `read_thread`. Ask one
 "find the thread where we fixed the land queue" and it looks there. Text is

@@ -3013,6 +3013,8 @@ stops offering Agent Archive's thread search.
      `phone:search` says which message had the words (`why`, API 185), and
      the website opens a thread at a message (25 Dec); the website shows
      them under "Inside threads", with the line (28 Dec, mock-up A).
+   - Built: the Mac app lists what was said on that Mac in the sidebar's
+     search (28 Dec, "Stage 5, the Mac app" below).
    - Not yet: the line on the iPhone and Android.
 6. **The setting for how long Convex keeps things**, and the cap.
 
@@ -3400,3 +3402,31 @@ computer's threads for search" (`archiveShare`, `runner/src/archive-share.ts`).
   and says when there are more.
 - **A limit raised while uploads are paused.** Setting it clears the pause on
   that computer. Any other waits out its own, 15 minutes at most.
+
+## Stage 5, the Mac app (28 Dec): Inside threads
+
+Mike picked mock-up A on 28 Dec: one section under the threads found by name,
+in the sidebar's search. Built on `threads.said`
+(docs/protocol/threads.md, "Searching what was said"), so it covers this
+computer's threads only, and asks Convex nothing.
+
+- **The rows** (`desktop/gpui/src/inside_threads.rs`, rules in
+  `desktop/core/src/said.rs`). Asked 0.4 s after typing pauses, from three
+  letters. A question that fails is put once more after 1.5 s, then the
+  section goes: the threads found by name are there all the same. The app
+  gives up on an answer after 5 s, so "Searching messages" always ends. What
+  failed is asked again when the runner is back. A thread found by name isn't
+  repeated, and Agent Archive's section leaves out what's listed in this one.
+  With the experiment on, the names found have the words marked too.
+- **Opening one** (`desktop/gpui/src/thread/found.rs`). Older pages are read
+  until the message is there, ten at a time, then the thread asks whether to
+  keep looking. A message edited away says so. A folded turn, a tool's output
+  or a thought is opened to show it. The words are marked in replies, your own
+  messages, thoughts, commands and what tools printed; a file change or a
+  tool's other fields get the bar alone. The mark goes when the thread is
+  left. Another page or tab over the thread drops a message it was still on
+  its way to.
+- **In the index**: the last word typed, when it's common only as the start of
+  other words, is still looked for as it stands if the first pass runs out of
+  time.
+- Not in the ⌘P box, which finds names.
