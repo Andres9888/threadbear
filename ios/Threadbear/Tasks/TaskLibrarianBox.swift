@@ -20,13 +20,16 @@ final class LibrarianSession {
     /// Closed: what comes back has no box to go in.
     @ObservationIgnored private(set) var closed = false
     @ObservationIgnored private let backend: any Backend
+    /// The app's backend now, to hear answers on.
+    @ObservationIgnored private let current: @MainActor () -> (any Backend)?
     /// Says why a press didn't work, once the box has gone.
     @ObservationIgnored private let lost: (String) -> Void
 
-    init(taskId: String, runnerId: String, backend: any Backend, lost: @escaping (String) -> Void) {
+    init(taskId: String, runnerId: String, backend: any Backend, current: @escaping @MainActor () -> (any Backend)?, lost: @escaping (String) -> Void) {
         self.taskId = taskId
         self.runnerId = runnerId
         self.backend = backend
+        self.current = current
         self.lost = lost
     }
 
@@ -39,7 +42,7 @@ final class LibrarianSession {
         text = ""
         let (runnerId, taskId) = (runnerId, taskId)
         Task {
-            let answer = await LibrarianCall(backend).send { try await $0.askTask(runnerId: runnerId, taskId: taskId, question: question) }
+            let answer = await LibrarianCall(backend, current: current).send { try await $0.askTask(runnerId: runnerId, taskId: taskId, question: question) }
             // Closed since: a change it made shows on the task, and in its activity.
             guard !closed else { return }
             switch answer {
@@ -67,7 +70,7 @@ final class LibrarianSession {
         touched = .now
         let runnerId = runnerId
         Task {
-            let result = await LibrarianCall(backend).send { try await $0.applyTaskChanges(runnerId: runnerId, changes: changes, undo: undo) }
+            let result = await LibrarianCall(backend, current: current).send { try await $0.applyTaskChanges(runnerId: runnerId, changes: changes, undo: undo) }
             if closed {
                 if case let .failure(problem) = result { lost(problem.why) }
                 return

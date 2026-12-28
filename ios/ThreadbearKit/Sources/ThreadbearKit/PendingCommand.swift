@@ -189,10 +189,12 @@ public enum PendingCommand: Equatable, Sendable {
         return reason
     }
 
+    static let outOfReach = "The phone couldn't reach Threadbear's server. Try again."
+
     /// The line shown by a control that's timed out: where it's got to.
     public var timedOutNote: String? {
         guard case let .timedOut(id, taken) = self else { return nil }
-        if id == nil { return "The phone couldn't reach Threadbear's server. Try again." }
+        if id == nil { return Self.outOfReach }
         return taken ? "The Mac has this but hasn't said how it went yet." : "The Mac hasn't picked this up. It may be asleep or offline; it runs when the Mac is back."
     }
 }

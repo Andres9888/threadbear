@@ -916,7 +916,10 @@ struct ThreadView: View {
                     if markSeenGate.shouldSend(for: value?.thread) {
                         // Opening it reads it, as on the Mac. Once per visit, so a
                         // reply arriving while it's open is read too but not spammed.
-                        _ = try? await backend.update(threadId: threadId, change: .markSeen)
+                        // On its own, as it can wait for a connection.
+                        Task {
+                            do { _ = try await backend.update(threadId: threadId, change: .markSeen) } catch { markSeenGate.failed(error) }
+                        }
                     }
                 }
                 guard !loaded else { return }
@@ -1386,7 +1389,8 @@ struct ThreadView: View {
                 let id = try await backend.loadEarlier(threadId: thread.threadId, beforeSeq: seq)
                 // The messages turn up in the thread's own query; this only
                 // watches for a failure, or the Mac being asleep.
-                for try await status in backend.command(id) {
+                // The connection can have been made afresh while it was sent.
+                for try await status in (model.backend ?? backend).command(id) {
                     if status?.state == .failed {
                         model.report(TransportError.server(status?.note ?? "The Mac couldn't send older messages."))
                         loadingBefore = nil

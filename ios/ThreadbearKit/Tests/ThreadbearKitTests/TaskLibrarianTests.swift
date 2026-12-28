@@ -169,6 +169,17 @@ struct TaskLibrarianTests {
         #expect(!again, "it was taken back already")
     }
 
+    /// The connection was made afresh while it was sent: the old client never hears.
+    @Test func theAnswerIsHeardOnTheCurrentClient() async throws {
+        let old = FakeBackend(turnDelay: .zero, tasks: true), fresh = FakeBackend(turnDelay: .zero, tasks: true)
+        var call = LibrarianCall(old, current: { fresh })
+        call.startWait = .seconds(2)
+        call.answerWait = .milliseconds(30)
+        call.lastLook = .milliseconds(30)
+        let answer = await call.send { _ in try await fresh.askTask(runnerId: "m", taskId: "t_work3", question: Self.question) }
+        #expect(try answer.get().offers.count == 1)
+    }
+
     /// One already started can't be taken back, so its late answer still lands.
     @Test func oneTheMacHasStartedIsWaitedFor() async throws {
         let fake = FakeBackend(turnDelay: .zero, tasks: true)

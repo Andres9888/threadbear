@@ -208,6 +208,8 @@ public final class PendingCommands {
             run.watch?.cancel()
             run.then?(after)
         case .timedOut:
+            // Said not to have gone, so one still waiting to go doesn't.
+            if after.id == nil { run.send?.cancel() }
             run.then?(after)
         case .idle, .sending, .queued, .taken:
             break

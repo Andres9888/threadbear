@@ -9,6 +9,13 @@ threads, sharing a thread by link (`ShareThreadSheet.swift`, `ThreadSharing`) an
 directly, so it works with the Mac asleep: whatever you send waits in
 `commands` until the runner is back.
 
+Whatever the reader changes waits up to 15 seconds for a connection, on
+whichever Convex client the app has by then, and then fails for good: it's never
+handed to a client without one, as that says it failed, keeps it and sends it
+later (`ConvexBackend.write`). What the app sends by itself (registering for
+notifications, which thread is open, where a photo goes up to, letting go of a
+photo that wasn't sent) and the pairing code still go straight to the client.
+
 - `ThreadbearKit/`: the rows, the inbox order (same rules as the Mac
   sidebar), the Convex transport, a `FakeBackend` with sample data. `swift
   test` runs on the Mac, and `./check.sh` runs it whenever `ios/` changed.

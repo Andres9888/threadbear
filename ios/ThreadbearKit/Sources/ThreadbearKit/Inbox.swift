@@ -278,6 +278,12 @@ public struct MarkSeenGate: Sendable, Equatable {
     private var sentNeedsYou = false
     public init() {}
 
+    /// One that didn't go for want of a connection goes again with the next
+    /// snapshot. One refused doesn't, or it would be sent over and over.
+    public mutating func failed(_ error: any Error) {
+        if case TransportError.network = error { self = MarkSeenGate() }
+    }
+
     public mutating func shouldSend(for thread: PhoneThread?) -> Bool {
         guard let thread, !InboxSections.needsAnswer(thread), thread.wait != .card else {
             sentUnread = false

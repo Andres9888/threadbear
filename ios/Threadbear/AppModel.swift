@@ -639,13 +639,16 @@ final class AppModel {
     @ObservationIgnored private var lastServerStarredRev: Int = 0
     @ObservationIgnored private var starredSeededConnection: Int?
 
-    private func resetStarredSync() {
-        starredSaveToken &+= 1
-        starredSaveTask?.cancel()
-        starredSaveTask = nil
+    /// `keepSaving`: on a fresh connection, a star still waiting to go does.
+    private func resetStarredSync(keepSaving: Bool = false) {
+        if !keepSaving || starredSaveTask == nil {
+            starredSaveToken &+= 1
+            starredSaveTask?.cancel()
+            starredSaveTask = nil
+            queuedStarredSave = nil
+        }
         starredSeedRetryTask?.cancel()
         starredSeedRetryTask = nil
-        queuedStarredSave = nil
         lastServerStarred = nil
         lastServerStarredRev = 0
         starredSeededConnection = nil
@@ -767,9 +770,11 @@ final class AppModel {
             defer { self?.slashLoading.remove(threadId) }
             do {
                 let commandId = try await backend.slashCommands(threadId: threadId)
+                // The connection can have been made afresh while it was sent.
+                let current = self?.backend ?? backend
                 let list: [SlashCommand]? = try await withThrowingTaskGroup(of: [SlashCommand]?.self) { group in
                     group.addTask {
-                        for try await status in backend.command(commandId) {
+                        for try await status in current.command(commandId) {
                             if status?.state == .done { return status?.commands ?? [] }
                             if status?.state == .failed { throw TransportError.server(status?.note ?? "The runner couldn't list them.") }
                         }
@@ -808,7 +813,7 @@ final class AppModel {
             group.addTask {
                 guard let id = try? await backend.prStates(threadId: threadId, urls: urls) else { return [] }
                 do {
-                    for try await status in backend.command(id) {
+                    for try await status in (await self.backend ?? backend).command(id) {
                         if status?.state == .done { return status?.prs ?? [] }
                         if status?.state == .failed { return [] }
                     }
@@ -1717,7 +1722,7 @@ final class AppModel {
                 threadUpdateTail.removeValue(forKey: threadId)
             }
         }
-        return try await send.value
+        return try await withTaskCancellationHandler { try await send.value } onCancel: { send.cancel() }
     }
 
     private func showUndoNotice(threadId: String, title: String, kind: UndoNotice.Kind, inboxSnapshot: PhoneThread?) -> UInt64 {
@@ -2364,6 +2369,7 @@ final class AppModel {
         pinnedThreads = []
         stop()
         watchdog.reset()
+        (backend as? ConvexBackend)?.retire()
         backend = nil
         commands.use(nil)
         connectionEpoch += 1
@@ -2564,7 +2570,8 @@ final class AppModel {
             connect(backend, pairing: nil, registerPush: false, automatic: automatic)
         } else {
             guard let pairing else { return false }
-            connect(ConvexBackend(deploymentURL: pairing.deploymentURL, token: pairing.token), pairing: pairing, registerPush: false, automatic: automatic)
+            let fresh = ConvexBackend(deploymentURL: pairing.deploymentURL, token: pairing.token, replacing: backend as? ConvexBackend)
+            connect(fresh, pairing: pairing, registerPush: false, automatic: automatic)
         }
         // What's on screen stays until the fresh answers replace it, rather
         // than flashing the loading rows.
@@ -2578,6 +2585,8 @@ final class AppModel {
         stop()
         // Another deployment (or the demo) has its own pins.
         pinnedThreads = []
+        let samePairing = pairing != nil && self.pairing == pairing
+        if !samePairing { (self.backend as? ConvexBackend)?.retire() }
         self.backend = backend
         // Commands still waiting follow on the new client (a fresh connection),
         // or let go when it's another pairing or the demo.
@@ -2614,7 +2623,7 @@ final class AppModel {
         self.pairing = pairing
         isFake = backend is FakeBackend
         authProblem = nil
-        resetStarredSync()
+        resetStarredSync(keepSaving: samePairing)
         resetUserPrefsSync(preservePending: sameDeployment)
         if !isFake {
             if let nextURL, let previousURL, nextURL != previousURL {

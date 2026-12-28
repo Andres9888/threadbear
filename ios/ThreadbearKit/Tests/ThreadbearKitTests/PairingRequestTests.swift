@@ -232,7 +232,7 @@ import Testing
         }
         func query(_ name: String, _ args: [String: JSONValue]) async throws -> Data { throw TransportError.server("no") }
         func subscribe(_ name: String, _ args: [String: JSONValue]) -> AsyncThrowingStream<Data, Error> { AsyncThrowingStream { $0.finish() } }
-        func connectionStates() -> AsyncStream<Bool> { AsyncStream { $0.finish() } }
+        func connectionStates() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
     }
 
     @Test func aCodeIsTradedForItsTokenOnce() async throws {
