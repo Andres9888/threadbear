@@ -322,6 +322,7 @@ their own (`runner/src/land-queue.ts`):
   when code changed, then runs the few quick tests that break landings most
   (`runner/test/quick-guards.txt`, under 10 seconds) in the worktree. A branch
   that fails either never joins the line. Fix it in the branch and land again.
+  A scan that runs out of time on a busy Mac is left to the full check.
   The quick tests are left to the full check on Windows, and when the
   worktree's packages aren't the ones its `package-lock.json` asks for.
 

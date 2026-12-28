@@ -2770,6 +2770,10 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
   const scanner = path.join(import.meta.dirname, 'unused-exports.mjs');
   const result = await runCheck('--tracked', t.path, [process.execPath, scanner, '--root', t.path], {}, 60_000, 120_000);
   if (result.ok) return;
+  // Out of time says the Mac is busy, not that an export is unused: on 28 Dec
+  // two landings were refused under a scan that had already printed its pass.
+  // check.sh runs the same scan, so it decides.
+  if (result.stopped) return;
   // A newer scanner may already be on main while this runner catches up.
   // Only the full check can decide a disagreement between versions.
   const source = await gitOut(t.path, ['show', `${ready.commit}:runner/src/unused-exports.mjs`]);
@@ -2779,7 +2783,7 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
     const parserVersion = (text: string) => /"oxc-parser"\s*:\s*"([^"]+)"/.exec(text)?.[1];
     if (parserVersion(packages) !== parserVersion(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8'))) return;
   }
-  return `Unused exports check failed before the full check${result.stopped ? ' (timed out)' : ''}. Nothing landed.\n${result.text.trim()}`;
+  return `Unused exports check failed before the full check. Nothing landed.\n${result.text.trim()}`;
 }
 
 // The few quick tests that break landings most (runner/test/quick-guards.txt
