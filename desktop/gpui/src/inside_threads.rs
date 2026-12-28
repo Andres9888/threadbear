@@ -6,7 +6,7 @@
 // (threadbear_core::said; docs/protocol/threads.md, "Searching what was
 // said"), and its rows come after the threads', so they never move those.
 use crate::app::Threadbear;
-use crate::archive_search::{mark_colour, marked_text};
+use crate::archive_search::{mark_colour, with_marks};
 use crate::sidebar::{icon, Palette, CORNER, LEADING, TILE, TRAILING};
 use crate::spinner::Spinner;
 use crate::style::{self, px};
@@ -17,8 +17,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 use threadbear_core::archive_search::count_label;
+use threadbear_core::inbox::{Section, ThreadSummary};
 use threadbear_core::said::{self, Ask, Hit, Said, Then};
 use threadbear_core::sidebar as rows;
 
@@ -28,6 +30,9 @@ pub(crate) const HEADING: (&str, &str) = ("inside", "Inside threads");
 /// Under the rows, when the runner ran out of time.
 const PARTIAL: &str =
     "The search ran out of time, so there may be more. Another word can narrow it down.";
+
+/// In the place of the rows, when the messages couldn't be searched.
+const FAILED: &str = "The messages couldn't be searched. Change a word to try again.";
 
 #[derive(Default)]
 pub(crate) struct InsideThreads {
@@ -41,6 +46,8 @@ pub(crate) enum Inside {
     /// Nothing at all: too few letters, switched off, or nothing said.
     Nothing,
     Searching,
+    /// It couldn't be searched, and no name matched either.
+    Failed,
     /// `partial`: there may be more.
     Found {
         hits: Vec<Hit>,
@@ -61,6 +68,32 @@ impl Inside {
     }
 }
 
+/// What the sidebar's search has for the words in it: the threads it found by
+/// name, and under them the ones by what was said. One place works it out,
+/// for the rows, the arrow keys, Return and `dump` alike. Empty with nothing
+/// in the box.
+pub(crate) struct SearchResults<'a> {
+    own: HashSet<&'a str>,
+    pub(crate) inside: Inside,
+}
+
+impl SearchResults<'_> {
+    /// One found by what was said in it.
+    pub(crate) fn hit(&self, id: &str) -> Option<&Hit> {
+        self.inside.hits().iter().find(|h| h.thread_id == id)
+    }
+
+    /// Those, in order.
+    pub(crate) fn said(&self) -> impl Iterator<Item = &str> {
+        self.inside.hits().iter().map(|h| h.thread_id.as_str())
+    }
+
+    /// Both kinds: the Agent Archive section leaves them out.
+    pub(crate) fn listed(&self) -> HashSet<&str> {
+        self.own.iter().copied().chain(self.said()).collect()
+    }
+}
+
 impl Threadbear {
     /// A new hello: what an older runner couldn't answer is asked again.
     pub(crate) fn inside_threads_hello(&mut self, cx: &mut Context<Self>) {
@@ -71,11 +104,24 @@ impl Threadbear {
     /// The search's words changed, or the experiment was switched: the runner
     /// is asked once typing pauses. An answer for words since changed is dropped.
     pub(crate) fn inside_threads_search_changed(&mut self, cx: &mut Context<Self>) {
-        let on = self.experiment_on(said::EXPERIMENT);
+        let on = self.thread_search_on();
         let query = self.search.read(cx).value();
         if let Some(ask) = self.inside.said.typed(&query, on) {
             self.ask_inside_threads(ask, Duration::from_millis(said::PAUSE_MS), cx);
+        } else if !self.inside.said.searching() {
+            self.inside.task = None;
         }
+    }
+
+    /// The switch is on, and the runner has it: it shows on at once, and the
+    /// runner says "off" until the change is there.
+    fn thread_search_on(&self) -> bool {
+        let id = said::EXPERIMENT;
+        self.experiment_on(id)
+            && self
+                .runner_settings_state
+                .confirmed_experiment_on(id)
+                .unwrap_or_else(|| self.remote.experiments.iter().any(|e| e == id))
     }
 
     fn ask_inside_threads(&mut self, ask: Ask, after: Duration, cx: &mut Context<Self>) {
@@ -109,61 +155,49 @@ impl Threadbear {
         }));
     }
 
-    /// What's under the threads the search found by name (`own`).
-    pub(crate) fn inside_threads(&self, own: &HashSet<&str>, cx: &App) -> Inside {
-        let query = self.search.read(cx).value();
+    /// What the search has among `sections`, as `shown_sections` gives them.
+    pub(crate) fn search_results<'a>(
+        &self,
+        sections: &'a [Section<Arc<ThreadSummary>>],
+        cx: &App,
+    ) -> SearchResults<'a> {
+        let search = self.search.read(cx).value();
+        let query = search.trim();
+        if query.is_empty() {
+            return SearchResults {
+                own: HashSet::new(),
+                inside: Inside::Nothing,
+            };
+        }
+        let own: HashSet<&str> = sections
+            .iter()
+            .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
+            .collect();
+        let inside = self.inside_threads(query, &own);
+        SearchResults { own, inside }
+    }
+
+    fn inside_threads(&self, query: &str, own: &HashSet<&str>) -> Inside {
         let said = &self.inside.said;
-        if !self.experiment_on(said::EXPERIMENT) {
+        if !self.thread_search_on() {
             return Inside::Nothing;
         }
         if said.searching() {
             return Inside::Searching;
         }
+        if said.failed(query) && own.is_empty() {
+            return Inside::Failed;
+        }
         let hits: Vec<Hit> = said
-            .shown(&query, own, |id| self.threads.get(id).is_some())
+            .shown(query, own, |id| self.threads.get(id).is_some())
             .into_iter()
             .cloned()
             .collect();
-        let partial = said.partial(&query);
+        let partial = said.partial(query);
         if hits.is_empty() && !partial {
             return Inside::Nothing;
         }
         Inside::Found { hits, partial }
-    }
-
-    /// The threads the arrow keys walk after those found by name.
-    pub(crate) fn inside_threads_order(&self, own: &HashSet<&str>, cx: &App) -> Vec<String> {
-        self.inside_threads(own, cx)
-            .hits()
-            .iter()
-            .map(|h| h.thread_id.clone())
-            .collect()
-    }
-
-    /// The threads found by name and by what was said in them: the Agent
-    /// Archive section leaves both out.
-    pub(crate) fn listed_above_archive<'a>(
-        own: &HashSet<&'a str>,
-        inside: &'a Inside,
-    ) -> HashSet<&'a str> {
-        own.iter()
-            .copied()
-            .chain(inside.hits().iter().map(|h| h.thread_id.as_str()))
-            .collect()
-    }
-
-    /// The row the arrow keys or Return reached, if it's one of these rather
-    /// than one found by name.
-    pub(crate) fn inside_threads_hit(&self, id: &str, cx: &App) -> Option<Hit> {
-        let sections = self.shown_sections(cx, crate::now_ms());
-        let own: HashSet<&str> = sections
-            .iter()
-            .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
-            .collect();
-        match self.inside_threads(&own, cx) {
-            Inside::Found { hits, .. } => hits.into_iter().find(|h| h.thread_id == id),
-            _ => None,
-        }
     }
 
     /// Opens the thread at what was said, the search's words marked there.
@@ -194,7 +228,7 @@ impl Threadbear {
     ) -> Vec<(String, AnyElement)> {
         let count = match inside {
             Inside::Nothing => return Vec::new(),
-            Inside::Searching => None,
+            Inside::Searching | Inside::Failed => None,
             Inside::Found { hits, partial } => (!hits.is_empty())
                 .then(|| count_label(hits.len(), *partial || hits.len() >= said::LIMIT)),
         };
@@ -202,6 +236,7 @@ impl Threadbear {
         match inside {
             Inside::Nothing => {}
             Inside::Searching => out.push(("note:inside".into(), render_searching(p))),
+            Inside::Failed => out.push(("note:inside".into(), render_note(FAILED, p.secondary))),
             Inside::Found { hits, partial } => {
                 let query = self.search.read(cx).value();
                 let now = rows::local_now();
@@ -211,17 +246,7 @@ impl Threadbear {
                     }
                 }
                 if *partial {
-                    let note = div()
-                        .pl(px(LEADING))
-                        .pr(px(TRAILING))
-                        .pt(px(6.))
-                        .pb(px(6.))
-                        .text_size(px(style::size::SIDEBAR_META + 1.))
-                        .line_height(px(15.))
-                        .text_color(p.faint)
-                        .child(PARTIAL)
-                        .into_any_element();
-                    out.push(("note:inside".into(), note));
+                    out.push(("note:inside".into(), render_note(PARTIAL, p.faint)));
                 }
             }
         }
@@ -234,10 +259,11 @@ impl Threadbear {
     pub(crate) fn marked_name(&self, title: &str, fg: Hsla, cx: &App) -> Option<StyledText> {
         let search = self.search.read(cx).value();
         let query = search.trim();
-        (!query.is_empty()
-            && !threadbear_core::archive_search::marks(title, query).is_empty()
-            && self.experiment_on(said::EXPERIMENT))
-        .then(|| marked_text(title, query, fg, cx))
+        if query.is_empty() || !self.thread_search_on() {
+            return None;
+        }
+        let marks = threadbear_core::archive_search::marks(title, query);
+        (!marks.is_empty()).then(|| with_marks(title, marks, fg, cx))
     }
 
     /// One thread: its title, where it is and when this was said, then up to
@@ -362,16 +388,13 @@ impl Threadbear {
     #[cfg(feature = "automation")]
     pub(crate) fn inside_threads_dump(&self, cx: &App) -> Value {
         let sections = self.shown_sections(cx, crate::now_ms());
-        let own: HashSet<&str> = sections
-            .iter()
-            .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
-            .collect();
-        let inside = self.inside_threads(&own, cx);
+        let inside = self.search_results(&sections, cx).inside;
         let query = self.search.read(cx).value();
         let now = rows::local_now();
         json!({
             "shown": inside.shows(),
             "searching": matches!(inside, Inside::Searching),
+            "failed": matches!(inside, Inside::Failed),
             "partial": matches!(inside, Inside::Found { partial: true, .. }),
             "hits": inside.hits().iter().map(|h| json!({
                 "threadId": h.thread_id,
@@ -446,6 +469,20 @@ fn render_heading(count: Option<String>, p: &Palette) -> AnyElement {
             )
         })
         .child(div().flex_1().min_w_0().h(px(1.)).mx(px(4.)).bg(p.hairline))
+        .into_any_element()
+}
+
+/// A line in the place of the rows, or under them.
+fn render_note(text: &'static str, colour: Hsla) -> AnyElement {
+    div()
+        .pl(px(LEADING))
+        .pr(px(TRAILING))
+        .pt(px(6.))
+        .pb(px(6.))
+        .text_size(px(style::size::SIDEBAR_META + 1.))
+        .line_height(px(15.))
+        .text_color(colour)
+        .child(text)
         .into_any_element()
 }
 

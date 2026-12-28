@@ -83,6 +83,8 @@ impl Threadbear {
             if pane.read(cx).summary.id == id {
                 pane.update(cx, |p, cx| {
                     p.unsubscribe();
+                    // Its older pages come from the other runner now.
+                    p.drop_seek(cx);
                     p.summary_changed(&kept, cx);
                     p.connection_back(cx);
                 });

@@ -111,6 +111,23 @@ impl TranscriptList {
         following
     }
 
+    /// Stays where it's put, at the end too: a thread opened at a message
+    /// moves on neither for new lines nor for a reply below it whose text is
+    /// still being parsed. Until `let_go`, or anything that goes to the end.
+    pub fn hold(&mut self) {
+        self.list.set_follow_mode(FollowMode::Normal);
+    }
+
+    /// Follows the end again from now if the view's there, or once it is.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
+        let top = (!self.at_bottom()).then(|| self.list.logical_scroll_top());
+        self.list.set_follow_mode(FollowMode::Tail);
+        if let Some(top) = top {
+            self.list.scroll_to(top);
+        }
+        cx.notify();
+    }
+
     /// Whether it's following new lines right now (for scripts).
     pub fn following(&self) -> bool {
         self.list.is_following_tail()

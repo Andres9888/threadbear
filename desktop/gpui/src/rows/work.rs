@@ -840,7 +840,7 @@ fn output_block(
         return None;
     }
     let (quiet, failed) = (style::quiet_text(cx), style::failed_text(cx));
-    let first = found.and_then(|f| text.split('\n').position(|line| f.are_in(line)));
+    let first = found.and_then(|f| f.first_line(text));
     let mut runs: Vec<(Vec<&str>, bool, bool)> = vec![];
     for (n, line) in text.split('\n').enumerate() {
         let is_error = tool.failed() && ToolPresentation::is_error_line(line);
@@ -880,7 +880,11 @@ fn numbered(ix: usize, lines: &[NumberedLine], found: Option<&FoundWords>, cx: &
         .max(3);
     let gutter = digits as f32 * DIGIT_WIDTH + 2.;
     let (faint, quiet) = (style::faint_text(cx), style::quiet_text(cx));
-    let first = found.and_then(|f| lines.iter().position(|line| f.are_in(&line.text)));
+    let first = found.and_then(|f| {
+        lines
+            .iter()
+            .position(|line| f.first_line(&line.text).is_some())
+    });
     let mut col = v_flex();
     for (i, line) in lines.iter().enumerate() {
         let number = line.number.map(|n| n.to_string()).unwrap_or_default();

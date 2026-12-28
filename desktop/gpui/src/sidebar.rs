@@ -161,14 +161,9 @@ impl Threadbear {
         // archive's sessions (archive_search.rs), as drawn under them.
         if searching {
             let sections = self.shown_sections(cx, now);
-            let own: HashSet<&str> = sections
-                .iter()
-                .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
-                .collect();
-            let inside = self.inside_threads(&own, cx);
-            out.extend(self.inside_threads_order(&own, cx));
-            let listed = Self::listed_above_archive(&own, &inside);
-            out.extend(self.archive_arrow_keys(&listed, cx));
+            let results = self.search_results(&sections, cx);
+            out.extend(results.said().map(str::to_owned));
+            out.extend(self.archive_arrow_keys(&results.listed(), cx));
         }
         out
     }
@@ -194,26 +189,50 @@ impl Threadbear {
         let Some(next) = next.cloned().filter(|n| current.as_ref() != Some(n)) else {
             return;
         };
+        self.step_to(&next, step, window, cx);
+    }
+
+    /// Opens a row the keyboard reached, with the keyboard staying in the list.
+    fn step_to(&mut self, next: &str, step: i32, window: &mut Window, cx: &mut Context<Self>) {
         if next.starts_with("archive:") {
-            self.step_to_archive(&next, window, cx);
+            self.step_to_archive(next, window, cx);
             window.focus(&self.sidebar.focus, cx);
             crate::web_panels::keyboard_to_app(window);
-            self.reveal_row(&next, cx);
+            self.reveal_row(next, cx);
             return;
         }
         // It comes in from the way the list was walked (open_motion.rs).
         self.opening.next = Some(crate::open_motion::Opening::Step(step.signum()));
-        self.open_found(&next, window, cx);
+        self.open_found(next, window, cx);
         // Opening puts the cursor in the thread's box; the arrows keep it here.
         window.focus(&self.sidebar.focus, cx);
         crate::web_panels::keyboard_to_app(window);
-        self.reveal_row(&next, cx);
+        self.reveal_row(next, cx);
+    }
+
+    /// The first row the search found. None while the messages are still
+    /// being searched with nothing found by name: Agent Archive's rows come
+    /// after those, so one of them isn't the first yet.
+    fn first_found(&self, cx: &App) -> Option<String> {
+        let first = self.arrow_order(cx).into_iter().next()?;
+        let sections = self.shown_sections(cx, now_ms());
+        let waits = first.starts_with("archive:")
+            && matches!(self.search_results(&sections, cx).inside, Inside::Searching);
+        (!waits).then_some(first)
+    }
+
+    /// Down in the search: into what it found, from the top, whichever
+    /// thread is open.
+    fn step_into_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(first) = self.first_found(cx) {
+            self.step_to(&first, 1, window, cx);
+        }
     }
 
     /// Return in the search: the first thread it found opens, as a click on
     /// its row does.
     fn open_first_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(first) = self.arrow_order(cx).into_iter().next() else {
+        let Some(first) = self.first_found(cx) else {
             return;
         };
         if first.starts_with("archive:") {
@@ -225,7 +244,9 @@ impl Threadbear {
 
     /// Opens a listed thread: one found by what was said in it, there.
     fn open_found(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.inside_threads_hit(id, cx) {
+        let sections = self.shown_sections(cx, now_ms());
+        let hit = self.search_results(&sections, cx).hit(id).cloned();
+        match hit {
             Some(hit) => self.open_inside_thread(&hit, window, cx),
             None => self.open(id.to_owned(), window, cx),
         }
@@ -2548,21 +2569,12 @@ impl Threadbear {
             .child(far.marker());
         let loaded = self.sidebar.loaded;
         // Those found by name, and under them those by what was said.
-        let own: HashSet<&str> = sections
-            .iter()
-            .filter(|_| searching)
-            .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
-            .collect();
-        let inside = if searching {
-            self.inside_threads(&own, cx)
-        } else {
-            Inside::Nothing
-        };
+        let results = self.search_results(&sections, cx);
         if !loaded {
             list = list.child(render_loading_rows(&p));
         } else if searching && sections.iter().all(|s| s.rows.is_empty()) {
             // Not while something said in one may match, or does.
-            list = list.when(!inside.shows(), |list| {
+            list = list.when(!results.inside.shows(), |list| {
                 list.child(
                     div()
                         .pl(px(LEADING))
@@ -2789,16 +2801,15 @@ impl Threadbear {
         // Agent Archive's sessions with them (archive_search.rs), without the
         // threads listed above.
         if loaded && searching {
-            if inside.shows() {
+            if results.inside.shows() {
                 let (key, title) = inside_threads::HEADING;
                 heading_order.push((key, title, false));
             }
-            for (key, row) in self.render_inside_threads(&inside, &p, cx) {
+            for (key, row) in self.render_inside_threads(&results.inside, &p, cx) {
                 list = list.child(motion.row(&key, row));
                 drawn.push(key);
             }
-            let listed = Self::listed_above_archive(&own, &inside);
-            for (key, row) in self.render_archive_rows(&listed, &p, cx) {
+            for (key, row) in self.render_archive_rows(&results.listed(), &p, cx) {
                 if key == "heading:archive" {
                     heading_order.push(("archive", "Agent Archive", false));
                 }
@@ -3014,7 +3025,7 @@ impl Threadbear {
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if !this.search.read(cx).value().trim().is_empty() {
                     cx.stop_propagation();
-                    this.step_thread(1, window, cx);
+                    this.step_into_found(window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
@@ -4717,15 +4728,9 @@ impl Threadbear {
                 (s.key, s.title, rendered_folded)
             })
             .collect();
-        if searching {
-            let own: HashSet<&str> = shown
-                .iter()
-                .flat_map(|s| s.rows.iter().map(|t| t.id.as_str()))
-                .collect();
-            if self.inside_threads(&own, cx).shows() {
-                let (key, title) = inside_threads::HEADING;
-                heading_order.push((key, title, false));
-            }
+        if self.search_results(&shown, cx).inside.shows() {
+            let (key, title) = inside_threads::HEADING;
+            heading_order.push((key, title, false));
         }
         if searching
             && self.archive_on()

@@ -117,6 +117,12 @@ pub struct ScrollMemory {
     pub offset: f32,
 }
 
+/// The page of an agent's or a schedule's message, among a thread's: by its
+/// row's id, as where the row is changes when older ones come in.
+pub(crate) fn message_key(row_id: &str) -> String {
+    format!("agent-{row_id}")
+}
+
 /// A place in a thread that may be in an older page than the pane has.
 #[derive(Clone, Debug)]
 pub(crate) enum Place {
@@ -868,11 +874,11 @@ impl ThreadPane {
         if body.is_empty() {
             return None;
         }
-        let doc = self.markdown_state(&format!("agent-{ix}"), &body, cx);
+        let doc = self.markdown_state(&message_key(&row.id), &body, cx);
         let text_style = self.reading_style(cx);
         // Its links' own menus and cards, as a reply's (reply_links.rs).
         let text = self
-            .linked_text(&doc, &format!("agent-{ix}"), cx)
+            .linked_text(&doc, &message_key(&row.id), cx)
             .selectable(true)
             .style(text_style)
             .shared_code_block_highlighter(code_blocks(cx));

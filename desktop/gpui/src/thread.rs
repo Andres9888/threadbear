@@ -715,6 +715,10 @@ impl ThreadPane {
                     }
                     Err(e) if first => {
                         this.move_load(LoadEvent::ReadFailed { message: e.message }, cx);
+                        // A message waiting for it is looked for in what's here.
+                        if this.load.is_shown() {
+                            this.load_older_if_wanted(cx);
+                        }
                     }
                     Err(_) => {}
                 }
@@ -922,6 +926,7 @@ impl ThreadPane {
                 this.older.newest_read();
                 this.reset_rows(cx);
                 this.go_to_place(place, cx);
+                this.found_rows_changed(cx);
                 this.find_rows_changed(cx);
                 this.mark_seen();
                 this.prs_to_preload = !this.preload_recent_prs(cx);
@@ -2364,7 +2369,7 @@ impl ThreadPane {
         }
         self.keep_outbox(cx);
         self.find_rows_changed(cx);
-        self.stopped_short_no_more(cx);
+        self.found_rows_changed(cx);
         cx.notify();
         // Keeps paging if the place's row isn't here yet (`go_to_place`).
         self.load_older_if_wanted(cx);

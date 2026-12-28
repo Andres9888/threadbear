@@ -1542,6 +1542,9 @@ impl Threadbear {
     pub(crate) fn forget_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         crate::open_motion::forget_titles(|t| t != id);
         self.kept.forget(id, cx);
+        if let Some(pane) = self.pane_for(id, cx) {
+            pane.update(cx, |p, cx| p.thread_gone(cx));
+        }
         // Its panel of its own goes with it (`forget`).
         self.close_thread_panel(id, cx);
         self.close_review_pane(id, cx);
@@ -2182,6 +2185,8 @@ impl Threadbear {
                         this.load_runner_settings(cx);
                     }
                     this.sync_default_folder(cx);
+                    // The runner has the change now, or it went back.
+                    this.inside_threads_search_changed(cx);
                     cx.notify();
                 }
             })

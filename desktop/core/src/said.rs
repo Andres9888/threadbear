@@ -137,9 +137,9 @@ impl Said {
     }
 
     /// The box reads `query`, called as often as it's drawn: the question to
-    /// put once typing pauses, if there's a new one. `on`: the experiment is
-    /// on for this computer's runner, so call it as that's switched too, for
-    /// the runner to be asked again once it's back on. Whatever was asked
+    /// put once typing pauses, if there's a new one. `on`: the runner has the
+    /// experiment on, not only the switch, or it says "off" and isn't asked
+    /// again. Call it as that changes too. Whatever was asked
     /// before is let go.
     pub fn typed(&mut self, query: &str, on: bool) -> Option<Ask> {
         let query = query.trim();
@@ -175,8 +175,7 @@ impl Said {
     }
 
     /// The runner's answer to `ask`, or its error's code. One that fails is
-    /// put once more, and then finds nothing and says nothing: the threads
-    /// found by name are there all the same.
+    /// put once more, and then it's `failed`.
     pub fn answered(&mut self, ask: &Ask, answer: Result<&Value, i64>) -> Then {
         if !self.due(ask) {
             return Then::Late;
@@ -219,6 +218,11 @@ impl Said {
     /// It ran out of time for `query`: there may be more threads.
     pub fn partial(&self, query: &str) -> bool {
         self.for_words(query).is_some_and(|f| f.partial)
+    }
+
+    /// It couldn't be searched for `query`, asked twice.
+    pub fn failed(&self, query: &str) -> bool {
+        self.for_words(query).is_some_and(|f| f.failed)
     }
 
     /// The threads to list for the box as it reads now, best first, each
