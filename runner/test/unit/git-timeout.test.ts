@@ -6,8 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { skipOnWindows } from '../helpers/platform.ts';
 
 const HELPER = path.join(import.meta.dirname, '..', 'helpers', 'git-timeout.ts');
+const unixOnly = skipOnWindows('the git that hangs is a shell script, which Windows cannot run as git');
 
 // Runs `body` in a fresh node with the helper loaded, a 1 s git timeout, and
 // a `git` on PATH that sleeps for 30 s.
@@ -25,7 +27,7 @@ function run(body: string) {
   return { ...r, ms: Date.now() - started };
 }
 
-test('a hanging git is killed in every sync form, args or none', () => {
+test('a hanging git is killed in every sync form, args or none', unixOnly, () => {
   const r = run(`
     const out = [];
     const code = (f) => { try { f(); out.push('ran'); } catch (e) { out.push(e.code); } };
@@ -42,7 +44,7 @@ test('a hanging git is killed in every sync form, args or none', () => {
   assert.ok(r.ms < 15_000, `took ${r.ms} ms`);
 });
 
-test('a timeout of its own is kept, and other commands are left alone', () => {
+test('a timeout of its own is kept, and other commands are left alone', unixOnly, () => {
   const r = run(`
     const t0 = Date.now();
     spawnSync('git', ['status'], { timeout: 3000 });
