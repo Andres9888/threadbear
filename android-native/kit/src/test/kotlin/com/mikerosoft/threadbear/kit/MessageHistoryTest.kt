@@ -5,7 +5,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.test.runTest
 
 class MessageHistoryTest {
     private fun m(seq: Int, text: String = "m$seq", role: Role = if (seq % 2 == 0) Role.ASSISTANT else Role.USER) = PhoneMessage(seq, role, text, at = T0)
@@ -44,23 +43,38 @@ class MessageHistoryTest {
     }
 
     /**
-     * Back from being away while more than a whole page came: someone reading
-     * further up keeps the rows they're on, with nothing missing between.
+     * Someone reading at the top of what they've loaded keeps it when a gap
+     * is filled, however much slid off the live page before that: the rows
+     * between get room of their own (Neon's review: 2,049 put in as if they'd
+     * slid off let go of the 49 being read).
      */
-    @Test fun aPageThatLeavesAGapIsJoinedToWhatIsHeld() = runTest {
+    @Test fun aGapFilledLetsGoOfNothingHeld() {
         val h = MessageHistory()
-        h.takeLive(page(921..1000, hasMore = true))
-        h.takeOlder(page(721..920, hasMore = true), before = 921)
-        val new = page(1421..1500, hasMore = true)
-        assertTrue(h.leavesGap(new))
-        val asked = mutableListOf<Int>()
-        val joined = h.joined(new) { before -> asked += before; page((before - 200)..(before - 1), hasMore = true) }
-        assertEquals(listOf(1421, 1221, 1021), asked)
-        h.takeLive(joined!!)
-        assertEquals((721..1500).toList(), h.messages.map { it.seq })
-        // Too far, or nothing there: it starts again from the newest.
-        assertNull(h.joined(page(9921..10_000, hasMore = true)) { before -> page((before - 200)..(before - 1), hasMore = true) })
-        assertNull(h.joined(page(1921..2000, hasMore = true)) { page(IntRange.EMPTY, hasMore = false) })
+        h.takeLive(page(1..50, hasMore = false))
+        for (to in 100..1950 step 50) h.takeLive(page(to - 49..to, hasMore = true))
+        assertTrue(h.takeJoined(page(1851..3849, hasMore = true), page(3850..3929, hasMore = true)))
+        assertEquals((1..3929).toList(), h.messages.map { it.seq })
+        h.takeLive(page(3851..3930, hasMore = true))
+        assertEquals(1, h.firstSeq)
+        assertFalse(h.takeJoined(page(3931..40_000, hasMore = true), page(40_001..40_080, hasMore = true)), "more than a phone holds")
+        assertEquals((1..3930).toList(), h.messages.map { it.seq })
+    }
+
+    /** The live page only knows about the rows before itself: once its first ones slide off, they're the start. */
+    @Test fun noLoadEarlierOnAThreadHeldFromItsStart() {
+        val h = MessageHistory()
+        h.takeLive(page(1..80, hasMore = false))
+        h.takeLive(page(3..82, hasMore = true))
+        assertFalse(h.hasMore)
+        h.takeJoined(page(83..199, hasMore = true), page(200..279, hasMore = true))
+        assertFalse(h.hasMore)
+        // One right after what's held leaves nothing out.
+        assertFalse(h.leavesGap(page(280..359, hasMore = true)))
+        // From further on, there's more.
+        val late = MessageHistory()
+        late.takeLive(page(21..100, hasMore = true))
+        late.takeLive(page(23..102, hasMore = true))
+        assertEquals(21, late.nextBefore)
     }
 
     /** Going back is never cut off by the cap: what you load is room on top of it. */

@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mikerosoft.threadbear.kit.Answers
 import com.mikerosoft.threadbear.kit.ApprovalOption
-import com.mikerosoft.threadbear.kit.Arrival
 import com.mikerosoft.threadbear.kit.AskAnswer
 import com.mikerosoft.threadbear.kit.BackendApi
 import com.mikerosoft.threadbear.kit.CarryOnRow
@@ -20,24 +19,19 @@ import com.mikerosoft.threadbear.kit.SecretSeal
 import com.mikerosoft.threadbear.kit.CommandKey
 import com.mikerosoft.threadbear.kit.CommandState
 import com.mikerosoft.threadbear.kit.CommandStatus
-import com.mikerosoft.threadbear.kit.FindState
 import com.mikerosoft.threadbear.kit.MarkSeenGate
-import com.mikerosoft.threadbear.kit.MessageFinder
-import com.mikerosoft.threadbear.kit.MessageHistory
 import com.mikerosoft.threadbear.kit.MessageImage
 import com.mikerosoft.threadbear.kit.MessagePage
 import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.PhoneMessage
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadDetail
+import com.mikerosoft.threadbear.kit.ThreadReader
 import com.mikerosoft.threadbear.kit.TransportError
 import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -55,7 +50,6 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the thread screen shows: still loading, the thread, or gone. */
 sealed class Loaded {
@@ -75,6 +69,22 @@ data class LocalSend(val key: Long, val text: String, val commandId: String? = n
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadViewModel(private val model: AppModel, val threadId: String, at: OpenAt?, saved: SavedStateHandle) : ViewModel() {
     private val markSeenGate = MarkSeenGate()
+
+    /**
+     * From API 2: the thread's messages as far back as it's been scrolled,
+     * and the one a search opened it at. The live page below is taken in by
+     * the screen as it comes, so that stays a WhileSubscribed query. That the
+     * view is at the message, or the reader's, outlives the app being closed
+     * for memory.
+     */
+    val reader = ThreadReader(
+        viewModelScope, model.connected, at?.seq, arrived = saved.get<Boolean>("arrived") == true, ended = { saved["arrived"] = true },
+    ) { before ->
+        val b = model.backend.value ?: throw TransportError.Server("Not connected.")
+        b.olderMessages(threadId, before, ThreadReader.ROWS, model.apiVersion >= BackendApi.LOGIN_NOTES)
+    }
+
+    init { viewModelScope.launch { model.backend.drop(1).collect { reader.freshConnection() } } }
 
     val loaded: StateFlow<Loaded> = model.backend.flatMapLatest { b ->
         if (b == null) flowOf(Loaded.Gone) else flow {
@@ -112,7 +122,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
         // Asked for again with notes once phone:me answers: start the history
         // over, or the note-less rows above the new page's top would stay as
         // older ones and the notes among them never be read.
-        if (notes && askedWithoutNotes) { h.startOver(); history.value = null }
+        if (notes && askedWithoutNotes) reader.startOver()
         askedWithoutNotes = !notes
         if (b == null || older) flowOf(null)
         else b.messages(threadId, FIRST_PAGE, notes).retryWhen { cause, _ -> cause !is TransportError.Unauthorized && run { delay(2000); true } }
@@ -126,133 +136,22 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
             .catch { emit(emptyList()) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /**
-     * From API 2: the thread's messages as far back as it's been scrolled
-     * (the kit's MessageHistory): the live page above, taken in by the
-     * screen as it comes (takeLive, so the page stays a WhileSubscribed
-     * query), and older chunks read once each (loadChunk). Published as a
-     * copy after each change; null until the first page.
-     */
-    private val h = MessageHistory()
     /** The live page was last asked for without notes (before phone:me answered). */
     private var askedWithoutNotes = false
-    val history = MutableStateFlow<MessageHistory?>(null)
-    /** A chunk of older rows has been asked for and hasn't come yet. */
-    val loadingChunk = MutableStateFlow(false)
     /** Before API 2: the oldest seq when Load earlier was tapped, until older messages arrive or the runner says it couldn't. */
     val loadingBefore = MutableStateFlow<Int?>(null)
-
-    /** The newest live page, while the rows before it are being read. */
-    private var newest: MessagePage? = null
-    private var joining: Job? = null
-
-    /**
-     * [reading]: the reader is further up. After a while away, with a whole
-     * page of new messages since, the ones between are read first, so what
-     * they're on stays where it is.
-     */
-    fun takeLive(page: MessagePage, reading: Boolean) {
-        newest = page
-        if (joining?.isActive == true) return
-        if (!reading || !h.leavesGap(page)) return take(page)
-        joining = viewModelScope.launch {
-            var next = page
-            while (h.leavesGap(next)) {
-                take(joined(next) ?: next)
-                next = newest ?: next
-            }
-            take(next)
-        }
-    }
-
-    private fun take(page: MessagePage) {
-        h.takeLive(page)
-        history.value = h.copy()
-    }
-
-    private suspend fun joined(page: MessagePage): MessagePage? {
-        val b = model.backend.value ?: return null
-        return try {
-            withTimeoutOrNull(MessageFinder.LATE_MS) {
-                h.joined(page) { before -> b.olderMessages(threadId, before, MORE_PER_PAGE, model.apiVersion >= BackendApi.LOGIN_NOTES) }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-    }
 
     /**
      * API 37: pictures of rows read once. A picture can finish uploading
      * after its row went into a chunk or slid off the live page, and neither
      * is read again. This follows only from the first row read once.
      */
-    val lateImages: StateFlow<List<MessageImage>> = combine(model.backendAnd { it in 1 until BackendApi.IMAGES }, history.map { it?.lateImagesFrom }.distinctUntilChanged()) { (b, older), from -> Triple(b, older, from) }
+    val lateImages: StateFlow<List<MessageImage>> = combine(model.backendAnd { it in 1 until BackendApi.IMAGES }, reader.history.map { it?.lateImagesFrom }.distinctUntilChanged()) { (b, older), from -> Triple(b, older, from) }
         .flatMapLatest { (b, older, from) ->
             if (b == null || from == null || older) flowOf(emptyList())
             else b.images(threadId, from).retryWhen { cause, _ -> cause !is TransportError.Unauthorized && run { delay(2000); true } }
                 .catch { emit(emptyList()) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    fun takeLateImages(images: List<MessageImage>) {
-        if (h.live == null) return
-        h.takeLateImages(images)
-        history.value = h.copy()
-    }
-
-    /** Older rows than the live page holds, read once (MessageHistory). */
-    fun loadChunk() {
-        if (loadingChunk.value) return
-        viewModelScope.launch { older().exceptionOrNull()?.let(model::report) }
-    }
-
-    private var chunk: Deferred<Result<Unit>>? = null
-
-    /** Reads the next chunk, or waits for the one that's on its way, whoever asked for it. */
-    private suspend fun older(): Result<Unit> =
-        (chunk?.takeIf { it.isActive } ?: viewModelScope.async { readChunk() }.also { chunk = it }).await()
-
-    private suspend fun readChunk(): Result<Unit> {
-        val b = model.backend.value ?: return Result.failure(TransportError.Server("Not connected."))
-        val before = h.nextBefore ?: return Result.success(Unit)
-        loadingChunk.value = true
-        return try {
-            val rows = b.olderMessages(threadId, before, MORE_PER_PAGE, model.apiVersion >= BackendApi.LOGIN_NOTES)
-            if (h.takeOlder(rows, before)) history.value = h.copy()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            loadingChunk.value = false
-        }
-    }
-
-    /** Who moves the view when a search opened this at a message, else null. Its end outlives the app being closed for memory. */
-    val arrival = at?.let { Arrival(over = saved.get<Boolean>("arrived") == true) { saved["arrived"] = true } }
-    private val finder = at?.let { MessageFinder(it.seq, history) { older().isSuccess } }
-    /** Null when there's none to look for, or it was gone to before. */
-    val find: StateFlow<FindState?> = finder?.state ?: MutableStateFlow(null)
-
-    init { if (arrival?.isGoing == true) look() }
-
-    private fun look() {
-        val finder = finder ?: return
-        viewModelScope.launch {
-            finder.look()
-            // Nowhere to go: the view follows new messages as in any thread.
-            if (finder.state.value != FindState.FOUND) arrival?.taken()
-        }
-    }
-
-    /** The reader asks for the message again. */
-    fun lookAgain() {
-        if (find.value == FindState.FINDING) return
-        arrival?.again()
-        look()
-    }
 
     /**
      * A backend before API 2: the runner pages older messages in, and they
@@ -285,6 +184,8 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
 
     val locals = MutableStateFlow<List<LocalSend>>(emptyList())
     private var nextKey = 0L
+    /** Something was sent from here: the view goes to the end, from anywhere. */
+    val sending = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private fun markSeen(d: ThreadDetail) {
         if (markSeenGate.shouldSend(d.thread)) {
@@ -320,6 +221,8 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
         val shown = if (photos.isEmpty()) words
             else WaitingSends.mirrored(WaitingSend("", CommandState.PENDING, words, photoCount, 0.0, videoCount.takeIf { it > 0 }))
         locals.update { it + LocalSend(key, shown) }
+        reader.toEnd()
+        sending.tryEmit(Unit)
         viewModelScope.launch {
             try {
                 // Up already, as Send waits for them; one that failed gets a fresh try.
@@ -556,6 +459,5 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
 
     companion object {
         const val FIRST_PAGE = 80
-        const val MORE_PER_PAGE = 200
     }
 }

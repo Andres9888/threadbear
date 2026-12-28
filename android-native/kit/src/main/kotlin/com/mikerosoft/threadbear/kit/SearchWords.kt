@@ -71,8 +71,9 @@ class SearchWords(query: String) {
     companion object {
         private const val MOST_WORDS = 16
         private val word = Regex("[\\p{L}\\p{N}]+")
-        /** A word, and an accent after it that's a character of its own: not part of the word the search compares, but marked with it. */
-        private val drawnWord = Regex("([\\p{L}\\p{N}]+)\\p{M}*")
+        /** A word as it's drawn: with the accents that are characters of their own, which the search splits it at. */
+        private val drawnWord = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}]*")
+        private val part = Regex("([\\p{L}\\p{N}]+)\\p{M}*")
         private val marks = Regex("\\p{M}+")
 
         /** Lower case with the accents off, so "séttings" finds "Settings". */
@@ -80,10 +81,14 @@ class SearchWords(query: String) {
 
         private fun split(text: String) = word.findAll(text.lowercase()).map { it.value }.take(MOST_WORDS).toList()
 
+        /** A drawn word in one piece: accents joined to their letters, and those with no letter to join (vowel marks) left out. */
+        private fun joined(word: String) = marks.replace(Normalizer.normalize(word, Normalizer.Form.NFC), "").lowercase()
+
         /** Whether every one of these [words] is in a text, in any order, the last as the beginning of one. */
         fun has(text: String, words: List<String>): Boolean {
             val start = words.lastOrNull() ?: return false
             val has = word.findAll(text.lowercase()).mapTo(HashSet()) { it.value }
+            drawnWord.findAll(text).mapTo(has) { joined(it.value) }
             return words.dropLast(1).all { it in has } && has.any { it.startsWith(start) }
         }
 
@@ -91,7 +96,11 @@ class SearchWords(query: String) {
         fun spans(text: String, words: List<String>): List<IntRange> {
             val start = words.lastOrNull() ?: return emptyList()
             val whole = words.dropLast(1)
-            return drawnWord.findAll(text).filter { m -> m.groupValues[1].lowercase().let { it in whole || it.startsWith(start) } }.map { it.range }.toList()
+            fun wanted(word: String) = word in whole || word.startsWith(start)
+            return drawnWord.findAll(text).flatMap { w ->
+                if (wanted(joined(w.value))) return@flatMap listOf(w.range)
+                part.findAll(w.value).filter { wanted(it.groupValues[1].lowercase()) }.map { it.range.first + w.range.first..it.range.last + w.range.first }.toList()
+            }.toList()
         }
 
         /** The most of a line kept before its first marked word, which would otherwise be past two rows of a phone in large text. */

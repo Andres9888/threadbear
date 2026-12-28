@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -54,8 +55,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import com.mikerosoft.threadbear.kit.Arrival
 import com.mikerosoft.threadbear.kit.FindState
 import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.SearchWords
@@ -157,29 +158,38 @@ private const val STILL_FRAMES = 20
 private const val MOST_FRAMES = 180
 
 /**
- * Moves the list to the message, till it's still, the reader touches
+ * Moves the list to the message, till it's still, the reader does
  * something, or there's no more room to scroll. [top] and [height] are what
  * shows of the list, in the window. The list is drawn upside down, so
- * scrolling on is towards older messages.
+ * scrolling on is towards older messages. False when it has no line of its
+ * own to go to, only what came before it.
  */
-suspend fun LazyListState.goTo(found: FoundMark, arrival: Arrival, items: () -> List<ThreadItem>, rowsUnder: () -> Int, top: () -> Float, height: () -> Float) {
+suspend fun LazyListState.goTo(found: FoundMark, going: () -> Boolean, items: () -> List<ThreadItem>, rowsUnder: () -> Int, top: () -> Float, height: () -> Float): Boolean {
     var still = 0
     for (frame in 0 until MOST_FRAMES) {
         withFrameNanos { }
-        if (!arrival.isGoing) return
+        if (!going()) return false
         val drawn = found.top
         if (drawn == null) {
             val shown = items()
             val row = shown.rowOf(found.at.seq) ?: continue
             scrollToItem(rowsUnder() + shown.lastIndex - row.index)
-            if (!row.own) break
+            if (!row.own) return false
             continue
         }
         val by = top() + height() * DOWN - drawn
         still = if (abs(by) < 1f || abs(scrollBy(by)) < 1f) still + 1 else 0
         if (still >= STILL_FRAMES) break
     }
-    arrival.reached()
+    return found.top != null
+}
+
+/** How many dp of the thread are below what shows, or null when that's more than a list knows. The composer's room counts as shown. */
+fun LazyListState.below(density: Density): Float? {
+    val shown = layoutInfo.visibleItemsInfo
+    // Not drawn yet: as it was left.
+    val px = if (shown.isEmpty()) firstVisibleItemScrollOffset.takeIf { firstVisibleItemIndex == 0 } else shown.firstOrNull { it.index == 0 }?.let { -it.offset }
+    return px?.let { with(density) { it.toDp().value } }
 }
 
 /** The wash over the message, fading. Gone at once with animations off; the bar stays either way. */
@@ -226,7 +236,9 @@ fun LatestPill(modifier: Modifier = Modifier, go: () -> Unit) = Floating(modifie
 @Composable
 private fun Floating(modifier: Modifier, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier.border(1.dp, colors.outline, CircleShape), CircleShape, colors.surfaceContainerHigh, shadowElevation = 4.dp, content = content)
+    // Round ends, that don't cut into two or three lines of large text.
+    val shape = RoundedCornerShape(20.dp)
+    Surface(modifier.border(1.dp, colors.outline, shape), shape, colors.surfaceContainerHigh, shadowElevation = 4.dp, content = content)
 }
 
 /** How something stands, for a screen reader: one place that's always there, whose words change. */

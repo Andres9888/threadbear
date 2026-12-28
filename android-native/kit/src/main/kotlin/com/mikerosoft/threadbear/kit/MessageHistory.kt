@@ -117,7 +117,8 @@ class MessageHistory private constructor(
                 // Nothing in common with the page before (the phone was away
                 // while a whole page of new messages came): what's between
                 // them is unknown, so start again from the newest rather
-                // than show a hole ([joined] reads it first for a reader).
+                // than show a hole (ThreadReader reads it first, for a
+                // reader further up).
                 reset()
             } else {
                 // Its top can also move back up (big rows above the byte cap
@@ -125,37 +126,48 @@ class MessageHistory private constructor(
                 older = older.filter { it.seq < first }
                 olderImages = olderImages.filter { it.seq < first }
                 val after = older.lastOrNull()?.seq ?: Int.MIN_VALUE
-                older = older + old.messages.filter { it.seq < first && it.seq > after }
-                olderImages = olderImages + unseen(old.images.filter { it.seq < first && it.seq > after }, olderImages)
-                capOlder()
+                slideOff(old, old.messages.filter { it.seq < first && it.seq > after }, unseen(old.images.filter { it.seq < first && it.seq > after }, olderImages))
             }
         }
         live = page
         if (first != null) lowest = minOf(lowest ?: first, first)
     }
 
-    /** Whether [page] starts after everything held, with who knows what between them. */
+    /** Whether [page] starts after everything held, with messages missing between them. */
     fun leavesGap(page: MessagePage): Boolean {
         val last = live?.messages?.lastOrNull()?.seq ?: return false
-        return last < (page.messages.firstOrNull()?.seq ?: return false)
+        return last + 1 < (page.messages.firstOrNull()?.seq ?: return false)
     }
 
     /**
-     * [page] with what came before it read back ([older], the rows before a
-     * seq) to the rows held, so that taking it in leaves someone reading
-     * further up where they are. Null when it's too far to read.
+     * A live page after a gap, with the messages [between] it and the rows
+     * held. They go straight in, with room for all of them and for the live
+     * rows before, so nothing the reader is on is let go. False, and nothing
+     * changes, when that's more than a phone holds.
      */
-    suspend fun joined(page: MessagePage, older: suspend (before: Int) -> MessagePage): MessagePage? {
-        var whole = page
-        for (n in 0..JOIN_PAGES) {
-            if (!leavesGap(whole)) return whole
-            if (n == JOIN_PAGES || !whole.hasMore) return null
-            val before = whole.messages.first().seq
-            val chunk = older(before)
-            val rows = chunk.messages.filter { it.seq < before }.ifEmpty { return null }
-            whole = MessagePage(rows + whole.messages, chunk.hasMore, unseen(chunk.images, whole.images) + whole.images)
-        }
-        return null
+    fun takeJoined(between: MessagePage, page: MessagePage): Boolean {
+        val old = live ?: return false
+        val last = old.messages.lastOrNull()?.seq ?: return false
+        val first = page.messages.firstOrNull()?.seq ?: return false
+        val rows = old.messages + between.messages.filter { it.seq in last + 1 until first }
+        val pictures = unseen(old.images + between.images.filter { it.seq in last + 1 until first }, olderImages)
+        val size = rows.sumOf { size(it).toLong() } + pictures.sumOf { bytes(it).toLong() }
+        if (loadedRows + rows.size > OLDER_MAX_ROWS * LOADED_MAX || loadedPictures + pictures.size > OLDER_MAX_PICTURES * LOADED_MAX ||
+            loadedBytes + size > OLDER_MAX_BYTES.toLong() * LOADED_MAX) return false
+        loadedRows += rows.size
+        loadedPictures += pictures.size
+        loadedBytes += size.toInt()
+        slideOff(old, rows, pictures)
+        live = page
+        return true
+    }
+
+    /** Rows of the [old] live page (and any after them) go after the older ones. Whether there's more before them, it knew. */
+    private fun slideOff(old: MessagePage, rows: List<PhoneMessage>, pictures: List<MessageImage>) {
+        if (older.isEmpty()) olderHasMore = if (rows.isEmpty()) null else old.hasMore
+        older = older + rows
+        olderImages = olderImages + pictures
+        capOlder()
     }
 
     /**
@@ -270,9 +282,6 @@ class MessageHistory private constructor(
         const val OLDER_MAX_PICTURES = 2000
         const val OLDER_MAX_BYTES = 8 * 1024 * 1024
         const val LOADED_MAX = 10
-
-        /** The most pages [joined] reads. */
-        private const val JOIN_PAGES = 10
 
         /** About how much a row holds: its text and the other words on it, plus a little for the rest. */
         internal fun bytes(m: PhoneMessage): Int {
