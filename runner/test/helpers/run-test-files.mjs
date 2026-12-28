@@ -229,12 +229,17 @@ if (process.platform === 'darwin') await useAppleGit();
 // the JS heap, so --max-old-space-size doesn't stop it, and macOS has no limit
 // a file's own process would inherit. Only the file's process is measured, not
 // what its tests start.
+//
+// One look at a time, and none holds this process open: on a busy Mac a slow
+// ps kept a run going after its files were done (a fork's check-up, Dec 2026).
+// One still going after a minute is given up on.
 const killedFor = new Map();
 function killStuckFiles() {
   const every = Math.min(2000, fileLimit / 20);
   const since = new Map();
   let look = 0;
-  let looking = false;
+  let ps;
+  let psAt = 0;
   const kill = (pid, file, why) => {
     killedFor.set(key(file), why);
     console.error(`run-test-files.mjs: ${file} was ${why}, so its process was killed`);
@@ -242,10 +247,13 @@ function killStuckFiles() {
   };
   setInterval(() => {
     look++;
-    if (looking) return;
-    looking = true;
-    execFile('ps', ['-A', '-o', 'pid=,ppid=,rss=,args='], { maxBuffer: 64 * 1024 * 1024 }, (error, out) => {
-      looking = false;
+    if (ps) {
+      if (performance.now() - psAt > 60_000) ps.kill('SIGKILL');
+      return;
+    }
+    psAt = performance.now();
+    ps = execFile('ps', ['-A', '-o', 'pid=,ppid=,rss=,args='], { maxBuffer: 64 * 1024 * 1024 }, (error, out) => {
+      ps = undefined;
       if (error) return;
       const now = new Set();
       for (const line of out.split('\n')) {
@@ -261,7 +269,9 @@ function killStuckFiles() {
       }
       for (const pid of since.keys()) if (!now.has(pid)) since.delete(pid);
     });
+    for (const h of [ps, ps.stdin, ps.stdout, ps.stderr]) h?.unref();
   }, every).unref();
+  process.on('exit', () => ps?.kill('SIGKILL'));
 }
 if (process.platform !== 'win32') killStuckFiles();
 

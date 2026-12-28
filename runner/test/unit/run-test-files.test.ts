@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { PATIENCE_MS } from '../helpers/patience.ts';
+import { PATIENCE_MS, patiently } from '../helpers/patience.ts';
 import { NO_SIGNALS_ON_WINDOWS } from '../helpers/platform.ts';
 import { test } from 'node:test';
 import { resolveProgramOnPath } from '../../src/script-trust.ts';
@@ -178,6 +178,23 @@ test('a file whose process takes too much memory is killed and fails by name, sa
   assert.match(r.out, /test\/a\.test\.mjs was using \d+ MB of memory \(the limit is 500 MB; .*\), so its process was killed/);
   f.run('--test-force-exit', '--memory-limit=500', `--fail-fast=${report}`, 'test/*.test.mjs');
   assert.match(fs.readFileSync(report, 'utf8'), /test\/a\.test\.mjs \(the file, naming no test: killed for using \d+ MB of memory/);
+});
+
+test('a ps that hangs neither keeps the run going once its files are done nor has more started behind it', NO_SIGNALS_ON_WINDOWS, async (t) => {
+  const f = files(t, { a: 'return new Promise((r) => setTimeout(r, 1500));' });
+  const looks = path.join(f.dir, 'looks');
+  fs.mkdirSync(path.join(f.dir, 'bin'));
+  fs.writeFileSync(path.join(f.dir, 'bin', 'ps'), `#!/bin/sh\necho $$ >>'${looks}'\nexec sleep 100\n`, { mode: 0o755 });
+  // A look every 50 ms. (Its sleep outlasts the wait below for it to go.)
+  const r = spawnSync(process.execPath, [DRIVER, '--file-limit=1000', 'test/a.test.mjs'], {
+    cwd: f.dir, encoding: 'utf8', timeout: 40_000, env: { ...process.env, PATH: `${path.join(f.dir, 'bin')}:${process.env.PATH}` },
+  });
+  assert.equal(r.status, 0, `${r.signal} ${r.stdout}${r.stderr}`);
+  const pids = fs.readFileSync(looks, 'utf8').trim().split('\n').map(Number);
+  assert.equal(pids.length, 1);
+  const there = () => { try { return process.kill(pids[0], 0); } catch { return false; } };
+  await patiently(() => !there());
+  assert.equal(there(), false, 'and it is gone too');
 });
 
 test('--import is loaded in each file\'s process, and not in the one that runs them', (t) => {
