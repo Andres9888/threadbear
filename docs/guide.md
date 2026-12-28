@@ -518,7 +518,9 @@ why. Clips play in place and sounds have a play bar; once you've clicked in
 the pane, Space plays or pauses the clip or sound you're on. Pinch or
 ⌘-scroll a picture to zoom in on it, drag or scroll with two fingers to move
 around it once it's zoomed, and double-click for actual size and back; once
-you've clicked it, ⌘=, ⌘- and ⌘0 zoom it too. Another option starts fitted. On Windows and
+you've clicked it, ⌘=, ⌘- and ⌘0 zoom it too. A live page zooms the same way,
+but while it's zoomed a click doesn't reach it: pinch back out, double-click or
+press ⌘0, and you can use the page again. Another option starts fitted. On Windows and
 Linux, pictures, marks and notes render natively in the pane and clips, sounds
 and pages open in their own apps. A note with a small coloured ring points at
 part of the picture, circled there in the same colour; the pen on the pane's bar

@@ -53,6 +53,13 @@ export function isZoomed(z: Zoom): boolean {
   return z.zoom > 1.001;
 }
 
+/** The same for a live page, which can't be clicked while it's zoomed: a
+ *  pinch that barely moved (or didn't quite come all the way back) counts as
+ *  fitted, so it never stops taking clicks without looking any different. */
+export function isPageZoomed(z: Zoom): boolean {
+  return z.zoom > 1.05;
+}
+
 /** Along one side: centred when it fits, else kept covering the space. */
 function along(offset: number, size: number, room: number): number {
   return size > room + 0.5 ? Math.min(0, Math.max(room - size, offset)) : (room - size) / 2;

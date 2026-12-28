@@ -497,13 +497,15 @@ static const NSTimeInterval TBFlickMinAge = 0.18;
 }
 
 - (void)scrollWheel:(NSEvent *)event {
-  if (self.plainScroll) {
-    [super scrollWheel:event];
-    return;
-  }
   BOOL isWheel = (event.phase == NSEventPhaseNone && event.momentumPhase == NSEventPhaseNone);
   NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
   BOOL zoomMod = (flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
+  // The review pane scrolls as a page does. Command or Control zooms what's
+  // under the pointer, from here as a live page would keep the event.
+  if (self.plainScroll && !zoomMod) {
+    [super scrollWheel:event];
+    return;
+  }
   // A plain wheel flick that starts over a live HTML card that scrolls the
   // way it turns scrolls that page; anywhere else it zooms the board. Command
   // or Control zooms wherever it is.
@@ -562,8 +564,8 @@ static const NSTimeInterval TBFlickMinAge = 0.18;
         double x = pt.x;
         double y = self.isFlipped ? pt.y : (NSHeight(self.bounds) - pt.y);
         NSString *js = [NSString stringWithFormat:
-            @"window.__tbCanvas?.command({kind:'zoomAt',x:%.2f,y:%.2f,factor:%.6f});",
-            x, y, factor];
+            @"window.__tbCanvas?.command({kind:'zoomAt',x:%.2f,y:%.2f,factor:%.6f,dy:%.2f});",
+            x, y, factor, dy];
         [self evaluateJavaScript:js completionHandler:nil];
       }
     }
@@ -600,7 +602,7 @@ static const NSTimeInterval TBFlickMinAge = 0.18;
 }
 
 // Trackpad pinch-zoom works everywhere on the board, including over live HTML cards.
-// In the review pane (plain scrolling) it zooms the picture under the fingers
+// In the review pane (plain scrolling) it zooms the picture or live page under the fingers
 // (review-pane-host.tsx's `zoomAt`), as the page itself never hears a pinch.
 - (void)magnifyWithEvent:(NSEvent *)event {
   double mag = event.magnification;
