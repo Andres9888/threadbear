@@ -323,8 +323,8 @@ export function checkSummary(t: Obj): string[] {
   }
   if (t.share !== undefined) {
     const s = t.share;
-    const ok = s && ['off', 'link'].includes(s.access) && isStr(s.slug) && isIso(s.updatedAt) &&
-      Object.keys(s).every((k) => ['access', 'slug', 'updatedAt'].includes(k));
+    const ok = s && ['off', 'link'].includes(s.access) && isStr(s.slug) && isIso(s.updatedAt) && typeof s.pictures === 'boolean' &&
+      Object.keys(s).every((k) => ['access', 'slug', 'updatedAt', 'pictures'].includes(k));
     if (!ok) problems.push('share');
   }
   if (t.looseEnds !== undefined) {

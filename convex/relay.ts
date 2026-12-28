@@ -601,8 +601,10 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
       }
       break;
     case 'share':
-      if (a.access !== 'off' && a.access !== 'link') throw bad('access is "off" or "link"');
-      out = pick(a, ['access', 'newLink']);
+      if (a.pictures !== undefined && typeof a.pictures !== 'boolean') throw bad('pictures is true or false');
+      // Left out with `pictures`: only that changes (API 191).
+      if (a.access !== 'off' && a.access !== 'link' && (a.access !== undefined || a.pictures === undefined)) throw bad('access is "off" or "link"');
+      out = pick(a, ['access', 'newLink', 'pictures']);
       break;
     case 'press':
       if (typeof a.buttonId !== 'string' || !/^[a-z0-9]{8}$/.test(a.buttonId)) throw bad('no such button');

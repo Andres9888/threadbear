@@ -2829,6 +2829,15 @@ test('sharing: a link that stays across off and on, and a new link on request', 
   t = h.runner.share(thread.id, { access: 'link', newLink: true }).thread;
   assert.notEqual(t.share!.slug, slug);
 
+  // Pictures go with it until they're turned off, and stay off across off and on.
+  assert.equal(t.share!.pictures, true);
+  t = h.runner.share(thread.id, { pictures: false }).thread;
+  assert.deepEqual([t.share!.access, t.share!.pictures], ['link', false]);
+  h.runner.share(thread.id, { access: 'off' });
+  t = h.runner.share(thread.id, { access: 'link' }).thread;
+  assert.deepEqual([t.share!.access, t.share!.pictures], ['link', false]);
+  assert.throws(() => h.runner.share(create(h).thread.id, { pictures: false }), /isn't shared/);
+
   // Sharing with specific people went on 29 Oct.
   assert.throws(() => h.runner.share(thread.id, { access: 'people' as 'link' }), RpcError);
   assert.equal(h.runner.get(thread.id).share!.access, 'link');

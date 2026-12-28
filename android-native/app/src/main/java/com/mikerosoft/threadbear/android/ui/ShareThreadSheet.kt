@@ -41,6 +41,7 @@ import com.mikerosoft.threadbear.android.LocalModel
 import com.mikerosoft.threadbear.kit.CommandKey
 import com.mikerosoft.threadbear.kit.PendingCommand
 import com.mikerosoft.threadbear.kit.PhoneThread
+import com.mikerosoft.threadbear.kit.ShareAsk
 import com.mikerosoft.threadbear.kit.ShareSheet
 import kotlinx.coroutines.delay
 
@@ -85,6 +86,23 @@ fun ShareThreadSheet(thread: PhoneThread, close: () -> Unit) {
                 )
             }
             Text(view.says, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            val pictures = view.pictures
+            if (pictures != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Include pictures", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    if (view.picturing) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.onSurfaceVariant)
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Switch(
+                        checked = pictures,
+                        onCheckedChange = { model.share(thread.threadId, ShareAsk.Pictures(it)) },
+                        enabled = !view.locked,
+                        modifier = Modifier.semantics { contentDescription = "Include pictures" },
+                    )
+                }
+                view.picturesSay?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant) }
+            }
             val link = view.link
             if (link != null) {
                 SelectionContainer {

@@ -722,7 +722,11 @@ export type ThreadRecord = {
   // cut the conversation back. Used once.
   resumeAt?: string;
   // Sharing on the website (Runner.share): who else can read it.
-  share?: ThreadShare;
+  share?: Omit<ThreadShare, 'pictures'>;
+  // Shared without its pictures. Beside `share`, not in it: a release from
+  // before this writes `share` afresh when it's shared or stopped, which would
+  // lose it and put the pictures back once the runner was updated again.
+  sharePicturesOff?: boolean;
 };
 
 // Whether an edit cut the event at `seq` out of the conversation.

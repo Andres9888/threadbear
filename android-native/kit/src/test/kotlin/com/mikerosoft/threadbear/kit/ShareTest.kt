@@ -62,15 +62,17 @@ class ShareTest {
         b.share("t1", ShareAsk.On)
         b.share("t1", ShareAsk.Off)
         b.share("t1", ShareAsk.NewLink("abc"))
-        assertEquals(listOf("phone:share", "phone:share", "phone:share"), t.calls.map { it.first })
+        b.share("t1", ShareAsk.Pictures(false))
+        assertEquals(List(4) { "phone:share" }, t.calls.map { it.first })
         assertEquals("""{"threadId":"t1","access":"link","token":"tok"}""", JsonObject(t.calls[0].second).toString())
         assertEquals("""{"threadId":"t1","access":"off","token":"tok"}""", JsonObject(t.calls[1].second).toString())
         // newLink only when asked: an older backend's validator would refuse an unknown false too.
         assertEquals("""{"threadId":"t1","access":"link","newLink":true,"token":"tok"}""", JsonObject(t.calls[2].second).toString())
+        assertEquals("""{"threadId":"t1","pictures":false,"token":"tok"}""", JsonObject(t.calls[3].second).toString())
     }
 
     @Test fun aTapsAskComesBackFromItsValue() {
-        for (ask in listOf(ShareAsk.On, ShareAsk.Off, ShareAsk.NewLink("abc"))) assertEquals(ask, ShareAsk.of(ask.value))
+        for (ask in listOf(ShareAsk.On, ShareAsk.Off, ShareAsk.NewLink("abc"), ShareAsk.Pictures(true), ShareAsk.Pictures(false))) assertEquals(ask, ShareAsk.of(ask.value))
         assertNull(ShareAsk.of(null))
         assertNull(ShareAsk.of("people"))
         // The switch asks for the other way from what it shows.
@@ -144,6 +146,25 @@ class ShareTest {
         assertEquals("$site/s/newSlug", fresh.link)
         assertTrue(fresh.canSend)
         assertFalse(fresh.renewing)
+    }
+
+    @Test fun thePicturesSwitchShowsAtOnceAndOnlyWhereTheyCanBeLeftOut() {
+        val row = parseJson("""{"access":"link","slug":"abc_DEF-1","pictures":true}""") as JsonObject
+        val with = PhoneShare.read(row)!!
+        // A runner from before API 191 says nothing of them: no switch.
+        assertNull(ShareSheet.view(shared, site, PendingCommand.Idle, null).pictures)
+        assertEquals(true, ShareSheet.view(with, site, PendingCommand.Idle, null).pictures)
+        assertNull(ShareSheet.view(with.copy(access = "off"), site, PendingCommand.Idle, null).pictures)
+        val ask = ShareAsk.Pictures(false).value
+        val waiting = ShareSheet.view(with, site, PendingCommand.Done("c1", null), ask)
+        assertEquals(false, waiting.pictures)
+        assertEquals(ShareSheet.NO_PICTURES, waiting.picturesSay)
+        assertTrue(waiting.on && waiting.picturing && !waiting.switching && !waiting.settled)
+        assertEquals("$site/s/abc_DEF-1", waiting.link)
+        assertTrue(ShareSheet.view(with.copy(pictures = false), site, PendingCommand.Done("c1", null), ask).settled)
+        assertEquals(true, ShareSheet.view(with, site, PendingCommand.Failed("c1", "No"), ask).pictures)
+        // Stopped on the Mac meanwhile: it stays stopped.
+        assertFalse(ShareSheet.view(with.copy(access = "off"), site, PendingCommand.Queued("c1", 0), ask).on)
     }
 
     @Test fun aRefusalPutsItBackWithWhy() {

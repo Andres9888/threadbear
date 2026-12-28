@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeHarness, tmpDir } from '../helpers/fakes.ts';
-import { ConvexSync, BACKEND_API_VERSION, LIST_PAGES_API_VERSION, MOBILE_PICKER_API_VERSION, REMOVE_OWN_ROWS_API_VERSION, HEARTBEAT_MS, MISSING_GRACE_MS, PREVIEW_HOLD_MS, SETTLE_MS, USAGE_COPY_MS, PROJECT_ACTIVITY_MS, THREAD_DOC_SHAPE, forBackend, rowDigest, toThreadDoc, type ThreadDoc } from '../../src/sync.ts';
+import { ConvexSync, BACKEND_API_VERSION, LIST_PAGES_API_VERSION, MOBILE_PICKER_API_VERSION, REMOVE_OWN_ROWS_API_VERSION, SHARE_PICTURES_API_VERSION, HEARTBEAT_MS, MISSING_GRACE_MS, PREVIEW_HOLD_MS, SETTLE_MS, USAGE_COPY_MS, PROJECT_ACTIVITY_MS, THREAD_DOC_SHAPE, forBackend, rowDigest, toThreadDoc, type ThreadDoc } from '../../src/sync.ts';
 import { digest, loadSyncCache, projectByShape, saveSyncCache, SYNC_CACHE_MAX_AGE_MS } from '../../src/sync-cache.ts';
 import { nullLogger } from '../../src/log.ts';
 
@@ -1218,6 +1218,34 @@ test('legacy unprefixed archived digests migrate in place while threads archived
   const after = loadSyncCache(s.cachePath, { url: 'https://x.convex.cloud', runnerId: 'r1', now: s.h.clock.now() })!;
   assert.ok(after.threads[keptArchived.id]?.startsWith('a:'), 'legacy archived digest promoted in place');
   assert.ok(after.threads[newlyArchived.id]?.startsWith('a:'));
+});
+
+test("an archived shared thread's row says whether its pictures go with it, and turning them off is written", async () => {
+  // Gemini's review: against the row an older backend had, which says nothing
+  // of pictures, turning them off looked like no change and never went.
+  const s = setup({ apiVersion: SHARE_PICTURES_API_VERSION - 1 });
+  const t = s.h.runner.create({ text: 'done', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  s.h.adapter.last.init();
+  s.h.adapter.last.result();
+  s.h.runner.share(t.id, { access: 'link' });
+  s.h.runner.update({ threadId: t.id, archived: true });
+  await firstStart(s);
+  assert.equal(s.docs().at(-1)?.share?.pictures, undefined);
+
+  s.apiVersion.value = SHARE_PICTURES_API_VERSION;
+  s.calls.length = 0;
+  const again = s.make();
+  again.start();
+  await settle();
+  s.h.clock.advance(SETTLE_MS + 2500);
+  await settle();
+  await again.flushNow();
+  assert.deepEqual(s.docs().map((d) => d.share?.pictures), [true], 'said once');
+  s.h.runner.share(t.id, { pictures: false });
+  await settle();
+  await again.flushNow();
+  assert.deepEqual(s.docs().map((d) => d.share?.pictures), [true, false]);
+  await again.stop();
 });
 
 test('unchanged archived rows skip event log reads on restart and omit patch links', async () => {

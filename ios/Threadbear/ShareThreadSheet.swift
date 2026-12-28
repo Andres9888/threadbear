@@ -31,6 +31,22 @@ struct ShareThreadSheet: View {
                         ? "Anyone with the link can read this thread, and new replies show up as they come in. No sign-in."
                         : "Only you can see this thread.")
                 }
+                if let pictures = state.pictures {
+                    Section {
+                        Toggle(isOn: Binding(get: { pictures }, set: { model.share(thread, $0 ? .picturesOn : .picturesOff) })) {
+                            HStack(spacing: 8) {
+                                Text("Include pictures")
+                                if state.spinning?.pictures != nil { ProgressView() }
+                            }
+                        }
+                        .disabled(state.busy)
+                        .accessibilityHint(pictures ? "Leaves this thread's pictures off the page" : "Puts this thread's pictures on the page")
+                    } footer: {
+                        Text(pictures
+                            ? "Its pictures are on the page, and the first one is in the link's preview."
+                            : "The page says “Private picture” where one was. File names and what's written about a picture still show.")
+                    }
+                }
                 if state.on {
                     Section {
                         if let link = state.link {

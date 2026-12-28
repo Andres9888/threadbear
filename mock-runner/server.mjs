@@ -2471,10 +2471,11 @@ async function dispatch(client, method, p) {
       // docs/protocol/runners.md, "Sharing". The mock keeps it on the summary; no
       // website reads it.
       const t = need(p.threadId);
-      if (p.access !== 'off' && p.access !== 'link') throw rpcError(-32602, 'access is "off" or "link"');
       const old = t.summary.share;
+      const access = p.access ?? (p.pictures === undefined ? undefined : old?.access);
+      if (access !== 'off' && access !== 'link') throw rpcError(-32602, p.access === undefined && p.pictures !== undefined ? "This thread isn't shared." : 'access is "off" or "link"');
       const slug = !old || p.newLink ? crypto.randomBytes(16).toString('base64url') : old.slug;
-      t.summary.share = { access: p.access, slug, updatedAt: new Date().toISOString() };
+      t.summary.share = { access, slug, updatedAt: new Date().toISOString(), pictures: p.pictures ?? old?.pictures ?? true };
       broadcastSummary(t.summary.id);
       return { thread: t.summary };
     }

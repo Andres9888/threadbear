@@ -1451,11 +1451,17 @@ export const upsertThreads = mutation({
           // A write that stops sharing stops it on the kept link too.
           const { share: given, ...rest } = t;
           const good = existing?.runnerId === t.runnerId && existing.share?.slug && (await slugState(ctx, caller, t.threadId, existing.share.slug)) === 'free' ? existing.share : undefined;
-          const kept = good && given && given.access !== 'link' ? { ...good, access: given.access } : good;
+          // Likewise one that leaves the pictures out; one that puts them
+          // back was for the link it named, not this one.
+          const kept = good && given ? { ...good, ...(given.access !== 'link' ? { access: given.access } : {}), ...(given.pictures === false ? { pictures: false } : {}) } : good;
           t = kept ? { ...rest, share: kept } : rest;
           slug = kept?.slug;
         }
       }
+      // Shared without its pictures, and now written by a runner from before
+      // that (API 191: the thread moved there, or it went back a release),
+      // which says nothing of them: they stay out.
+      if (t.share && t.share.pictures === undefined && existing?.share?.pictures === false) t = { ...t, share: { ...t.share, pictures: false } };
       // The owner writing a thread another runner had (only the owner can):
       // it starts clean, so nothing that runner wrote under the id (its
       // messages, pictures, link, sidebar row) shows as the new one's.
@@ -1815,6 +1821,8 @@ export const addShareImage = mutation({
     await mustMayUseStorage(ctx, caller, img.storageId);
     if (mine === 'none') return (await freeStorage(ctx, caller, img.storageId), null);
     if (await closedId(ctx, img.threadId)) return (await freeStorage(ctx, caller, img.storageId), { later: true as const });
+    // On its way up when the pictures were turned off (API 191): not kept.
+    if ((await threadRow(ctx, img.threadId))?.share?.pictures === false) return (await freeStorage(ctx, caller, img.storageId), null);
     // Sent twice (a retry after a lost reply): keep the first, drop the copy.
     const same = await ctx.db
       .query('shareImages')

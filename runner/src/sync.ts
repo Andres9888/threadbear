@@ -289,7 +289,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 189: a phone's review answer takes `noneFor` and `later`
 // (REVIEW_PER_QUESTION_API_VERSION).
 // API 190: a hosted page's project, for the phones (ARTIFACT_PROJECT_API_VERSION).
-export const BACKEND_API_VERSION = 190;
+export const BACKEND_API_VERSION = 191;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
 const REVIEW_PER_QUESTION_API_VERSION = 189;
@@ -362,6 +362,8 @@ export const TASK_DELETE_API_VERSION = 146;
 export const TASK_SINCE_API_VERSION = 160;
 export const ARTIFACT_LIST_API_VERSION = 137;
 export const ARTIFACT_PROJECT_API_VERSION = 190;
+// From this one a row's share says whether the pictures go with it.
+export const SHARE_PICTURES_API_VERSION = 191;
 const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
 export const PROJECT_TASK_METADATA_API_VERSION = 131;
@@ -964,7 +966,7 @@ export type ThreadDoc = {
   working?: string;
   pendingApproval?: PendingApproval;
   earliestSeq?: number;
-  share?: { access: 'off' | 'link'; slug: string };
+  share?: { access: 'off' | 'link'; slug: string; pictures?: boolean };
   asks?: PhoneAsk[];
   asksSeq?: number;
   next?: string[];
@@ -1158,7 +1160,7 @@ export type CommandHost = {
   startFollowUp?(p: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }>;
   // Stops the thread's turn (a command from the main Mac, API 44).
   interrupt?(threadId: string, opts?: { byMike?: boolean }): unknown;
-  share(threadId: string, p: { access: 'off' | 'link'; newLink?: boolean }): unknown;
+  share(threadId: string, p: { access?: 'off' | 'link'; newLink?: boolean; pictures?: boolean }): unknown;
   // The website's Pause, Resume and Run now (API 45). Absent in small tests.
   schedule?: (p: { scheduleId: string; action: 'pause' | 'resume' | 'run' }) => unknown;
   // A reply button's press from the phone or website (API 59), buttons.press.
@@ -1669,7 +1671,7 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   if (pending) doc.pendingApproval = pending;
   if (earliestSeq !== undefined) doc.earliestSeq = earliestSeq;
   // "off" goes up too, so Mike's own page for the link can offer Share again.
-  if (t.share) doc.share = { access: t.share.access, slug: t.share.slug };
+  if (t.share) doc.share = { access: t.share.access, slug: t.share.slug, ...(t.share.pictures === undefined ? {} : { pictures: t.share.pictures }) };
   if (t.asks?.length && t.asksSeq !== undefined) {
     // A rule card's words scrubbed as the rule they hold (ruleAskSent), here
     // while the ask still says it's one: an older backend's row loses `rule`.
@@ -1802,7 +1804,7 @@ export const THREAD_DOC_SHAPE = {
     key: 1,
   },
   earliestSeq: 1,
-  share: { access: 1, slug: 1 },
+  share: { access: 1, slug: 1, pictures: 1 },
   asks: [{ action: 1, why: 1, reply: 1, options: 1, optionNotes: 1, rule: { title: 1, remove: 1, add: 1 }, suggested: 1, links: [{ title: 1, url: 1 }], ticked: 1 }],
   asksSeq: 1,
   next: 1,
@@ -1863,6 +1865,7 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
     delete out.waitingForRoom;
   }
   if (v < SHARE_API_VERSION) delete out.share;
+  else if (v < SHARE_PICTURES_API_VERSION) out.share = { access: 1, slug: 1 };
   if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
   if (v < COUNCIL_BAR_API_VERSION) delete out.council;
   else if (v < COUNCIL_POSE_API_VERSION) out.council = { stage: 1, startedAt: 1, round: 1, finishing: 1, canFinish: 1, models: [{ name: 1, status: 1, active: 1, out: 1 }] };
@@ -2017,7 +2020,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_POSE_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_PICTURES_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_POSE_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -2031,6 +2034,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
     delete out.waitingForRoom;
   }
   if (v < SHARE_API_VERSION) delete out.share;
+  else if (v < SHARE_PICTURES_API_VERSION && out.share) out.share = { access: out.share.access, slug: out.share.slug };
   if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
   if (v < COUNCIL_BAR_API_VERSION) delete out.council;
   else if (v < COUNCIL_POSE_API_VERSION && out.council) out.council = withoutPoses(out.council);
@@ -4731,7 +4735,10 @@ export class ConvexSync {
     // while real edits to any field the cached schema held still write.
     if (row.archivedAt && parsed?.kind === 'archived') {
       const oldShape = this.threadSchemas.get(parsed.sid);
-      if (oldShape && digest(stableStringify(projectByShape(row, oldShape))) === parsed.hash) {
+      // But whether a shared one's pictures go with it is said once: left out,
+      // turning them off would look like nothing new and never be written.
+      const saysPictures = row.share?.pictures === undefined || Boolean(oldShape && 'pictures' in ((oldShape as Record<string, object>).share ?? {}));
+      if (oldShape && saysPictures && digest(stableStringify(projectByShape(row, oldShape))) === parsed.hash) {
         this.dirty.delete(t.id);
         this.held.delete(t.id);
         return;
@@ -5181,9 +5188,10 @@ export class ConvexSync {
   // A thread just shared has its pictures looked for; one no longer shared
   // has them dropped. At start every shared thread is looked through (what's
   // up already is skipped), and one shared then stopped while the runner
-  // was off has its pictures dropped.
+  // was off has its pictures dropped. Shared without its pictures is the
+  // same as not shared here: none go up, and any that had are dropped.
   private noteShared(t: ThreadSummary): void {
-    const shared = t.share?.access === 'link';
+    const shared = t.share?.access === 'link' && t.share.pictures !== false;
     const was = this.sharedNow.get(t.id);
     this.sharedNow.set(t.id, shared);
     if (shared && !was) {
@@ -5194,6 +5202,9 @@ export class ConvexSync {
       this.imagesDrop.add(t.id);
       this.imagesUp.delete(t.id);
       this.pendingImages = this.pendingImages.filter((i) => i.threadId !== t.id);
+      // Its row now: a flush busy sending pictures would hold it until they
+      // had all gone up, with the page still showing what's just been hidden.
+      if (was && this.running) void this.writeRowNow(t.id);
     }
   }
 
@@ -7542,8 +7553,10 @@ export class ConvexSync {
         return undefined;
       case 'share': {
         // The website's Stop sharing, Share again and New link (API 8).
-        if (a.access !== 'off' && a.access !== 'link') throw new Error('access is "off" or "link"');
-        await host.share(needThread(), { access: a.access, ...(a.newLink === true ? { newLink: true } : {}) });
+        // With `pictures` and no access, only that changes.
+        const access = a.access === 'off' || a.access === 'link' ? a.access : undefined;
+        if (access === undefined && (a.access !== undefined || typeof a.pictures !== 'boolean')) throw new Error('access is "off" or "link"');
+        await host.share(needThread(), { ...(access ? { access } : {}), ...(a.newLink === true ? { newLink: true } : {}), ...(typeof a.pictures === 'boolean' ? { pictures: a.pictures } : {}) });
         // Its row now, not with the next batch: the Mac that asked through
         // the relay reads the link from it as soon as this is done.
         await this.writeRowNow(needThread());

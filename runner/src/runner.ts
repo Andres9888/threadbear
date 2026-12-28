@@ -7759,7 +7759,7 @@ export class Runner {
     if (rec.panelRequest && !this.opensCommand(st, rec.panelRequest.panel)) s.panelRequest = { ...rec.panelRequest };
     // A record from 28 Oct may say "people" (sharing with specific people,
     // since dropped): that's not shared.
-    if (rec.share) s.share = { access: rec.share.access === 'link' ? 'link' : 'off', slug: rec.share.slug, updatedAt: rec.share.updatedAt };
+    if (rec.share) s.share = { access: rec.share.access === 'link' ? 'link' : 'off', slug: rec.share.slug, pictures: !rec.sharePicturesOff, updatedAt: rec.share.updatedAt };
     // Only for the card it was checked for: a new turn's card waits for its own.
     if (rec.looseEnds && this.looseEndsCard(st) === rec.looseEnds.seq) s.looseEnds = { seq: rec.looseEnds.seq, ends: rec.looseEnds.ends.map((e) => ({ ...e })), at: rec.looseEnds.at };
     if (rt.moving) s.moving = { ...rt.moving };
@@ -7793,12 +7793,20 @@ export class Runner {
   // (docs/protocol/runners.md, "Sharing"). The mirror carries it to Convex, which
   // serves the link. The slug stays when sharing goes off, so sharing
   // again brings the same link back, as a doc's sharing does; newLink
-  // makes a fresh one, which stops the old link for good.
-  share(threadId: string, args: { access: ShareAccess; newLink?: boolean }): { thread: ThreadSummary } {
+  // makes a fresh one, which stops the old link for good. pictures: false
+  // leaves its pictures out, and stays so until it's said otherwise. Said
+  // without `access`, that changes nothing else: a switch pressed on a sheet
+  // that hadn't heard sharing stopped would put the link back.
+  share(threadId: string, args: { access?: ShareAccess; newLink?: boolean; pictures?: boolean }): { thread: ThreadSummary } {
     const st = this.mustGet(threadId);
-    if (args.access !== 'off' && args.access !== 'link') throw new RpcError(ErrorCode.badParams, 'access is "off" or "link"');
+    const access = args.access ?? (args.pictures === undefined || args.newLink ? undefined : st.rec.share?.access);
+    if (access !== 'off' && access !== 'link') throw new RpcError(ErrorCode.badParams, args.access === undefined && args.pictures !== undefined ? "This thread isn't shared." : 'access is "off" or "link"');
+    // Packed for a move: the copy going has the sharing as it was, so this
+    // would look done here and be undone there.
+    if (movingPacked(st.rt.moving)) throw new RpcError(ErrorCode.busy, 'That thread is moving to another runner. Change its sharing once the move is done.');
     const slug = !st.rec.share || args.newLink ? crypto.randomBytes(16).toString('base64url') : st.rec.share.slug;
-    st.rec.share = { access: args.access, slug, updatedAt: this.isoNow() };
+    st.rec.share = { access, slug, updatedAt: this.isoNow() };
+    if (args.pictures !== undefined) st.rec.sharePicturesOff = args.pictures ? undefined : true;
     this.markDirty(st);
     return { thread: this.summary(st) };
   }

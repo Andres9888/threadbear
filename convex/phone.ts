@@ -1940,12 +1940,17 @@ export const livePage = query({
 // (API 8; docs/website.md, "Sharing"), from the website. The runner
 // applies it as the Mac app's share button does.
 export const share = mutation({
-  args: { token: v.string(), threadId: v.string(), access: v.union(v.literal('off'), v.literal('link')), newLink: v.optional(v.boolean()) },
+  // pictures (API 191): whether its pictures are shared too; left out, as it
+  // was. With it, access can be left out, so only that changes.
+  args: { token: v.string(), threadId: v.string(), access: v.optional(v.union(v.literal('off'), v.literal('link'))), newLink: v.optional(v.boolean()), pictures: v.optional(v.boolean()) },
   returns: v.id('commands'),
-  handler: async (ctx, { token, threadId, access, newLink }) => {
+  handler: async (ctx, { token, threadId, access, newLink, pictures }) => {
     const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, me.id, t.runnerId, 'share', threadId, { access, ...(newLink ? { newLink: true } : {}) });
+    if (access === undefined && pictures === undefined) throw new ConvexError({ kind: 'invalid', message: 'access is "off" or "link"' });
+    // An older runner would ignore it and go on sharing them.
+    if (pictures !== undefined && t.share?.pictures === undefined) throw new ConvexError({ kind: 'invalid', message: "That computer's Threadbear is too old to leave the pictures out. Update it there first." });
+    return queue(ctx, me.id, t.runnerId, 'share', threadId, { ...(access === undefined ? {} : { access }), ...(newLink ? { newLink: true } : {}), ...(pictures === undefined ? {} : { pictures }) });
   },
 });
 

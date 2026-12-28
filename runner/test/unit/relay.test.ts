@@ -1209,6 +1209,24 @@ test("sharing answers with the link, read from that runner's row once it shows i
   await assert.rejects(h.relay.call(T, 'threads.share', { threadId: T, access: 'people' }), /access must be/);
 });
 
+test("sharing another runner's thread without its pictures waits for its row to say so, and is refused where it would be ignored", async () => {
+  let share: { access: string; slug: string; pictures?: boolean } = { access: 'link', slug: 'abc' };
+  const h = harness({ row: () => ({ ...idle, share }) });
+  // A runner from before it shares them whatever it's asked, so nothing is queued.
+  await assert.rejects(h.relay.call(T, 'threads.share', { threadId: T, pictures: false }), /too old to leave the pictures out/);
+  assert.equal(h.calls.filter((c) => c.fn === 'relay:queueCommand').length, 0);
+  share = { access: 'link', slug: 'abc', pictures: true };
+  const out = h.relay.call(T, 'threads.share', { threadId: T, pictures: false });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await new Promise((r) => setImmediate(r));
+  share = { access: 'link', slug: 'abc', pictures: false };
+  h.clock.advance(1000);
+  assert.deepEqual(((await out) as { thread: { share: unknown } }).thread.share, share);
+  assert.deepEqual(h.calls.filter((c) => c.fn === 'relay:queueCommand').at(-1)!.args.args, { pictures: false });
+});
+
 test("a link that never reaches the row says so, rather than showing none", async () => {
   const h = harness();
   const on = h.relay.call(T, 'threads.share', { threadId: T, access: 'link' });

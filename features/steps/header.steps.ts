@@ -61,6 +61,17 @@ Then('the share popover says the thread is shared with a link', async function (
   assert.match(out, /link http/, out);
 });
 
+Then(/^the share popover says its pictures are (included|left out)$/, async function (this: ThreadbearWorld, what: string) {
+  const want = what === 'included' ? 'pictures on' : 'pictures off';
+  let out = '';
+  for (let n = 0; n < 30; n += 1) {
+    out = await this.app.do({ cmd: 'share' });
+    if (out.includes(want)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`${want} never showed: ${out}`);
+});
+
 // Looked at for a while: a row that drops the share would put it out
 // some time after the step before it.
 Then('the share button stays lit', async function (this: ThreadbearWorld) {

@@ -676,8 +676,10 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func share(threadId: String, request: ShareRequest) async throws -> String {
-        var extra: [String: JSONValue] = ["threadId": .string(threadId), "access": .string(request.access)]
+        var extra: [String: JSONValue] = ["threadId": .string(threadId)]
+        if let access = request.access { extra["access"] = .string(access) }
         if request == .newLink { extra["newLink"] = .bool(true) }
+        if let pictures = request.pictures { extra["pictures"] = .bool(pictures) }
         return try await command("phone:share", extra)
     }
 

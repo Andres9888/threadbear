@@ -692,6 +692,8 @@ nothing about it is decided in Convex.
 type ThreadShare = {
   access: "off" | "link"
   slug: string          // the link is <website>/s/<slug>: 16 random bytes, base64url
+  pictures: boolean     // false: shared without its pictures. Absent from an older runner,
+                        // which can't leave them out
   updatedAt: string
 }
 ```
@@ -722,6 +724,21 @@ type ThreadShare = {
   once the 7 Nov limits migration is done; a run that stops goes on from
   where it got to). A reply, icon or held picture on the same file moves
   to the copy with it.
+- `pictures: false` (backend API 191) shares the thread without its pictures.
+  The runner sends none up and drops any that had gone, and the backend goes
+  by the row: from when it says so, `share:view` gives none, the link's card
+  has none and `/share/image` answers none, whether or not the files have
+  gone yet, for Mike's token too. The page says "Private picture" where a
+  reply had one and under a message that came with some; one a tool handed
+  back isn't mentioned. What's written still shows: file names in tool lines,
+  a picture's path and alt text (they're in the message's text), and anything
+  said about it, and a picture written as a web address is still a link to
+  it. It stays through stopping, sharing again and a new link. A
+  runner that says nothing of `pictures` (a release from before, or an older
+  one the thread moved to) can't turn it back on: the backend keeps the row's
+  `false`. The apps show the switch only for a thread whose `share` has
+  `pictures`, as such a runner would ignore it, and `phone:share` and the
+  relay refuse it.
 - As the page is public and a path is only what the agent wrote, a file
   goes up only if it's really a PNG, JPEG, GIF or WebP by its bytes (the
   type sent is the one its bytes say, not its name's), isn't itself a
@@ -740,5 +757,5 @@ type ThreadShare = {
   is told as `THREADBEAR_MEDIA_DIR` (`mkdir -p` it first; it may not be
   there yet), and writes that path in its Markdown.
 - The thread's row on the mirror has `share: { access, slug }` (backend
-  API 8). An older backend gets the row without it, and gets it once a
+  API 8), and `pictures` from API 191. An older backend gets the row without it, and gets it once a
   heartbeat says it's new enough.

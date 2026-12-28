@@ -7,7 +7,7 @@ import { BudgetedPicture } from './budgeted-picture';
 import { useConvex, useMutation, useQuery } from 'convex/react';
 import { useLiveQuery } from './live';
 import { api } from '../../convex/_generated/api';
-import { WorkingLine, type PageMessage, type Picture } from './messages';
+import { PicturesHidden, WorkingLine, type PageMessage, type Picture } from './messages';
 import { TranscriptRows } from './transcript-rows';
 import { CommandNote, useCommand } from './command-state';
 import { empty, hasMore, nextBefore, pictures, rows, takeLive, takeOlder, type History } from './share-history';
@@ -33,7 +33,10 @@ export function SharePage({ slug, token }: { slug: string; token: string | null 
     setTook(data);
     if (data) {
       setShown(data);
-      if (data.state === 'ok') setHistory((h) => takeLive(h, data));
+      // Its pictures turned off or on: what was read before goes, as it holds
+      // pictures that are hidden now, or hasn't the ones that are back.
+      const same = shown?.state === 'ok' && data.state === 'ok' && shown.pictures === data.pictures;
+      if (data.state === 'ok') setHistory((h) => takeLive(same || shown?.state !== 'ok' ? h : empty(), data));
     }
   }
 
@@ -53,7 +56,7 @@ export function SharePage({ slug, token }: { slug: string; token: string | null 
 
   const all = useMemo(() => {
     if (shown?.state !== 'ok' || !history.live) return shown;
-    return { ...shown, messages: rows(history), images: pictures(history), hasMore: hasMore(history) };
+    return { ...shown, messages: rows(history), images: shown.pictures === false ? [] : pictures(history), hasMore: hasMore(history) };
   }, [shown, history]);
 
   const title = shown?.state === 'ok' ? shown.title || 'Untitled' : undefined;
@@ -124,7 +127,7 @@ function SharedThread({ slug, token, data, loading, onMore }: { slug: string; to
         <div className="tb-header-actions">
           <ThemeToggle />
           {data.manage && token ? (
-            <ShareControl token={token} threadId={data.manage.threadId} share={{ access: data.manage.shared ? 'link' : 'off', slug }} onSharePage preview={previewOf(data.title, messages, data.images)} />
+            <ShareControl token={token} threadId={data.manage.threadId} share={{ access: data.manage.shared ? 'link' : 'off', slug, pictures: data.manage.pictures }} onSharePage preview={previewOf(data.title, messages, data.images)} />
           ) : null}
           <CopyButton text={() => location.origin + location.pathname} label="Copy link" className="tb-pill-btn" />
         </div>
@@ -148,16 +151,18 @@ function SharedThread({ slug, token, data, loading, onMore }: { slug: string; to
               {loading ? 'Loading…' : 'Load earlier messages'}
             </button>
           ) : null}
-          <TranscriptRows
-            items={items}
-            messages={messages}
-            pictures={data.images}
-            busy={data.running}
-            openingSeq={openingSeq}
-            showWorkPictures
-            showTurnDurations
-            turnAnchors
-          />
+          <PicturesHidden.Provider value={data.pictures === false}>
+            <TranscriptRows
+              items={items}
+              messages={messages}
+              pictures={data.images}
+              busy={data.running}
+              openingSeq={openingSeq}
+              showWorkPictures
+              showTurnDurations
+              turnAnchors
+            />
+          </PicturesHidden.Provider>
           {data.running ? <WorkingLine text={data.working} /> : null}
           <footer className="share-foot">
             <span>{footMeta}</span>
@@ -237,15 +242,18 @@ export function ShareControl({
 }: {
   token: string;
   threadId: string;
-  share?: { access: string; slug: string };
+  // pictures: absent from a runner too old to leave them out, which gets no switch.
+  share?: { access: string; slug: string; pictures?: boolean };
   onSharePage?: boolean;
   compact?: boolean;
   preview?: Unfurl;
 }) {
   const send = useMutation(api.phone.share);
-  const cmd = useCommand<'switch' | 'new'>(token);
+  const cmd = useCommand<'switch' | 'new' | 'pictures'>(token);
   const shared = share?.access === 'link';
   const link = share ? `${location.origin}/s/${share.slug}` : undefined;
+  const spinning = (what: 'switch' | 'new' | 'pictures') => (cmd.state.kind === 'sending' || cmd.state.kind === 'waiting') && cmd.state.payload === what;
+  const runPictures = (pictures: boolean) => void cmd.run(() => send({ token, threadId, pictures }), 'pictures');
   const run = (access: 'off' | 'link', newLink?: boolean) => void cmd.run(() => send({ token, threadId, access, ...(newLink ? { newLink: true } : {}) }), newLink ? 'new' : 'switch');
   return (
     <details className="pop">
@@ -280,6 +288,26 @@ export function ShareControl({
             <CopyButton text={() => link} label="Copy" className="btn primary" />
           </div>
         ) : null}
+        {shared && share?.pictures !== undefined ? (
+          <>
+            <div className="row-line">
+              <span className="grow">Include pictures</span>
+              {spinning('pictures') ? <span className="spinner" /> : null}
+              <button
+                type="button"
+                className={`switch ${share.pictures ? 'on' : ''}`}
+                role="switch"
+                aria-checked={share.pictures}
+                aria-label="Include pictures"
+                aria-busy={spinning('pictures')}
+                disabled={cmd.busy}
+                title={share.pictures ? 'Leaves this thread’s pictures off the page and the link’s preview' : 'Puts this thread’s pictures on the page and the link’s preview'}
+                onClick={() => runPictures(!share.pictures)}
+              />
+            </div>
+            {share.pictures ? null : <p>The page says “Private picture” where one was. File names and what’s written about a picture still show.</p>}
+          </>
+        ) : null}
         {shared && preview ? (
           <>
             <div className="split" />
@@ -290,14 +318,14 @@ export function ShareControl({
               </span>
               <span className="t">{preview.title}</span>
               {preview.description ? <span className="d">{preview.description}</span> : null}
-              {preview.image ? <BudgetedPicture src={preview.image} alt="" /> : null}
+              {preview.image && share?.pictures !== false ? <BudgetedPicture src={preview.image} alt="" /> : null}
             </div>
           </>
         ) : null}
         {shared && !onSharePage ? (
           <div className="buttons">
             <button type="button" className="btn" disabled={cmd.busy} onClick={() => run('link', true)} title="The old link stops working">
-              {(cmd.state.kind === 'sending' || cmd.state.kind === 'waiting') && cmd.state.payload === 'new' ? <span className="spinner" /> : null}
+              {spinning('new') ? <span className="spinner" /> : null}
               New link
             </button>
           </div>

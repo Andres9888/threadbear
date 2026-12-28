@@ -23,10 +23,14 @@ import { accessRequestStateV } from './artifactAccessRequestStates';
 // (since API 8) only by Mike, so his page can offer Share again. A thread
 // never shared has none. "people" and `people` came from API 7 runners
 // (sharing with specific people, dropped 29 Oct) and read as off.
+// `pictures` (API 191): whether its pictures go with it. False: no picture on
+// the page, its link's card or /share/image (share.ts). Absent: a runner from
+// before it, which shares them and can't be asked not to.
 export const shareField = v.object({
   access: v.union(v.literal('off'), v.literal('link'), v.literal('people')),
   slug: v.string(),
   people: v.optional(v.array(v.string())),
+  pictures: v.optional(v.boolean()),
 });
 
 // Someone's email or direct message, for showing: a name, never an address,

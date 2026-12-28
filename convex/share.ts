@@ -42,6 +42,9 @@ const message = v.object({
   // the page's dividers say what the Mac's do (Codex's review, 23 Nov).
   wokeBy: v.optional(v.array(v.object({ kind: v.string(), description: v.string() }))),
   wakeReason: v.optional(v.string()),
+  // How many pictures a user's message came with, only while the page's
+  // pictures are hidden: it says there was one.
+  pictures: v.optional(v.number()),
   at: v.string(),
 });
 
@@ -71,6 +74,11 @@ async function threadBySlug(ctx: QueryCtx, slug: string): Promise<Doc<'threads'>
   if (await ctx.db.query('threadTombstones').withIndex('by_slug', (q) => q.eq('slug', slug)).first()) return null;
   return rows[0]!;
 }
+
+// Shared without its pictures (API 191). Checked wherever a shared picture is
+// given out, so turning them off hides them at once, whether or not the
+// runner has dropped the files yet.
+const picturesHidden = (t: Doc<'threads'>): boolean => t.share?.pictures === false;
 
 async function isMike(ctx: QueryCtx, token?: string): Promise<boolean> {
   if (!token) return false;
@@ -176,9 +184,13 @@ export const view = query({
       lastActivityAt: v.string(),
       messages: v.array(message),
       images: v.array(shareImage),
+      // False: shared without its pictures (API 191), so `images` is empty
+      // and the page says "Private picture" where one was.
+      pictures: v.optional(v.boolean()),
       hasMore: v.boolean(),
       // Only for Mike: whether it's shared now, for the page's controls.
-      manage: v.optional(v.object({ threadId: v.string(), shared: v.boolean() })),
+      // `pictures` as on the row: absent, its runner can't leave them out.
+      manage: v.optional(v.object({ threadId: v.string(), shared: v.boolean(), pictures: v.optional(v.boolean()) })),
     }),
   ),
   handler: async (ctx, { slug, token, limit, beforeSeq }) => {
@@ -186,6 +198,7 @@ export const view = query({
     if (!t?.share) return { state: 'gone' as const };
     const shared = t.share.access === 'link';
     const mike = await isMike(ctx, token);
+    const hidden = picturesHidden(t);
     if (!shared && !mike) return { state: 'gone' as const };
     const want = pageLimit(limit, PAGE_DEFAULT, beforeSeq === undefined ? PAGE_MAX_LIVE : PAGE_MAX_CHUNK);
     const out: Infer<typeof message>[] = [];
@@ -224,6 +237,7 @@ export const view = query({
         ...(m.turn ? { turn: m.turn } : {}),
         ...(m.wokeBy?.length ? { wokeBy: m.wokeBy.map((w) => ({ kind: w.kind, description: w.description })) } : {}),
         ...(m.role === 'user' && m.origin === 'runner' && m.wakeReason ? { wakeReason: m.wakeReason } : {}),
+        ...(hidden && m.role === 'user' && m.pictures ? { pictures: m.pictures } : {}),
         at: m.at,
       });
     }
@@ -240,9 +254,11 @@ export const view = query({
       messages: out,
       // The page's pictures only: an older page's stop where the next begins.
       // Anyone but Mike gets them through /share/image, which stops with the share.
-      images: await imagesFrom(ctx, t.threadId, hasMore ? (out[0]?.seq ?? 0) : 0, beforeSeq, mike ? undefined : t.share.slug),
+      // Mike sees the page as everyone else does, so none for him either.
+      images: hidden ? [] : await imagesFrom(ctx, t.threadId, hasMore ? (out[0]?.seq ?? 0) : 0, beforeSeq, mike ? undefined : t.share.slug),
+      ...(hidden ? { pictures: false } : {}),
       hasMore,
-      ...(mike ? { manage: { threadId: t.threadId, shared } } : {}),
+      ...(mike ? { manage: { threadId: t.threadId, shared, ...(t.share.pictures === undefined ? {} : { pictures: t.share.pictures }) } } : {}),
     };
   },
 });
@@ -266,10 +282,12 @@ export const preview = internalQuery({
         break;
       }
     }
-    const first = await ctx.db
-      .query('shareImages')
-      .withIndex('by_thread_seq', (q) => q.eq('threadId', t.threadId))
-      .first();
+    const first = picturesHidden(t)
+      ? null
+      : await ctx.db
+          .query('shareImages')
+          .withIndex('by_thread_seq', (q) => q.eq('threadId', t.threadId))
+          .first();
     const image = first ? sharedImageUrl(slug, first._id) : null;
     return { title: t.title || 'Untitled', description, ...(image ? { image } : {}) };
   },
@@ -300,8 +318,8 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp
 /**
  * The file /share/image/<slug>/<id> serves (http.ts), checked at every
  * request: only while the thread is shared under that very link, and only
- * one of that thread's pictures. Stopping sharing, or Share again with a
- * new link, ends it at once, whether or not the runner has dropped the
+ * one of that thread's pictures. Stopping sharing, sharing without its
+ * pictures, or Share again with a new link, ends it at once, whether or not the runner has dropped the
  * pictures yet (sync:dropShareImages).
  */
 export const shareImageFile = internalQuery({
@@ -309,7 +327,7 @@ export const shareImageFile = internalQuery({
   returns: v.union(v.null(), v.object({ storageId: v.id('_storage'), mediaType: v.string() })),
   handler: async (ctx, { slug, id }) => {
     const t = await threadBySlug(ctx, slug);
-    if (t?.share?.access !== 'link') return null;
+    if (t?.share?.access !== 'link' || picturesHidden(t)) return null;
     const rowId = ctx.db.normalizeId('shareImages', id);
     const img = rowId ? await ctx.db.get(rowId) : null;
     if (!img || img.threadId !== t.threadId) return null;

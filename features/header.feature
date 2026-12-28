@@ -69,6 +69,17 @@ Feature: The thread's bar, banners and notes
     And I make a share link for the open thread
     Then the share popover says the thread is shared with a link
 
+  @header.share
+  Scenario: Sharing a thread without its pictures
+    When I open the thread "Morning brief"
+    And I click the share button
+    And I click "Anyone with the link" in the share popover
+    Then the share popover says its pictures are included
+    When I click "Leave this thread's pictures off the page and the link's preview" in the share popover
+    Then the share popover says its pictures are left out
+    When I click "Put this thread's pictures on the page and the link's preview" in the share popover
+    Then the share popover says its pictures are included
+
   # The relay answers Share for another Mac's thread, and its reply names no
   # runner: stored as it came, the thread turned into one of this Mac's
   # ("Thread not found" on every send), and that Mac's next list, which says

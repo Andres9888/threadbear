@@ -8,7 +8,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { patientConnects } from '../../src/network-cause.ts';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
-import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, ARRIVING_RETRY_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, indexPartTimeoutMs, pictureName, type ThreadDoc } from '../../src/sync.ts';
+import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, SHARE_PICTURES_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, ARRIVING_RETRY_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, indexPartTimeoutMs, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import { CloudArrivals } from '../../src/cloud-arrivals.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
@@ -2706,12 +2706,37 @@ test('sharing: the row carries share, "off" included, once the backend takes it'
   const slug = h.runner.get(a.id).share!.slug;
   assert.deepEqual(docs().filter((d) => d.threadId === a.id).at(-1)!.share, { access: 'link', slug });
 
-  // "off" goes up too, so Alex's page for the link keeps its controls.
+  // Whether the pictures go with it, only to a backend that takes that.
+  backend = SHARE_PICTURES_API_VERSION;
+  await sync.stop();
+  sync.start();
+  await tick(20);
+  await sync.flushNow();
+  assert.deepEqual(docs().filter((d) => d.threadId === a.id).at(-1)!.share, { access: 'link', slug, pictures: true });
+  h.runner.share(a.id, { pictures: false });
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick(20);
+  await sync.flushNow();
+  assert.deepEqual(docs().filter((d) => d.threadId === a.id).at(-1)!.share, { access: 'link', slug, pictures: false });
+
+  // "off" goes up too, so Alex's page for the link keeps its controls, and
+  // without the pictures it stays, until it's said otherwise.
   h.runner.share(a.id, { access: 'off' });
   h.clock.advance(SYNC_COALESCE_MS);
   await tick(20);
   await sync.flushNow();
-  assert.deepEqual(docs().filter((d) => d.threadId === a.id).at(-1)!.share, { access: 'off', slug });
+  assert.deepEqual(docs().filter((d) => d.threadId === a.id).at(-1)!.share, { access: 'off', slug, pictures: false });
+  // A switch pressed on a sheet that hadn't heard: the link stays stopped.
+  assert.equal(h.runner.share(a.id, { pictures: true }).thread.share!.access, 'off');
+  h.runner.share(a.id, { pictures: false });
+  // A release from before it writes `share` afresh: back on this one, they stay out.
+  h.runner.threads.get(a.id)!.rec.share = { access: 'link', slug, updatedAt: '2026-12-28T00:00:00.000Z' };
+  assert.equal(h.runner.get(a.id).share!.pictures, false);
+  // Packed for a move, which has the sharing as it was: refused, not lost.
+  h.runner.threads.get(a.id)!.rt.moving = { moveId: 'm', to: 'r2', toName: 'Mini', state: 'packing' };
+  assert.throws(() => h.runner.share(a.id, { pictures: true }), /moving to another runner/);
+  assert.throws(() => h.runner.share(h.runner.create({ text: 'two', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread.id, { pictures: false }), /isn't shared/);
+  await sync.stop();
 });
 
 // A PNG's header, enough for the sniffing a shared picture gets.
@@ -2798,12 +2823,81 @@ test('sharing: pictures of a shared thread go to file storage, once each, and go
   await sync.flushNow();
   assert.equal(uploads.length, 1);
 
+  const flush = async () => {
+    h.clock.advance(SYNC_COALESCE_MS);
+    await tick(20);
+    await sync.flushNow();
+  };
+  const drops = () => calls.filter((c) => c.fn === 'sync:dropShareImages').map((c) => c.args);
+  // Sharing it without its pictures drops them, and a new one doesn't go.
+  h.runner.share(t.id, { access: 'link', pictures: false });
+  await flush();
+  assert.deepEqual(drops(), [{ key: 'k', threadId: t.id }]);
+  stored = [];
+  s.text('m2', `Again: ![The chart](${pic})`);
+  await flush();
+  assert.equal(uploads.length, 1);
+  // With them again: both go up.
+  h.runner.share(t.id, { access: 'link', pictures: true });
+  await flush();
+  assert.equal(uploads.length, 3);
+
   // Stopping sharing drops them from the mirror.
   h.runner.share(t.id, { access: 'off' });
-  h.clock.advance(SYNC_COALESCE_MS);
+  await flush();
+  assert.deepEqual(drops(), [{ key: 'k', threadId: t.id }, { key: 'k', threadId: t.id }]);
+});
+
+test("sharing: turning pictures off, or stopping, is written at once, not after the pictures still going up", async () => {
+  const h = makeHarness();
+  const rows: unknown[] = [];
+  const held: (() => void)[] = [];
+  let hold = false;
+  const sync = new ConvexSync({
+    config: { enabled: true, url: 'https://x.convex.cloud', runnerId: 'r1' },
+    key: 'k',
+    runner: h.runner,
+    home: h.cfg.home,
+    version: '0.1.0+test',
+    startedAt: '2026-10-29T00:00:00.000Z',
+    clock: h.clock,
+    log: nullLogger,
+    post: async (_kind, fn, args) => {
+      if (fn === 'sync:heartbeat') return { apiVersion: SHARE_PICTURES_API_VERSION };
+      if (fn === 'sync:upsertThreads') rows.push(...(args.threads as ThreadDoc[]).map((d) => d.share && [d.share.access, d.share.pictures]));
+      if (fn === 'sync:shareImages') return [];
+      if (fn === 'sync:iconUploadUrl') return 'https://upload.example/u';
+      return null;
+    },
+    upload: async () => {
+      if (hold && !held.length) await new Promise<void>((r) => held.push(r));
+      return 'st_1';
+    },
+  });
+  const t = h.runner.create({ text: 'draw it', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const pic = path.join(paths.media(h.cfg.home, t.id), 'chart.png');
+  fs.mkdirSync(path.dirname(pic), { recursive: true });
+  fs.writeFileSync(pic, pngBytes(32, 16));
+  const s = session(h, t.id);
+  s.init();
+  s.text('m1', `![The chart](${pic})`);
+  s.result('completed');
+  await tick();
+  sync.start();
   await tick(20);
   await sync.flushNow();
-  assert.deepEqual(calls.filter((c) => c.fn === 'sync:dropShareImages').map((c) => c.args), [{ key: 'k', threadId: t.id }]);
+  hold = true;
+  h.runner.share(t.id, { access: 'link' });
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick(20);
+  assert.equal(held.length, 1, 'the picture is on its way');
+  h.runner.share(t.id, { pictures: false });
+  await tick(20);
+  assert.deepEqual(rows.at(-1), ['link', false]);
+  held.forEach((go) => go());
+  await tick(20);
+  await sync.flushNow();
+  await sync.stop();
 });
 
 test('sharing: a shared thread seen before it comes across in a handover has its pictures sent once it arrives', async () => {

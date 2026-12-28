@@ -229,8 +229,10 @@ class PhoneBackend(
      * when asked for.
      */
     suspend fun share(threadId: String, ask: ShareAsk): String {
-        val a = mutableListOf<Pair<String, JsonElement>>("threadId" to JsonPrimitive(threadId), "access" to JsonPrimitive(ask.access))
+        val a = mutableListOf<Pair<String, JsonElement>>("threadId" to JsonPrimitive(threadId))
+        ask.access?.let { a += "access" to JsonPrimitive(it) }
         if (ask is ShareAsk.NewLink) a += "newLink" to JsonPrimitive(true)
+        ask.pictures?.let { a += "pictures" to JsonPrimitive(it) }
         return command("phone:share", args(*a.toTypedArray()))
     }
 

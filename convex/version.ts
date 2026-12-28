@@ -982,4 +982,11 @@
 //    sync:artifactsList gives it back as `projectId`, and phone:livePages
 //    gives the project's title now as `project`. A runner sends it only to
 //    190 or later; an app shows it when it's there.
-export const API_VERSION = 190;
+// 191: sharing a thread without its pictures. A row's `share` carries
+//    `pictures`; false, share:view gives no pictures and says so (`pictures`
+//    false, and how many each of the user's messages came with), the link's
+//    card has none and /share/image serves none. phone:share and
+//    relay:queueCommand's `share` take `pictures`, with no `access` when only
+//    that changes, and phone:share only for a row that says it: a runner from before 191 would ignore it. An app shows
+//    the switch only for those. A runner sends it only to 191 or later.
+export const API_VERSION = 191;

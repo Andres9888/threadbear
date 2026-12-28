@@ -4130,6 +4130,15 @@ link, then copy it or send it from Messages, Mail or any app, and New link
 makes a new one, which stops the old. With the Mac asleep the change
 waits for it, and the sheet says so.
 
+To share a thread without its pictures, turn off Include pictures under the
+same button. The page then says "Private picture" where one was, the link's
+preview has none, and a link to one of the pictures stops working. It hides
+the pictures, not the words: file names in the steps, and anything written
+about a picture, still show, and a picture an agent wrote as a web address is
+still a link to it. It stays off for that thread until you turn it
+back on. If the switch isn't there, the computer the thread is on needs a
+newer Threadbear.
+
 The Mac app also draws a picture an agent writes into its reply with a path
 on your Mac (`![a chart](/path/to/chart.png)`), rather than showing a link.
 A picture written as a web address (`![a chart](https://example.com/c.png)`)

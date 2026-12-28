@@ -44,11 +44,13 @@ import Testing
         #expect(try await backend.share(threadId: "t1", request: .on) == "cmd_1")
         _ = try await backend.share(threadId: "t1", request: .off)
         _ = try await backend.share(threadId: "t1", request: .newLink)
+        _ = try await backend.share(threadId: "t1", request: .picturesOff)
         let calls = transport.calls.withLock { $0 }
-        #expect(calls.map(\.0) == ["phone:share", "phone:share", "phone:share"])
+        #expect(calls.map(\.0) == ["phone:share", "phone:share", "phone:share", "phone:share"])
         #expect(calls[0].1 == ["token": .string("tb_x"), "threadId": .string("t1"), "access": .string("link")])
         #expect(calls[1].1 == ["token": .string("tb_x"), "threadId": .string("t1"), "access": .string("off")])
         #expect(calls[2].1 == ["token": .string("tb_x"), "threadId": .string("t1"), "access": .string("link"), "newLink": .bool(true)])
+        #expect(calls[3].1 == ["token": .string("tb_x"), "threadId": .string("t1"), "pictures": .bool(false)])
     }
 
     @Test func sharingNeedsTheBackendThatHasIt() {
@@ -101,6 +103,22 @@ import Testing
         #expect(landed.link == URL(string: "https://happy-otter-123.convex.site/s/new") && !landed.making)
     }
 
+    @Test func thePicturesSwitchShowsAtOnceAndOnlyWhereTheyCanBeLeftOut() {
+        // A runner from before API 191 says nothing of them: no switch.
+        #expect(shown(shared).pictures == nil)
+        let with = ThreadShare(access: "link", slug: "old", pictures: true)
+        #expect(shown(with).pictures == true)
+        #expect(shown(ThreadShare(access: "off", slug: "old", pictures: false)).pictures == nil)
+        let s = shown(with, .queued(id: "c", since: at), asked: .picturesOff)
+        #expect(s.on && s.pictures == false && s.busy && s.spinning == .picturesOff && s.link != nil && !s.making)
+        // Done, the row not caught up: still on its way, as the page goes by the row.
+        #expect(shown(with, .done(id: "c", result: nil), asked: .picturesOff).spinning == .picturesOff)
+        // Stopped on the Mac meanwhile: it stays stopped.
+        #expect(!shown(ThreadShare(access: "off", slug: "old", pictures: true), .queued(id: "c", since: at), asked: .picturesOff).on)
+        // Refused: back as it was.
+        #expect(shown(with, .failed(id: "c", reason: "No"), asked: .picturesOff).pictures == true)
+    }
+
     @Test func aRefusalPutsItBackAndSaysWhy() {
         let s = shown(nil, .failed(id: "c", reason: "No such thread"), asked: .on)
         #expect(!s.on && !s.busy && s.failure == "No such thread")
@@ -130,7 +148,7 @@ import Testing
         let first = try #require(try await thread(backend, "a1").share)
         #expect(first.isOn && !first.slug.isEmpty)
         try await finish(backend, try await backend.share(threadId: "a1", request: .off))
-        #expect(try await thread(backend, "a1").share == ThreadShare(access: "off", slug: first.slug))
+        #expect(try await thread(backend, "a1").share == ThreadShare(access: "off", slug: first.slug, pictures: true))
         try await finish(backend, try await backend.share(threadId: "a1", request: .newLink))
         let second = try #require(try await thread(backend, "a1").share)
         #expect(second.isOn && second.slug != first.slug)

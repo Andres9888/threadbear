@@ -457,6 +457,9 @@ export type ShareAccess = 'off' | 'link';
 export type ThreadShare = {
   access: ShareAccess;
   slug: string; // the link is <website>/s/<slug>
+  // false: shared without its pictures. Absent only from a runner of a release
+  // from before it (a draining one's threads), which shares them.
+  pictures?: boolean;
   updatedAt: string;
 };
 

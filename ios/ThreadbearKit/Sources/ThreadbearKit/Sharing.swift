@@ -5,10 +5,14 @@ import Foundation
 public struct ThreadShare: Codable, Sendable, Hashable {
     public var access: String
     public var slug: String
+    /// Whether its pictures are shared with it (backend API 191). Nil from a
+    /// runner that can't leave them out, which gets no switch.
+    public var pictures: Bool?
 
-    public init(access: String, slug: String) {
+    public init(access: String, slug: String, pictures: Bool? = nil) {
         self.access = access
         self.slug = slug
+        self.pictures = pictures
     }
 
     /// Anyone with the link can read it. Anything else ("off", or "people"
@@ -22,14 +26,37 @@ public enum ShareRequest: String, Equatable, Sendable {
     case off
     /// Shared under a new link: the old one stops working.
     case newLink
+    /// Shared with its pictures, or without them.
+    case picturesOn
+    case picturesOff
 
-    public var access: String { self == .off ? "off" : "link" }
+    /// phone:share's `pictures`: only when that's what was asked.
+    public var pictures: Bool? {
+        switch self {
+        case .picturesOn: true
+        case .picturesOff: false
+        default: nil
+        }
+    }
+
+    /// phone:share's `access`. Nil for the pictures' switch, which changes
+    /// only that: on a sheet that hadn't heard sharing stopped, it would put
+    /// the link back.
+    public var access: String? {
+        switch self {
+        case .on, .newLink: "link"
+        case .off: "off"
+        case .picturesOn, .picturesOff: nil
+        }
+    }
 }
 
 /// What the share sheet shows: the row, with the change tapped here on top
 /// until the runner has made it or refused it.
 public struct SharingState: Equatable, Sendable {
     public var on: Bool
+    /// The Include pictures switch. Nil: none to show.
+    public var pictures: Bool?
     /// The link to copy and send. Nil while off, while the first link or a
     /// new one is on its way, or with no website known.
     public var link: URL?
@@ -37,7 +64,8 @@ public struct SharingState: Equatable, Sendable {
     public var making: Bool
     /// Takes no taps.
     public var busy: Bool
-    /// The control whose command is on its way: the switch (.on, .off) or New link.
+    /// The control whose command is on its way: the switch (.on, .off), the
+    /// pictures' switch or New link.
     public var spinning: ShareRequest?
     /// Where a command that's taking a while has got to.
     public var note: String?
@@ -88,17 +116,19 @@ public enum ThreadSharing {
                 asked = ShareRequest(rawValue: value)
             }
         }
-        let on = asked.map { $0 != .off } ?? share?.isOn ?? false
+        let on = asked?.access.map { $0 == "link" } ?? share?.isOn ?? false
         // A new link that hasn't reached the row: the old one is on its way out.
         let stale = asked == .newLink && share?.slug == replacing
         let slug = on && !stale ? share?.slug : nil
         let link = slug.flatMap { s in site.flatMap { Self.link(site: $0, slug: s) } }
         let spinning: ShareRequest? = switch command {
         case .sending, .queued, .taken: asked
+        // Done, but the page goes by the row: still hiding them until it says so.
+        case .done where asked?.pictures != nil && asked?.pictures != share?.pictures: asked
         default: nil
         }
         return SharingState(
-            on: on, link: link, making: on && slug == nil && (stale || asked != nil), busy: command.locked,
+            on: on, pictures: on ? share?.pictures.map { asked?.pictures ?? $0 } : nil, link: link, making: on && slug == nil && (stale || asked != nil), busy: command.locked,
             spinning: spinning, note: command.timedOutNote,
             failure: command.failure("The Mac couldn't change how this thread is shared.")
         )

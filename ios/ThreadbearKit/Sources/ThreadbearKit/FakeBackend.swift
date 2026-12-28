@@ -1449,7 +1449,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             fake.mutate { s in
                 guard var thread = s.threadsById[threadId] else { return }
                 let slug = request == .newLink ? nil : thread.share?.slug
-                thread.share = ThreadShare(access: request.access, slug: slug ?? Self.newSlug())
+                thread.share = ThreadShare(access: request.access ?? thread.share?.access ?? "off", slug: slug ?? Self.newSlug(),
+                                           pictures: request.pictures ?? thread.share?.pictures ?? true)
                 s.threadsById[threadId] = thread
             }
         }
