@@ -165,6 +165,7 @@ export const ERROR_CLASSES: ReadonlySet<string> = new Set([
   'RpcClientError', 'RpcError', 'RunnerJsonError', 'RunnerNotProvedError', 'SessionNetworkError', 'SessionNotFoundError', 'SessionUsageLimitError',
   'SetupError', 'SpawnRefused', 'SpecialFile', 'StaleProcess', 'ThreadFault', 'TooBig', 'Unknown', 'UnresolvedPeer', 'Waiting',
   'ApprovalTooLargeError', 'ArgError', 'BlockedRequestError', 'GoogleApiError', 'GoogleTokenError', 'NeedsSetupError', 'NeedsSignInError', 'NotAllowed', 'SecretCheckError', 'SegmentError', 'SegmentTooBig', 'SharedFailure', 'Slow', 'TextFault', 'TooSlow', 'UploadError',
+  'TooManyConfigs', 'CopyGitError',
 ]);
 const LEADING_CLASS = /^\s*(?:Uncaught\s+)?([A-Za-z][A-Za-z0-9]{0,40})\b/;
 // Codes only from the system's own errno list, so a capitals word from the

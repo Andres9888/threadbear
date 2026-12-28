@@ -566,6 +566,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   stopping the `tb` can't stop a check partway: it writes its output to a
   `tb-land-*` folder under `$TMPDIR`, deleted once the `tb` you ran has
   shown it (left for macOS to clear if that `tb` was stopped first).
+  One asked for from a thread below Full access puts a clone of the repo in
+  `runner/land-check/` in the data dir twice: for a few seconds to write its
+  approval card from (`runner/src/land-card.ts`), and after your yes, to run
+  the check and land from. Each is deleted once it's done with, or a day
+  later if the runner or `tb` was stopped first.
   With no check host, the check's Rust builds (only when `desktop/`
   changed) run here through `desktop/scripts/shared-cargo/cargo`: it copies
   the worktree's files (not `node_modules` or build folders) into

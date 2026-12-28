@@ -16,11 +16,12 @@ import type { Settings } from './settings.ts';
 import { backgroundFlag } from './protocol.ts';
 import { parseIsoTime, parseWhen as parseLater, relativeFuture } from './when.ts';
 import { DEV_HELP, formatModels, logsCommand, runDev } from './tb-dev.ts';
+import { createLogger } from './log.ts';
 import { findWorktreePatch, isInside } from './patches.ts';
 import { patchCheckCommand } from './patch-check.ts';
 import { pluginCommand } from './plugin-cli.ts';
 import { TRUST_ALL } from './patch-trust.ts';
-import { checkHostSet, checkoutTop, git, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
+import { checkHostSet, checkoutTop, git, land, landCheckRoot, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
 import { isInsideMacSandbox } from './sandbox-ready.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
 import { refreshMainInstalls } from './main-installs.ts';
@@ -648,6 +649,13 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     return 1;
   }
   const { target, from } = resolved;
+  // The yes was for the worktree the runner has on record. With no answer from
+  // the runner the checkout is worked out from its .git, which is the thread's
+  // to change, and could name another repo with a check of the thread's own.
+  if (expectCommit && !resolved.ownWorktree) {
+    console.error(`An approved commit is only landed from the thread's own worktree as the runner has it on record, and it couldn't say that's ${target.path}, so nothing ran. Run tb land again.`);
+    return 1;
+  }
   // Each red workflow is said once, though the landing asks twice.
   const saidRed = new Set<string>();
   const envCheckFrom = expectCommit ? process.env.THREADBEAR_LAND_CHECK_FROM : undefined;
@@ -658,11 +666,14 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
   const checkSource = expectCommit ? (checkFrom ? path.join(target.mainCheckout, checkFrom) : target.mainCheckout) : from;
   const checkAt = async (dir: string) => (await findWorktreePatch(dir, undefined, undefined, undefined, TRUST_ALL, true))?.check;
   const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true) : undefined;
-  const sealedRoot = expectCommit ? path.join(cfg.home, 'runner', 'land-check') : undefined;
+  const sealedRoot = expectCommit ? landCheckRoot(cfg.home) : undefined;
   const mainAt = async () => {
     const r = await untrustedGit(target.mainCheckout, ['rev-parse', '--verify', 'refs/heads/main']);
     return r.ok ? r.stdout.trim() : undefined;
   };
+  // What this prints goes to the thread that asked, so git's own words go where
+  // the runner that ran this writes (THREADBEAR_LOG, in what it passes on).
+  const gitSaid = (what: string, words: string) => createLogger(cfg.logFile).warn("an approved landing's git failed", { threadId: process.env.THREADBEAR_THREAD_ID, commit: expectCommit, error: what, detail: words });
   const before = dryRun ? undefined : await mainAt();
   const code = await land(target, {
     dryRun,
@@ -677,7 +688,7 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     // dropped worktree.json, say) lands through main's: silence isn't a pass.
     readCheck: async () => (await checkAt(checkSource)) ?? (expectCommit ? undefined : await checkAt(path.join(target.mainCheckout, checkFrom))),
     ...(allowFormat ? { allowFormat } : {}),
-    ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
+    ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, gitSaid, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
     // The whole check, no step skipped for having passed before.
     full,
     again,

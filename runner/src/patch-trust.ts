@@ -2328,14 +2328,14 @@ export function worktreeOf(dir: string): { top: string; main: string } | undefin
   return top && main ? { top, main: realpath(main) } : undefined;
 }
 
-// The main checkout a worktree belongs to, if git really made it: its .git
-// file names `<repo>/.git/worktrees/<name>`, and that folder's `gitdir`
-// names this worktree's .git back. `top`'s own .git entry must be a plain
+// The git folder a worktree's repo keeps for all its checkouts, if git really
+// made the worktree: its .git file names `<that folder>/worktrees/<name>`, and
+// that one's `gitdir` names this worktree's .git back. `top`'s own .git entry must be a plain
 // file (never a symlink, which would read some other worktree's), and the
 // path named back must be that entry: `<top>/.git`, with only the folder
 // part's symlinks resolved. Comparing the two entries' real paths took a
 // symlinked .git as the worktree it points at (Gautam's scan, 6 Nov).
-export function mainCheckoutOf(top: string): string | undefined {
+export function worktreeCommonDir(top: string): string | undefined {
   try {
     const realTop = realPathSync(top);
     const dotGit = path.join(realTop, '.git');
@@ -2347,11 +2347,20 @@ export function mainCheckoutOf(top: string): string | undefined {
     if (path.basename(back) !== '.git' || realPathSync(path.dirname(back)) !== realTop) return undefined;
     const common = path.resolve(gitdir, readHead(path.join(gitdir, 'commondir')).trim());
     const name = path.relative(path.join(common, 'worktrees'), gitdir);
-    if (path.basename(common) !== '.git' || !name || name.startsWith('..') || name.includes(path.sep)) return undefined;
-    return path.dirname(common);
+    if (!name || name.startsWith('..') || name.includes(path.sep)) return undefined;
+    // No link in the last two parts: git goes through one, so its `../..` can
+    // be another repo altogether than the one worked out here.
+    if (realPathSync(gitdir) !== path.join(realPathSync(common), 'worktrees', name)) return undefined;
+    return common;
   } catch {
     return undefined;
   }
+}
+
+// The main checkout a worktree belongs to: the folder its repo's `.git` is in.
+export function mainCheckoutOf(top: string): string | undefined {
+  const common = worktreeCommonDir(top);
+  return common && path.basename(common) === '.git' ? path.dirname(common) : undefined;
 }
 
 // The start of a small file git writes (a .git file, a worktree's gitdir
