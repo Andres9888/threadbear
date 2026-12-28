@@ -3017,7 +3017,8 @@ stops offering Agent Archive's thread search.
      search (28 Dec, "Stage 5, the Mac app" below).
    - Built: the iPhone does as the website (28 Dec, "Stage 5, the iPhone"
      below).
-   - Not yet: the line on Android.
+   - Built: the Android app shows them under "Inside threads", with the
+     line, and opens a thread at the message (28 Dec).
 6. **The setting for how long Convex keeps things**, and the cap.
 
 Left out of the first version: ranking by how close the words sit, and a

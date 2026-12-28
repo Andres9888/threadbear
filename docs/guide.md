@@ -176,6 +176,10 @@ looking** goes back through as many again. Scrolling, tapping, typing or closing
 that note stops it. New messages don't move you unless the end of the thread is
 on screen: **Go to latest** takes you there.
 
+Android has **Inside threads** as well, and opens a thread at the message in the
+same way. It looks back through about 2,000 messages before it stops, and
+**Load older** goes on from there.
+
 On the Mac, with the [Thread search](#experiments) experiment on, the search
 also looks inside this computer's threads. Under the threads that match by
 name, **Inside threads** lists those where your words were said, archived ones

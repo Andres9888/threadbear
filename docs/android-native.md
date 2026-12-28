@@ -64,6 +64,7 @@ what the iPhone has.
 | PhotoUpload, VideoPrep, VideoUpload | `PhotoUpload.kt`, `VideoPrep.kt` | 4, API 114 |
 | InboxMoves.swift, Tucks.swift | `InboxMoves.kt`, `Tucks.kt` | 5 |
 | ThreadSearch (Inbox.swift) | `Search.kt` | 5 |
+| open-at.ts, sections.ts (the website's: marked words, opening at a message) | `SearchWords.kt`, `OpenAt.kt`, drawn by the app's `FoundMessage.kt` | 28 Dec |
 | NotifyMode, AppModel's runner order and offline line | `Settings.kt` | 5 |
 | AppModel's StartingThread (new threads on their way) | `Starting.kt` | 5 |
 | PendingCommand.swift, PendingCommands.swift (a command sent and waited on, and its one watcher; shared/cases/pending-commands.json) | `PendingCommand.kt`, `PendingCommands.kt` | 6 |
@@ -241,8 +242,19 @@ The inbox's search is always showing. It matches titles, last replies, the
 librarian's search words and places in what the phone has, and after a 300 ms
 pause asks Convex once (`phone:search` with `everywhere`, from API 74) for
 threads with the words in a message, and archived ones past the newest 100.
-Each goes under the heading its own state gives (`ThreadSearch`); `ThreadAsk`
-asks, asks again when one moves, and says so when it couldn't. Rows swipe left
+One that matches by name goes under the heading its own state gives; the rest
+go last, under "Inside threads", with the line that has the words and when it
+was said (`ThreadSearch`, by the website's rules in docs/website.md, "Inside
+threads"). `ThreadAsk` asks, asks again when one moves, and says so when it
+couldn't. Tapping one with a line opens the thread at that message
+(`thread/{id}?m=<seq>&q=<words>`). `MessageFinder` reads back to it, ten pages
+at a time, and says so when it's gone or couldn't be loaded. Two things then
+stay apart: the `Arrival` moves the view to the message once, and is over when
+it's there or the reader touches anything; the mark (a bar beside it, a wash
+that fades, the words) goes by the message's number and never moves the view.
+Back from a while away, with more than a page of new messages since, a reader
+further up stays where they are: the ones between are read first
+(`MessageHistory.joined`). Rows swipe left
 to archive and right to hibernate (wake, a starred one that's asleep), and
 a long press has Star, Hibernate, Archive, Mark as read and Copy Thread ID.
 Archive and hibernate hide the row at once and wait for the runner
