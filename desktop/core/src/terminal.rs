@@ -5,16 +5,18 @@
 // is put at the prompt without ever being run. The GPUI app's terminal.rs and
 // terminal_element.rs draw it and hold the shells.
 use crate::inbox::ThreadSummary;
+use crate::projects::Project;
 use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------- which shell
 
-/// Which shell: the one shared home-folder shell, or a thread's own. Two kinds
-/// rather than one string, so no thread id (another runner's included) can
-/// ever name the home shell (Daybreak, 10 Nov).
+/// Which shell: the one shared home-folder shell, a project's own, or a
+/// thread's own. Kinds rather than one string, so no thread id (another
+/// runner's included) can ever name the home shell (Daybreak, 10 Nov).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TerminalKey {
     Home,
+    Project(String),
     Thread(String),
 }
 
@@ -22,18 +24,52 @@ impl std::fmt::Display for TerminalKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TerminalKey::Home => write!(f, "home"),
+            TerminalKey::Project(id) => write!(f, "project:{id}"),
             TerminalKey::Thread(id) => write!(f, "thread:{id}"),
         }
     }
 }
 
-/// Where a terminal runs: its key (the thread, or home) and folder, and what
-/// the panel says over it when its folder isn't the thread's.
+/// Where a terminal runs: its key (the thread, the project, or home) and
+/// folder, and what the panel says over it when its folder isn't theirs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub key: TerminalKey,
     pub cwd: String,
     pub note: Option<String>,
+}
+
+/// The shared home shell, with why it's that one when there's a reason.
+fn home_target(home: &str, note: Option<String>) -> Target {
+    Target {
+        key: TerminalKey::Home,
+        cwd: home.to_owned(),
+        note,
+    }
+}
+
+/// A project page's shell: the project's own, in the first of its folders
+/// that's here (#142: it was the home shell), or the home shell with a line
+/// saying why. An archived project has none, as an archived thread hasn't:
+/// archiving it stopped it.
+pub fn target_for_project(project: &Project, home: &str, is_dir: impl Fn(&str) -> bool) -> Target {
+    let home_shell = |why: &str| home_target(home, Some(why.to_owned()));
+    if project.archived {
+        return home_shell("This project is archived, so this terminal is in your home folder.");
+    }
+    let here = |folder: &&String| !folder.is_empty() && is_dir(folder.as_str());
+    if let Some(folder) = project.folders.iter().find(here) {
+        return Target {
+            key: TerminalKey::Project(project.id.clone()),
+            cwd: folder.clone(),
+            note: None,
+        };
+    }
+    home_shell(match project.folders.len() {
+        0 => "This project has no folder, so this terminal is in your home folder.",
+        1 => "This project's folder isn't on this Mac, so this terminal is in your home folder.",
+        _ => "None of this project's folders are on this Mac, so this terminal is in your home folder.",
+    })
 }
 
 /// `TerminalTarget.for`: a thread's own shell in its folder (its worktree when
@@ -48,11 +84,7 @@ pub fn target_for(
     runner: Option<&str>,
     is_dir: impl Fn(&str) -> bool,
 ) -> Target {
-    let home_shell = |note: Option<String>| Target {
-        key: TerminalKey::Home,
-        cwd: home.to_owned(),
-        note,
-    };
+    let home_shell = |note| home_target(home, note);
     let Some(thread) = thread else {
         return home_shell(None);
     };
@@ -94,7 +126,7 @@ pub fn archived<'a, T: std::borrow::Borrow<ThreadSummary>>(
                 .get(id)
                 .map(crate::inbox::summary)
                 .is_some_and(|t| !t.is_remote() && t.is_archived()),
-            TerminalKey::Home => false,
+            TerminalKey::Home | TerminalKey::Project(_) => false,
         })
         .cloned()
         .collect()
@@ -102,7 +134,8 @@ pub fn archived<'a, T: std::borrow::Borrow<ThreadSummary>>(
 
 /// Which of `keys` are thread shells whose thread isn't in `keeping`: the
 /// runner's full list came back (on connecting) without it, so it was deleted
-/// while the app wasn't listening (`Terminals.gone`). The home shell stays.
+/// while the app wasn't listening (`Terminals.gone`). The home shell stays,
+/// and so do projects', which aren't in a list of threads.
 pub fn gone<'a>(
     keys: impl IntoIterator<Item = &'a TerminalKey>,
     keeping: &HashSet<&str>,
@@ -113,13 +146,50 @@ pub fn gone<'a>(
         .collect()
 }
 
+/// Which of `keys` are project shells to stop, going by the runner's list of
+/// projects: one that's archived there, or, when the list is `whole`
+/// (`Project::is_whole_list`), that isn't in it any more (deleted, or merged
+/// into another).
+pub fn finished_projects<'a>(
+    keys: impl IntoIterator<Item = &'a TerminalKey>,
+    projects: &[Project],
+    whole: bool,
+) -> Vec<TerminalKey> {
+    keys.into_iter()
+        .filter(|key| match key {
+            TerminalKey::Project(id) => projects
+                .iter()
+                .find(|p| p.id == *id)
+                .map_or(whole, |p| p.archived),
+            TerminalKey::Home | TerminalKey::Thread(_) => false,
+        })
+        .cloned()
+        .collect()
+}
+
+/// Where New Shell starts a project's next one: the project's folder as it is
+/// now, or the last shell's when it has none here any more. Its folders can
+/// change while a shell runs.
+pub fn next_project_shell(
+    last: &Target,
+    project: Option<&Project>,
+    home: &str,
+    is_dir: impl Fn(&str) -> bool,
+) -> Target {
+    project
+        .map(|project| target_for_project(project, home, is_dir))
+        .filter(|now| now.key == last.key)
+        .unwrap_or_else(|| last.clone())
+}
+
 /// Whether a shell block in `block_thread`'s transcript may put its command in
 /// the Terminal (`canPutInTerminal(from:)`): only when that thread is the one
 /// the main panel shows, so the Terminal panel is its shell, in front of Mike,
 /// and its shell is in its own folder on this Mac. Asked of the thread the
 /// block is in, never the selection alone: a block in another runner's thread
 /// open in a panel of its own got a play icon from a local thread being
-/// selected, then pasted into that thread's shell (Daybreak, 10 Nov).
+/// selected, then pasted into that thread's shell (Daybreak, 10 Nov). Never
+/// a project's shell either: a thread's worktree can be another folder.
 pub fn can_put(block_thread: Option<&str>, selected: Option<&str>, target: &Target) -> bool {
     match (block_thread, selected) {
         (Some(block), Some(selected)) => {
@@ -1163,6 +1233,122 @@ mod tests {
         assert!(target.note.unwrap().contains("isn't on this Mac any more"));
     }
 
+    fn project(id: &str, folders: &[&str]) -> Project {
+        Project {
+            id: id.into(),
+            folders: folders.iter().map(|f| (*f).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_projects_page_gets_its_own_shell_in_its_first_folder_here() {
+        let p = project("p1", &["/work/other-mac", "/work/app", "/work/site"]);
+        assert_eq!(
+            target_for_project(&p, "/Users/me", |f| f != "/work/other-mac"),
+            Target {
+                key: TerminalKey::Project("p1".into()),
+                cwd: "/work/app".into(),
+                note: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_project_with_no_folder_here_gets_the_home_shell_and_says_why() {
+        let note = |p: &Project, here: bool| {
+            let target = target_for_project(p, "/Users/me", |_| here);
+            assert_eq!(target.key, TerminalKey::Home);
+            assert_eq!(target.cwd, "/Users/me");
+            target.note.unwrap()
+        };
+        assert_eq!(
+            note(&project("p1", &["/work/app"]), false),
+            "This project's folder isn't on this Mac, so this terminal is in your home folder."
+        );
+        assert!(note(&project("p1", &["/a", "/b"]), false).starts_with("None of this project's"));
+        assert!(note(&project("p1", &[]), true).contains("has no folder"));
+        // Its shell stopped as it was archived, so its page doesn't start one.
+        let mut archived = project("p1", &["/work/app"]);
+        archived.archived = true;
+        assert!(note(&archived, true).contains("archived"));
+    }
+
+    #[test]
+    fn archived_and_missing_projects_stop_their_shells() {
+        let mut archived_project = project("old", &["/x"]);
+        archived_project.archived = true;
+        let projects = [project("p1", &["/x"]), archived_project];
+        let keys = [
+            TerminalKey::Home,
+            TerminalKey::Thread("gone".into()),
+            TerminalKey::Project("p1".into()),
+            TerminalKey::Project("old".into()),
+            TerminalKey::Project("gone".into()),
+        ];
+        assert_eq!(
+            finished_projects(&keys, &projects, true),
+            vec![
+                TerminalKey::Project("old".into()),
+                TerminalKey::Project("gone".into())
+            ]
+        );
+        // The list of threads says nothing about a project's shell, even one
+        // with a thread's id.
+        assert_eq!(
+            gone(&keys, &HashSet::new()),
+            vec![TerminalKey::Thread("gone".into())]
+        );
+        assert!(archived(&keys, &HashMap::<String, ThreadSummary>::new()).is_empty());
+    }
+
+    // The runner answers with no projects when it can't read its file, and
+    // one that won't read is left out of the list: neither stops a shell.
+    #[test]
+    fn a_projects_list_with_gaps_only_stops_the_archived_ones() {
+        let keys = [
+            TerminalKey::Project("p1".into()),
+            TerminalKey::Project("p2".into()),
+            TerminalKey::Project("old".into()),
+        ];
+        let stopped = |list: serde_json::Value| {
+            let read = Project::list(&list);
+            finished_projects(&keys, &read, Project::is_whole_list(&list, &read))
+        };
+        let named = |id: &str| serde_json::json!({ "id": id, "title": id });
+        let old = serde_json::json!({ "id": "old", "title": "Old", "archived": true });
+        let old_only = vec![TerminalKey::Project("old".into())];
+        assert!(stopped(serde_json::json!([])).is_empty());
+        assert!(stopped(serde_json::Value::Null).is_empty());
+        assert_eq!(
+            stopped(serde_json::json!([named("p1"), old, { "title": 4 }])),
+            old_only
+        );
+        assert_eq!(
+            stopped(serde_json::json!([named("p1"), old])),
+            [vec![TerminalKey::Project("p2".into())], old_only].concat()
+        );
+    }
+
+    #[test]
+    fn new_shell_goes_where_the_project_is_now() {
+        let last = Target {
+            key: TerminalKey::Project("p1".into()),
+            cwd: "/a".into(),
+            note: None,
+        };
+        let next = |project: Option<&Project>, here: &[&str]| {
+            next_project_shell(&last, project, "/Users/me", |f| here.contains(&f)).cwd
+        };
+        // /a is still on the disk, but no longer the project's.
+        assert_eq!(next(Some(&project("p1", &["/b"])), &["/a", "/b"]), "/b");
+        assert_eq!(next(Some(&project("p1", &["/a", "/b"])), &["/b"]), "/b");
+        // Nowhere to go instead: where the last one was.
+        assert_eq!(next(Some(&project("p1", &["/c"])), &["/a"]), "/a");
+        assert_eq!(next(Some(&project("p1", &[])), &["/a"]), "/a");
+        assert_eq!(next(None, &["/a"]), "/a");
+    }
+
     #[test]
     fn only_this_macs_archived_threads_stop_their_shells() {
         let mut threads = HashMap::new();
@@ -1213,6 +1399,13 @@ mod tests {
             note: Some("This thread runs on Mac mini…".into()),
         };
         assert!(!can_put(Some("t1"), Some("t1"), &home));
+        // A thread open behind a project's page, or one with the same id.
+        let projects = Target {
+            key: TerminalKey::Project("t1".into()),
+            cwd: "/w".into(),
+            note: None,
+        };
+        assert!(!can_put(Some("t1"), Some("t1"), &projects));
     }
 
     #[test]

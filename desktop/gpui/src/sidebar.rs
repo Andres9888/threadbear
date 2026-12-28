@@ -2446,7 +2446,7 @@ impl Threadbear {
                     this.load_librarian(cx);
                     this.all_projects = crate::app::project_list(&v["projects"]);
                     this.sidebar.projects = project_briefs(&v["projects"]);
-                    this.receive_projects(&v["projects"]);
+                    this.receive_projects(&v["projects"], cx);
                     cx.notify();
                 })
                 .ok();

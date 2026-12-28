@@ -3972,6 +3972,16 @@ async function dispatch(client, method, p) {
       }
       return { thread: t.summary };
     }
+    case 'mock.project': {
+      // A project (by `title`) changed on the runner: `folders` gives it
+      // real ones (temp folders the spec made, as the demo projects' are
+      // on nobody's machine), `archived` puts it away and `deleted` takes
+      // it out, as another app or its agent would.
+      const project = projects.find((x) => x.title === p.title);
+      if (!project) throw rpcError(-32602, `No project "${p.title}"`);
+      if (p.deleted) return projectRequest('projects.delete', { projectId: project.id });
+      return projectRequest('projects.update', { projectId: project.id, folders: p.folders, archived: p.archived });
+    }
     case 'mock.background': {
       // What a thread's CLI is running in the background, as the real
       // runner reports it between turns: `tasks` is the summary's

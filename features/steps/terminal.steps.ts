@@ -10,13 +10,13 @@ import { okValue, type Dump } from '../support/driver.ts';
 import { tempFolder } from '../support/temp.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-/** Each scenario's folders, by thread id, the threads' ids by title, and what it noted. */
-const scenario = new WeakMap<ThreadbearWorld, { folders: Map<string, string>; ids: Map<string, string>; width?: number; cols?: number }>();
+/** Each scenario's folders, by thread id (a project's by its title), the threads' ids by title, and what it noted. */
+const scenario = new WeakMap<ThreadbearWorld, { folders: Map<string, string>; projects: Map<string, string>; ids: Map<string, string>; width?: number; cols?: number }>();
 
 function state(world: ThreadbearWorld) {
   let s = scenario.get(world);
   if (!s) {
-    s = { folders: new Map(), ids: new Map() };
+    s = { folders: new Map(), projects: new Map(), ids: new Map() };
     scenario.set(world, s);
   }
   return s;
@@ -51,6 +51,41 @@ Given('the thread {string} works in a folder of its own', async function (this: 
   state(this).folders.set(thread.id, folder);
   state(this).ids.set(title, thread.id);
   await this.app.do({ cmd: 'mock', method: 'terminal', params: { threadId: thread.id, cwd: folder } });
+});
+
+// Two folders, the first on no machine, as a project shared with another
+// Mac's has: the shell goes in the first one that's here.
+Given('the project {string} has a folder of its own', async function (this: ThreadbearWorld, title: string) {
+  const folder = tempFolder('tb-terminal-');
+  state(this).projects.set(title, folder);
+  await this.app.do({ cmd: 'mock', method: 'project', params: { title, folders: ['/nowhere/on-another-mac', folder] } });
+});
+
+When('the project {string} moves to another folder', async function (this: ThreadbearWorld, title: string) {
+  const folder = tempFolder('tb-terminal-');
+  state(this).projects.set(title, folder);
+  await this.app.do({ cmd: 'mock', method: 'project', params: { title, folders: [folder] } });
+  await this.until('the Terminal in the new folder', (d) => d.terminal?.cwd === folder);
+});
+
+// Where the shell itself was started, not where the panel says one would be.
+Then('the shell of the project {string} is running in the folder it has now', async function (this: ThreadbearWorld, title: string) {
+  const folder = state(this).projects.get(title);
+  await this.until(`the project's shell running in ${folder}`, (d) => d.terminal?.shells?.some((s: string) => s.startsWith('project:') && s.endsWith(` running in ${folder}`)));
+});
+
+When('the project {string} is archived', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'mock', method: 'project', params: { title, archived: true } });
+});
+
+When('the project {string} is deleted', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'mock', method: 'project', params: { title, deleted: true } });
+});
+
+Then('the Terminal is showing a shell in the folder of the project {string}', async function (this: ThreadbearWorld, title: string) {
+  const folder = state(this).projects.get(title);
+  assert.ok(folder, `the project "${title}" wasn't given a folder`);
+  await this.until(`a shell running in ${folder}`, (d) => d.terminal?.shown && d.terminal.shell === 'running' && d.terminal.cwd === folder && !d.terminal.note);
 });
 
 When('I press ⌘J', async function (this: ThreadbearWorld) {
@@ -240,6 +275,10 @@ Then('the Terminal offers to start a shell', async function (this: ThreadbearWor
 Then('no shell is running', async function (this: ThreadbearWorld) {
   const d = await this.app.dump();
   assert.deepEqual(d.terminal?.shells ?? [], []);
+});
+
+Then('no shell is left running', async function (this: ThreadbearWorld) {
+  await this.until('no shells', (d) => (d.terminal?.shells ?? []).length === 0);
 });
 
 Then('{int} shell(s) is/are running', async function (this: ThreadbearWorld, count: number) {

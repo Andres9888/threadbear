@@ -1453,7 +1453,7 @@ impl Threadbear {
                     self.sidebar.project_icons = crate::sidebar::project_icons(&params["projects"]);
                     self.sidebar.projects = crate::sidebar::project_briefs(&params["projects"]);
                     self.all_projects = project_list(&params["projects"]);
-                    self.receive_projects(&params["projects"]);
+                    self.receive_projects(&params["projects"], cx);
                     self.side.update(cx, |side, cx| {
                         side.projects_updated(&params["projects"], cx)
                     });

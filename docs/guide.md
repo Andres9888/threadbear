@@ -1641,6 +1641,14 @@ stops when the thread is archived or deleted, and they all stop when you
 quit Threadbear. The Terminal is a panel like the others: drag it
 beside the thread, into a tab, or out into a window of its own.
 
+A project's page has a shell of its own too, started in the project's
+folder, or in the first of its folders that's on this Mac when it has
+several. It keeps running while you look at a thread or another project.
+When none of them is here, or the project has no folder or is archived,
+you get the shell in your home folder, with a line saying why. A
+project's shell stops when you archive or delete the project, or merge
+it into another.
+
 ⌘-click a web address, a file path or a labelled link printed in the
 Terminal to open it (Ctrl-click on Windows and Linux). Programs and links
 that start another app ask first, as they do elsewhere in Threadbear.

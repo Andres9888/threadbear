@@ -168,9 +168,12 @@ impl Threadbear {
     // ---- The list ----
 
     /// `projects.list`'s or `projects.updated`'s list. A page whose project
-    /// was merged or deleted has nothing to show, so it closes.
-    pub(crate) fn receive_projects(&mut self, value: &Value) {
+    /// was merged or deleted has nothing to show, so it closes, and its
+    /// Terminal's shell stops.
+    pub(crate) fn receive_projects(&mut self, value: &Value, cx: &mut Context<Self>) {
         self.projects.list = Project::list(value);
+        let whole = Project::is_whole_list(value, &self.projects.list);
+        crate::terminal::projects_loaded(&self.projects.list, whole, cx);
         if self
             .projects
             .editing

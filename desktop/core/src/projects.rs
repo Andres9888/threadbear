@@ -195,6 +195,14 @@ impl Project {
             .collect()
     }
 
+    /// Whether `read` is every project there is: a list with some in it, all
+    /// of which read. An empty one can be a runner that couldn't read its
+    /// file, so only then does a project not in it mean it's gone
+    /// (`ThreadList::apply` is the same).
+    pub fn is_whole_list(v: &Value, read: &[Project]) -> bool {
+        !read.is_empty() && v.as_array().is_some_and(|all| all.len() == read.len())
+    }
+
     /// The tile's letter when there's no icon to draw (`ProjectMark.letter`).
     pub fn letter(&self) -> String {
         crate::sidebar::project_letter(&self.title)

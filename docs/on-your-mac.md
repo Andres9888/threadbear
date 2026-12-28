@@ -283,9 +283,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   release this Mac runs (`runner/scripts/link-tb.sh`; it leaves a `tb` that
   isn't its own alone, and `install-runner.sh --uninstall` removes it).
 - **Shells, when you open the Terminal (⌘J):** the app starts your login
-  shell (`$SHELL`, else zsh) in a pseudo-terminal, one per thread you open
-  it on, in that thread's folder. They're its own child processes: a
-  thread's shell stops when the thread is archived or deleted, and all of
+  shell (`$SHELL`, else zsh) in a pseudo-terminal, one per thread or
+  project's page you open it on, in that thread's or project's folder.
+  They're its own child processes: a thread's or project's shell stops when
+  the thread or project is archived or deleted, and all of
   them stop when the app quits (`desktop/gpui/src/terminal.rs`). It starts each
   as `/usr/bin/env -u THREADBEAR_THREAD_ID ... $SHELL -l` so it never
   inherits a thread's id, with a reader thread per shell; program output cannot read or write the clipboard (OSC 52 is ignored). Copying a selection still works. Clicking a Terminal
