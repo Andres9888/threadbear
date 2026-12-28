@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
+import { patientConnects } from '../../src/network-cause.ts';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, ARRIVING_RETRY_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, indexPartTimeoutMs, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import { CloudArrivals } from '../../src/cloud-arrivals.ts';
@@ -685,6 +687,33 @@ test('the poster keeps safe network cause codes and never retries a failed save'
     return true;
   });
   assert.equal(attempts, 1);
+});
+
+// Ben Whitney's Mac, 27 Dec 2026: Node gives a host's first address 500 ms, on
+// a timer in the runner's own loop, so a longer stall dropped a good connect
+// for an address the computer couldn't reach. The stall has to start in the
+// same step as the connect: a loopback one is through by the next.
+test("a stalled runner doesn't drop a good address for one it can't reach", async () => {
+  const before = net.getDefaultAutoSelectFamilyAttemptTimeout();
+  const server = net.createServer((s) => s.end());
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as net.AddressInfo;
+  const lookup = ((_host: string, _opts: unknown, cb: (e: null, all: { address: string; family: number }[]) => void) => {
+    cb(null, [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }]);
+    const from = Date.now();
+    while (Date.now() - from < 700);
+  }) as net.LookupFunction;
+  try {
+    patientConnects();
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect({ host: 'two-addresses.test', port, lookup, autoSelectFamily: true });
+      socket.once('connect', () => { socket.destroy(); resolve(); });
+      socket.once('error', reject);
+    });
+  } finally {
+    net.setDefaultAutoSelectFamilyAttemptTimeout(before);
+    server.close();
+  }
 });
 
 test('the poster reports aggregate network codes, with bounded traversal and no arbitrary cause text', async () => {

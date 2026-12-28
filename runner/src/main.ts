@@ -8,6 +8,7 @@ import './win32-hide.ts';
 // Before any patch can run: patch trust reads files through its own copy of
 // node:fs, taken here (trusted-fs.ts, Daybreak 220).
 import './trusted-fs.ts';
+import { patientConnects } from './network-cause.ts';
 import { onYearToken, useYearTokenHome } from './year-token.ts';
 import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
@@ -168,6 +169,7 @@ export const REPORTS_LISTENING = true;
 const SAVE_HOLDS_SPAWNS = "this box's save holds it, so nothing starts until the backend says it may run again.";
 
 async function main(): Promise<void> {
+  patientConnects();
   // Windows: nothing the runner starts (a CLI, a patch's command, a hook,
   // npm's cmd.exe) runs a program from the folder it's in by name, as cmd.exe
   // otherwise does before PATH (a node.exe beside a package.json would run
