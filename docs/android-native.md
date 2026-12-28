@@ -262,15 +262,19 @@ view.
 - One thing scrolls it at a time: the app going somewhere (the message, the
   end), or the reader by any means (a finger, a wheel, keys, TalkBack). Each
   ends the one before. The list's nested scroll hears every scroll but the
-  app's own, so any that comes that way is the reader's. A tap, typing or
-  leaving ends the arrival too.
+  app's own, so any that comes that way is the reader's, until it stops and no
+  finger is on the list: a finger held still counts too (a fling caught, words
+  being picked out). A tap, typing or leaving ends the arrival too.
 - It keeps up with new messages until the reader scrolls away from the end
   (more than 40 dp), and then not until they scroll back there, tap Go to
   latest, send something, or arrive at a message with the end on screen. The
-  end coming to them, because a turn folded, isn't that.
+  end coming to them, because a turn folded, isn't that. Only something new at
+  the end is scrolled to, not older pages or a turn that folds.
 - Otherwise the rows they stopped at stay where they are, whatever changes
   around them: the lowest that's still there, or else the "Worked for" line
-  that has its message. Rows that change under a finger are left alone.
+  that has its message. Rows that change under a finger are left alone. Turned
+  round in mid-scroll, or brought back after the phone closed the app, the
+  place is wherever the list is as the next change comes.
 
 Back from a while away, with more than a page of new messages since, a reader
 further up keeps their place: the ones between are read first and put in at

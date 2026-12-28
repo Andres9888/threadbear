@@ -3,6 +3,9 @@ package com.mikerosoft.threadbear.android.ui
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.unit.Density
@@ -29,6 +32,8 @@ class TranscriptList(private val state: LazyListState, private val density: Dens
     var top = 0f
     var height = 0f
     var pads = PaddingValues(0.dp)
+    /** A finger's on it. It may scroll nothing: catching a fling and holding still, or picking out words. */
+    var held by mutableStateOf(false)
 
     override val atEnd get() = ThreadScroll.isAtEnd(below())
 
@@ -49,7 +54,15 @@ class TranscriptList(private val state: LazyListState, private val density: Dens
         if (animated) state.animateScrollToItem(0) else state.scrollToItem(0)
     }
 
-    override suspend fun rest() { snapshotFlow { state.isScrollInProgress }.first { !it } }
+    override suspend fun rest() {
+        // Between a finger's drag and its fling nothing scrolls it for an instant.
+        do {
+            snapshotFlow { theirs }.first { !it }
+            withFrameNanos { }
+        } while (theirs)
+    }
+
+    private val theirs get() = held || state.isScrollInProgress
 
     /** Till it's still, or there's no more room to scroll. */
     override suspend fun goToFound(row: () -> FoundRow?): Boolean {

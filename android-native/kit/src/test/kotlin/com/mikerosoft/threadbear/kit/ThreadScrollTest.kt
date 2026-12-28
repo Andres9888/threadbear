@@ -31,7 +31,8 @@ class ThreadScrollTest {
         /** What the way to the found message does. */
         var way: suspend () -> Boolean = { true }
         override fun put(row: Int, up: Int) { did += "put $row $up" }
-        override suspend fun goToEnd(animated: Boolean) { did += "end"; atEnd = true }
+        var toEnd = CompletableDeferred(Unit)
+        override suspend fun goToEnd(animated: Boolean) { did += if (animated) "end" else "jump"; toEnd.await(); atEnd = true }
         override suspend fun goToFound(row: () -> FoundRow?): Boolean { did += "found"; return way() }
         override suspend fun rest() { resting.await() }
 
@@ -51,6 +52,9 @@ class ThreadScrollTest {
             atEnd = end; seen = on.map { SeenRow("i:${it.first}", it.second) }
             resting.complete(Unit); test.runCurrent()
         }
+        /** A finger down on it, till [resting] is done. */
+        fun holds() { resting = CompletableDeferred(); scroll.touched(); scroll.held(); test.runCurrent() }
+        fun letsGo() { resting.complete(Unit); test.runCurrent() }
         fun took() = did.toList().also { did.clear() }
         private fun m(seq: Int) = PhoneMessage(seq, if (seq % 2 == 0) Role.ASSISTANT else Role.USER, "m$seq", at = T0, turn = "t")
     }
@@ -66,6 +70,12 @@ class ThreadScrollTest {
         phone.scrolls(end = false, 299 to 40, 298 to 200)
         phone.rows(298, 299, 300, 301)
         assertEquals(listOf("put 3 40"), phone.took(), "the row they stopped at stays there")
+        // On again, and what comes meanwhile doesn't take them back to it.
+        phone.resting = CompletableDeferred()
+        phone.scroll.scrolled(); runCurrent()
+        phone.rows(297, 298, 299, 300, 301)
+        assertEquals(emptyList(), phone.took())
+        phone.letsGo()
         phone.scrolls(end = true)
         assertTrue(phone.scroll.follows)
         phone.rows(298, 299, 300, 301, 302)
@@ -73,7 +83,7 @@ class ThreadScrollTest {
         phone.scrolls(end = false, 299 to 40)
         phone.scroll.toEnd(); runCurrent()
         phone.rows(298, 299, 300, 301, 302, 303)
-        assertEquals(listOf("end", "end"), phone.took(), "sent, or asked for the latest")
+        assertEquals(listOf("jump", "end"), phone.took(), "sent, or asked for the latest")
     }
 
     /** The thread says it's idle before its last reply comes: the turn folds, and all that's left is on screen. */
@@ -124,6 +134,65 @@ class ThreadScrollTest {
         assertEquals(listOf("end"), phone.took())
     }
 
+    /** Holding still after a fling, or picking out words. */
+    @Test fun nothingMovesUnderAFingerThatScrollsNothing() = runTest {
+        val phone = open()
+        phone.rows(1, 2, 3)
+        phone.took()
+        phone.holds()
+        assertTrue(phone.reader.scrolling.value, "no pages go in either")
+        phone.rows(1, 2, 3, 4)
+        assertEquals(emptyList(), phone.took())
+        phone.letsGo()
+        assertFalse(phone.reader.scrolling.value)
+        assertEquals(listOf("end"), phone.took(), "then it catches up")
+        phone.holds(); phone.letsGo()
+        assertEquals(emptyList(), phone.took(), "a tap moves nothing")
+        // Further up, and the end came to them meanwhile: still not keeping up, and it stays where it is now.
+        phone.scrolls(end = false, 3 to 40)
+        phone.holds()
+        phone.rows(1, listOf(2, 3), 4)
+        phone.atEnd = true; phone.seen = listOf(SeenRow("w:2", 60))
+        phone.letsGo()
+        assertFalse(phone.scroll.follows)
+        phone.rows(1, listOf(2, 3), 4, 5)
+        assertEquals(listOf("put 3 60"), phone.took())
+        // One that goes on to scroll is a scroll, till it's gone.
+        phone.holds()
+        phone.scroll.scrolled(); runCurrent()
+        phone.letsGo()
+        assertTrue(phone.scroll.follows)
+    }
+
+    @Test fun onlyWhatsNewAtTheEndIsScrolledTo() = runTest {
+        val phone = open()
+        phone.rows(3, 4, 5, 6)
+        phone.took()
+        phone.rows(1, 2, 3, 4, 5, 6)
+        phone.rows(1, listOf(2, 3, 4, 5), 6)
+        assertEquals(emptyList(), phone.took(), "older ones, or a fold")
+        phone.rows(1, listOf(2, 3, 4, 5), 6, 7)
+        assertEquals(listOf("end"), phone.took())
+        phone.scroll.changed(listOf(Row("card"), Row("l:0"), Row("i:7", ThreadItem.Message(PhoneMessage(7, Role.USER, "m7", at = T0, turn = "t"))))); runCurrent()
+        assertEquals(listOf("end"), phone.took(), "one on its way")
+    }
+
+    @Test fun aJumpToTheEndIsntSlowedByWhatLandsMeanwhile() = runTest {
+        val phone = open()
+        phone.rows(1, 2, 3)
+        phone.scrolls(end = false, 1 to 5)
+        phone.took()
+        phone.toEnd = CompletableDeferred()
+        phone.scroll.toEnd(); runCurrent()
+        phone.rows(0, 1, 2, 3)
+        assertEquals(listOf("jump"), phone.took())
+        phone.rows(0, 1, 2, 3, 4)
+        assertEquals(listOf("jump"), phone.took(), "again, for the new one")
+        phone.toEnd.complete(Unit); runCurrent()
+        phone.rows(0, 1, 2, 3, 4, 5)
+        assertEquals(listOf("end"), phone.took())
+    }
+
     // One thing scrolls it at a time
 
     @Test fun aReaderWhoScrollsStopsTheAppsOwnScrolling() = runTest {
@@ -152,7 +221,7 @@ class ThreadScrollTest {
         phone.resting.complete(Unit); runCurrent()
         assertTrue(phone.scroll.follows)
         assertFalse(phone.reader.scrolling.value)
-        assertEquals(listOf("end"), phone.took())
+        assertEquals(listOf("jump"), phone.took())
     }
 
     /** The list was taken by something the screen didn't hear of. */
@@ -175,6 +244,66 @@ class ThreadScrollTest {
         turned.on()
         turned.scroll.looking(turned.reader.find.value); runCurrent()
         assertEquals(FindState.THERE, turned.reader.find.value)
+    }
+
+    @Test fun aScreenThatGoesTakesOnlyItsOwnList() = runTest {
+        val old = open()
+        val new = Screen(this)
+        old.scroll.attach(new, backgroundScope)
+        old.scroll.detach(old)
+        old.scroll.toEnd(); runCurrent()
+        assertEquals(listOf("jump"), new.took(), "the new one is there before the old one goes")
+        old.scroll.detach(new)
+        old.scroll.toEnd(); runCurrent()
+        assertEquals(emptyList(), old.took() + new.took())
+        old.scroll.attach(new, backgroundScope); runCurrent()
+        assertEquals(listOf("jump"), new.took(), "what was asked for with no list there")
+        assertTrue(old.scroll.follows)
+    }
+
+    /** Turned round in mid-scroll, or in a new process, nobody saw where they stopped: it's where the list is when something changes. */
+    @Test fun aPlaceNobodySawIsTakenBeforeTheFirstChange() = runTest {
+        val phone = open()
+        phone.rows(1, 2, 3)
+        phone.took()
+        phone.resting = CompletableDeferred()
+        phone.scroll.scrolled(); runCurrent()
+        phone.atEnd = false; phone.seen = listOf(SeenRow("i:2", 30))
+        phone.on()
+        assertFalse(phone.scroll.follows)
+        assertFalse(phone.reader.scrolling.value)
+        // The old screen's scroll went with it, and doesn't say it stopped here.
+        phone.letsGo()
+        phone.seen = listOf(SeenRow("i:3", 10))
+        phone.rows(1, listOf(2, 3), 4)
+        assertEquals(listOf("put 2 10"), phone.took(), "the line that has it now")
+        phone.seen = listOf(SeenRow("i:1", 70))
+        phone.rows(1, listOf(2, 3), 4, 5)
+        assertEquals(listOf("put 3 10"), phone.took(), "and kept from then on")
+        // The same for a scroll that ends as the message is looked for again.
+        phone.resting = CompletableDeferred()
+        phone.scroll.scrolled(); runCurrent()
+        phone.scroll.looking(FindState.FINDING); runCurrent()
+        phone.rows(1, listOf(2, 3), 4, 5, 6)
+        assertEquals(listOf("put 5 70"), phone.took())
+    }
+
+    @Test fun aCardThatFillsTheScreenStaysPut() = runTest {
+        val phone = open()
+        phone.rows(1, 2)
+        phone.resting = CompletableDeferred()
+        phone.scroll.scrolled(); runCurrent()
+        phone.atEnd = false; phone.seen = listOf(SeenRow("card", -200))
+        phone.letsGo(); phone.took()
+        phone.rows(1, 2, 3)
+        assertEquals(listOf("put 0 -200"), phone.took())
+        // With a message on screen it's that one: what comes in goes in between them.
+        phone.resting = CompletableDeferred()
+        phone.scroll.scrolled(); runCurrent()
+        phone.seen = listOf(SeenRow("card", -200), SeenRow("i:3", 90))
+        phone.letsGo()
+        phone.rows(1, 2, 3, 4)
+        assertEquals(listOf("put 2 90"), phone.took())
     }
 
     // Opened at a message

@@ -4,6 +4,8 @@ import androidx.activity.compose.LocalActivity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -453,7 +455,8 @@ private sealed class Row_ : ThreadRow {
     data class Pinned(val image: MessageImage) : Row_() { override val key get() = "p:${image.seq}:${image.url}" }
     data class Waiting(val send: WaitingSend, val says: Boolean) : Row_() { override val key get() = "w:${send.commandId}" }
     data class Local(val send: LocalSend) : Row_() { override val key get() = "l:${send.key}" }
-    data object Card : Row_() { override val key get() = "card" }
+    /** What's asked at the end of the thread, by which question it is. */
+    data class Card(val approval: String?, val asks: Double?) : Row_() { override val key get() = "card" }
     data object Earlier : Row_() { override val key get() = "earlier" }
 }
 
@@ -480,7 +483,7 @@ private fun Transcript(
     val found = remember(at) { at?.let(::FoundMark) }
     val list = remember(state, density, found) { TranscriptList(state, density, found) }
     val coming = rememberCoroutineScope()
-    DisposableEffect(list) { scroll.attach(list, coming); onDispose { } }
+    DisposableEffect(list) { scroll.attach(list, coming); onDispose { scroll.detach(list) } }
     val atEnd by remember(list) { derivedStateOf { list.atEnd } }
     val page by vm.page.collectAsStateWithLifecycle()
     LaunchedEffect(page) { page?.let { reader.takeLive(it, further = !scroll.follows) } }
@@ -562,9 +565,10 @@ private fun Transcript(
         }
     }
 
-    val rows = remember(items, shown, pendingLocals, canLoadMore, pins) {
+    val card = Row_.Card(thread.pendingApproval?.id, thread.asksSeq)
+    val rows = remember(items, shown, pendingLocals, canLoadMore, pins, card) {
         buildList {
-            add(Row_.Card)
+            add(card)
             pendingLocals.reversed().forEach { add(Row_.Local(it)) }
             shown.reversed().forEachIndexed { i, s -> add(Row_.Waiting(s, says = i == 0)) }
             pins.trailing.reversed().forEach { add(Row_.Pinned(it)) }
@@ -584,6 +588,20 @@ private fun Transcript(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (available.y != 0f) scroll.scrolled()
                 return Offset.Zero
+            }
+        }
+    }
+    val holds = remember(list, scroll) {
+        Modifier.pointerInput(list) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                list.held = true
+                scroll.held()
+                try {
+                    while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) Unit
+                } finally {
+                    list.held = false
+                }
             }
         }
     }
@@ -624,13 +642,13 @@ private fun Transcript(
             LazyColumn(
                 state = state,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize().nestedScroll(hears).onGloballyPositioned { list.top = it.positionInWindow().y; list.height = it.size.height.toFloat() },
+                modifier = Modifier.fillMaxSize().then(holds).nestedScroll(hears).onGloballyPositioned { list.top = it.positionInWindow().y; list.height = it.size.height.toFloat() },
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = inner.calculateTopPadding() + 8.dp, bottom = inner.calculateBottomPadding() + 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
             ) {
                 items(rows, key = { it.key }) { row ->
                     when (row) {
-                        Row_.Card -> StatusCard(vm, thread, messages, pendingLocals.isEmpty() && shown.isEmpty(), h != null, leave)
+                        is Row_.Card -> StatusCard(vm, thread, messages, pendingLocals.isEmpty() && shown.isEmpty(), h != null, leave)
                         is Row_.Local -> WaitingMessageView(row.send.text, null, offline, says = true, cancelling = false, cancel = null)
                         is Row_.Waiting -> WaitingMessageView(
                             WaitingSends.mirrored(row.send), row.send, offline, says = row.says,
