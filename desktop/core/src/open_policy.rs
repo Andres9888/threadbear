@@ -2070,6 +2070,20 @@ fn open_without_waiting(real: &Path) -> std::io::Result<std::fs::File> {
     options.open(real)
 }
 
+/// What the error bar says for a link `link_kind` refused. One with a hidden
+/// character reads as a plain path or address, so it's marked where it sits
+/// (`[U+200C]`). It's never cleaned and opened.
+pub fn link_refusal(url: &str, limit: usize) -> String {
+    if hides_in_name(url) {
+        format!(
+            "Threadbear didn't open that link, as it has a hidden character in it: {}",
+            shown(&visible(url), limit)
+        )
+    } else {
+        format!("Threadbear couldn't open that link: {}", shown(url, limit))
+    }
+}
+
 /// A link shown in a refusal: long ones cut in the middle (`LinkPolicy.shown`).
 /// Never in a question about opening one, which shows it whole.
 pub fn shown(url: &str, limit: usize) -> String {
@@ -2122,6 +2136,19 @@ pub fn is_own_scheme(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_link_shows_its_hidden_character() {
+        let said = link_refusal("\u{200C}/Users/a/review.html", 300);
+        assert!(said.contains("hidden character"), "{said}");
+        assert!(said.contains("[U+200C]/Users/a/review.html"), "{said}");
+        // A blank filler, which only a file's name is refused for.
+        let blank = link_refusal("/Users/a/\u{3164}review.html", 300);
+        assert!(blank.contains("[U+3164]review.html"), "{blank}");
+        let plain = link_refusal("http://exa mple.com", 300);
+        assert!(!plain.contains("hidden"), "{plain}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn media_versions_catch_same_length_writes_with_restored_mtime_and_replacements() {

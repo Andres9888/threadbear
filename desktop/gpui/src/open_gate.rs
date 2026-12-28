@@ -95,7 +95,7 @@ pub(crate) fn open_web(url: &str, cx: &mut App) -> bool {
             refuse(
                 format!(
                     "That isn't a web address, so Threadbear didn't open it: {}",
-                    policy::shown(url, 300)
+                    policy::shown(&policy::visible(url), 300)
                 ),
                 cx,
             );
@@ -160,13 +160,7 @@ pub(crate) fn open_link(url: &str, origin: Origin, cwd: &str, cx: &mut App) {
             ),
         },
         LinkKind::Ask(other) => open_other(&other, cx),
-        LinkKind::Refuse => refuse(
-            format!(
-                "Threadbear couldn't open that link: {}",
-                policy::shown(url, 300)
-            ),
-            cx,
-        ),
+        LinkKind::Refuse => refuse(policy::link_refusal(url, 300), cx),
     }
 }
 
