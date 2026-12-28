@@ -25,6 +25,28 @@ public enum Deadline {
             }
         }
     }
+
+    /// The same for a read, which is given up along with whoever wanted it:
+    /// nothing's lost by not having the answer.
+    public static func read<T: Sendable>(seconds: Double, _ call: @escaping @Sendable () async throws -> T) async throws -> T {
+        let (answers, answer) = AsyncThrowingStream.makeStream(of: T.self)
+        let work = Task {
+            do {
+                answer.yield(try await call())
+                answer.finish()
+            } catch { answer.finish(throwing: error) }
+        }
+        let timer = Task {
+            try await Task.sleep(for: .seconds(seconds))
+            answer.finish(throwing: TimedOut())
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+        }
+        for try await value in answers { return value }
+        throw CancellationError()
+    }
 }
 
 private extension Result where Failure == Error {

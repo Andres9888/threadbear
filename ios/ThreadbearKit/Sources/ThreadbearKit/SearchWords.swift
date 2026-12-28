@@ -5,7 +5,7 @@ import Foundation
 /// runner/src/search-line.ts): runs of letters and digits in any script,
 /// matched whole, the last one as the beginning of a word. Read a code point
 /// at a time, as an accent of its own isn't part of the word there.
-public struct SearchWords: Sendable, Equatable {
+public struct SearchWords: Sendable, Hashable {
     /// Lowercased, 16 at most, as the search itself takes.
     let words: [String]
 

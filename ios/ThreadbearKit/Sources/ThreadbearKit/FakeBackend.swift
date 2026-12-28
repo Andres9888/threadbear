@@ -1043,12 +1043,25 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         mutate { $0.messagesById[threadId]?.removeAll { $0.seq == seq } }
     }
 
-    /// A hundred messages in every thread at once, more than a page of them.
+    /// The long thread in the middle of a long turn, for one that folds away (`pileUp`).
+    public func keepLongAtWork() {
+        mutate { s in
+            s.threadsById["long"]?.status = .running
+            let last = s.messagesById["long"]?.last?.seq ?? 0
+            s.messagesById["long"]? += [PhoneMessage(seq: last + 1, role: .user, text: "Now the runners", at: .now)] + (2...41).map {
+                PhoneMessage(seq: last + $0, role: .assistant, text: "Fitting runner \($0 - 1). It wants a sixteenth of an inch either side, so check it with the spacer first.", at: .now)
+            }
+        }
+    }
+
+    /// A hundred messages in every thread at once, more than a page of them,
+    /// with any turn at work finished.
     public func pileUp(after delay: Duration) {
         Task { [weak self] in
             try? await Task.sleep(for: delay)
             self?.mutate { s in
                 for id in s.messagesById.keys {
+                    if s.threadsById[id]?.status == .running { s.threadsById[id]?.status = .idle }
                     let last = s.messagesById[id]?.last?.seq ?? 0
                     s.messagesById[id]? += (1...100).map { PhoneMessage(seq: last + $0, role: $0.isMultiple(of: 2) ? .assistant : .user, text: "New message \($0)", at: .now) }
                 }

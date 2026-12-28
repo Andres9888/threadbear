@@ -65,19 +65,36 @@ import Testing
         #expect(f.follows)
     }
 
-    /// Opened at a message found in a search, near the end or not: a new one
-    /// coming in doesn't move it until he scrolls down there himself.
-    @Test func openedAtAMessageItStaysUntilHeScrolls() {
+    /// Opened at a message found in a search, further up than the end: what
+    /// comes in doesn't move it until he scrolls down there himself.
+    @Test func openedAtAMessageFurtherUpItStaysPut() {
         var f = NewestFollower()
         f.hold()
-        f.moved(from: place(4000), to: place(5000))
+        f.moved(from: place(5000), to: place(3000))
+        f.release()
+        #expect(!f.follows && !f.isAtEnd)
+        f.moved(from: place(3000), to: place(3000, of: 5300))
+        #expect(!f.follows && !f.isAtEnd)
+        f.moved(from: place(3000, of: 5300), to: place(5280, of: 5300))
+        #expect(f.follows && f.isAtEnd)
+        // The end is further off again, however that came about.
+        f.moved(from: place(5280, of: 5300), to: place(5000, of: 5300))
+        #expect(!f.follows && !f.isAtEnd)
+    }
+
+    /// And near the end, with it on screen, what comes in is followed, as in
+    /// any thread. A tap or typing on the way there lets go just the same.
+    @Test func openedAtAMessageWithTheEndOnScreenItFollows() {
+        var f = NewestFollower()
+        f.hold()
         #expect(!f.follows)
+        f.moved(from: place(700), to: place(4980))
+        #expect(!f.follows, "not before it's there")
+        f.release()
+        #expect(f.follows)
+        // One he's scrolled away in isn't picked up again by letting go twice.
+        f.moved(from: place(4980), to: place(4000))
         f.release()
         #expect(!f.follows)
-        f.moved(from: place(4000), to: place(4980))
-        #expect(f.follows)
-        f.hold()
-        f.sent()
-        #expect(f.follows)
     }
 }

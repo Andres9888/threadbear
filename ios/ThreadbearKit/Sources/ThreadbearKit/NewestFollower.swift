@@ -36,26 +36,35 @@ public struct NewestFollower: Equatable, Sendable {
 
     public private(set) var follows = true
     public private(set) var isHeld = false
+    /// The end of the thread is on screen: what following starts from, and
+    /// what Go to latest shows without.
+    public private(set) var isAtEnd = true
 
     public init() {}
 
-    /// Opened at a message found in a search: it stays there whatever comes
-    /// in, wherever that is, until he scrolls (`release`), sends a message
-    /// or goes to the latest.
+    /// The app is moving the list itself, to a message found in a search or to
+    /// keep the place in it: nothing it does on the way there is him scrolling.
     public mutating func hold() {
         follows = false
         isHeld = true
     }
 
-    public mutating func release() { isHeld = false }
+    /// It's there, or he's done something himself. From here it's as in any
+    /// thread: with the end on screen it follows, and otherwise it stays put.
+    public mutating func release() {
+        guard isHeld else { return }
+        isHeld = false
+        follows = isAtEnd
+    }
 
     /// The list moved, or what's in it changed size. At the bottom it follows,
     /// however it got there (a turn folding can leave it there). Otherwise only
     /// a move up with nothing resized is somebody scrolling away: a message
     /// coming in or the keyboard opening leaves the bottom further off too.
     public mutating func moved(from old: Place, to new: Place) {
+        isAtEnd = new.isAtBottom
         guard !isHeld else { return }
-        if new.isAtBottom {
+        if isAtEnd {
             follows = true
         } else if old.contentHeight == new.contentHeight, old.visibleHeight == new.visibleHeight, new.visibleBottom < old.visibleBottom {
             follows = false

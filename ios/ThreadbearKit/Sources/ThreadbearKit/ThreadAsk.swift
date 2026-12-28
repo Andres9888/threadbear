@@ -3,8 +3,8 @@ import Foundation
 /// The search's question to the backend (phone:search): asked once typing
 /// pauses, not a live query, which would run again on every message any
 /// thread writes, as it looks in messages too. The website has the same
-/// (web/src/search-once.ts). It holds no timer: whoever drives it calls
-/// `due` at `wakeAt`.
+/// (web/src/search-once.ts). It holds no timer: ThreadAsker
+/// calls `due` at `wakeAt`.
 ///
 /// The answer has each thread as it was when asked, so its row there is used
 /// only while no list here has the thread. Once a list that had it lets it go
@@ -70,6 +70,9 @@ public struct ThreadAsk: Sendable, Equatable {
     /// The found threads whose row here isn't to be used yet: a list has
     /// them, or had a moment ago.
     public var unsettled: Set<String> { listed.union(left) }
+
+    /// Whether an answer to this one would still be used.
+    func awaits(_ question: Question) -> Bool { out && question.number == asked }
 
     /// When `due` next has something to do.
     public var wakeAt: Date? { [askAt, lateAt, offlineAt].compactMap { $0 }.min() }
