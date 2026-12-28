@@ -29,7 +29,7 @@ you call it done, and put it in your reply so the user can too: `![Build times](
 
   Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
   on main, so use `preview` until then.
-- **For one project, but only you:** in your home folder, at `~/.threadbear/plugins/<name>/`,
+- **For one project, but only you, or a project that isn't a git repo:** in your home folder, at `~/.threadbear/plugins/<name>/`,
   with a line in `~/.threadbear/plugins.json` that says which project. It's suggested to you
   and nobody else with a copy of the repo:
 

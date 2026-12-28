@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { repoTop } from './module-scan.ts';
 import { loadAgentPlugin, readPluginFile, PLUGIN_SCHEMA_V1, type LoadedPlugin } from './agent-plugins.ts';
 import { PluginEngine, PluginReadError } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
@@ -75,8 +76,21 @@ export async function read({ git }) {
     }),
   );
   fs.writeFileSync(path.join(dir, 'README.md'), `# ${name}\n\nWhat it's for, how to set it up, and what it reads.\n`);
-  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\nThen list it in the .threadbear/plugins.json beside it, or add the folder on Threadbear's Plugins page.`);
+  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\n${neverSuggested(dir) ?? "Then list it in the .threadbear/plugins.json beside it, or add the folder on Threadbear's Plugins page."}`);
   return 0;
+}
+
+/**
+ * For a plugin in the `.threadbear/plugins` of a folder that's in no git repo:
+ * Threadbear never reads the list there, so the user was told to turn on one
+ * that wasn't on their Plugins page (28 Dec 2026).
+ */
+function neverSuggested(dir: string): string | undefined {
+  const plugins = path.dirname(dir);
+  const project = path.dirname(path.dirname(plugins));
+  if (path.basename(plugins) !== 'plugins' || path.basename(path.dirname(plugins)) !== '.threadbear') return undefined;
+  if (project === os.homedir() || fs.existsSync(path.join(repoTop(project), '.git'))) return undefined;
+  return `${project} isn't in a git repo, so Threadbear won't list this on the Plugins page from there. Move it to ~/.threadbear/plugins/${path.basename(dir)} and list it in ~/.threadbear/plugins.json with "for": ${JSON.stringify(project)}.`;
 }
 
 function problemsOf(p: LoadedPlugin, dir: string): string[] {
@@ -120,6 +134,8 @@ function checkPlugin(dir: string, json: boolean): number {
       if (needsProject(p.ui)) console.log("\nIt runs commands by itself, so it's turned on for the projects picked, not every one.");
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
+    const unlisted = neverSuggested(dir);
+    if (unlisted) console.log(`\nWhere it is:\n  ${unlisted}`);
     console.log(problems.length ? `\nTo fix:\n${problems.map((x) => `  ${x}`).join('\n')}` : '\nNothing to fix.');
     if (advice.length) console.log(`\nFor a better page:\n${advice.map((x) => `  ${x}`).join('\n')}`);
   }

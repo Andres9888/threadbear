@@ -48,6 +48,18 @@ test('the example it starts from passes its own check and draws a page', { skip:
   assert.doesNotMatch(page, /<b>one/);
 });
 
+test("new and check say when a plugin is where the Plugins page won't list it", { skip: process.platform === 'win32' }, async () => {
+  const root = fs.realpathSync(tmpDir());
+  const dir = path.join(root, 'notes', '.threadbear', 'plugins', 'p');
+  const said = /notes isn't in a git repo.*~\/\.threadbear\/plugins\/p .*"for": ".*notes"/;
+  assert.match((await run(['new', dir])).out, said);
+  assert.match((await run(['check', dir])).out, said);
+  execFileSync('git', ['init', '-q', path.join(root, 'notes')], { stdio: 'pipe' });
+  assert.doesNotMatch((await run(['check', dir])).out, /git repo/);
+  // Anywhere else is for Add a folder, which works wherever it is.
+  assert.match((await run(['new', path.join(root, 'q')])).out, /add the folder/);
+});
+
 test("check says what's wrong and runs none of it; preview stays in the plugin's reach", { skip: process.platform === 'win32' || engineProblem() }, async () => {
   const root = tmpDir();
   const dir = path.join(root, 'p');
