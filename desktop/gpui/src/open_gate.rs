@@ -71,6 +71,38 @@ pub(crate) fn take_opened() -> Vec<String> {
     std::mem::take(&mut *SCRIPTED_OPENS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// A question a script's app was asked, and what its yes does.
+#[cfg(feature = "automation")]
+type HeldQuestion = (Question, Box<dyn FnOnce(&mut App, bool)>);
+
+#[cfg(feature = "automation")]
+thread_local! {
+    /// The question up in a script's app, which has no one to press its
+    /// alert's buttons: held for the `question` command to read and answer.
+    static SCRIPTED_QUESTION: std::cell::RefCell<Option<HeldQuestion>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The question that's up, and with `answer` the end of it: `yes` does what
+/// its yes button does.
+#[cfg(feature = "automation")]
+pub(crate) fn scripted_question(answer: Option<&str>, cx: &mut App) -> serde_json::Value {
+    let shown = SCRIPTED_QUESTION.with_borrow(|q| {
+        q.as_ref()
+            .map(|(q, _)| serde_json::json!({ "title": q.title, "detail": q.detail, "yes": q.yes }))
+    });
+    if let Some(answer) = answer {
+        if let Some((_, yes)) = SCRIPTED_QUESTION.take() {
+            if answer == "yes" {
+                // Once this command's own update of the app is over, as a
+                // real answer comes.
+                cx.defer(move |cx| yes(cx, false));
+            }
+        }
+    }
+    shown.unwrap_or_default()
+}
+
 // ---------------------------------------------------------------- Threadbear's own
 
 /// A file the code itself has just written (the sign-in script), opened in
@@ -1306,6 +1338,11 @@ pub(crate) fn reveal(path: &str, origin: Origin, cx: &mut App) {
 /// once the click that led here has finished, as the window is busy with it
 /// until then. With no window to ask over, the answer is no.
 fn ask(question: Question, cx: &mut App, yes: impl FnOnce(&mut App, bool) + 'static) {
+    #[cfg(feature = "automation")]
+    if std::env::var_os("THREADBEAR_AUTOMATION").is_some() {
+        SCRIPTED_QUESTION.set(Some((question, Box::new(yes))));
+        return;
+    }
     cx.defer(move |cx| {
         let Some(handle) = cx
             .active_window()

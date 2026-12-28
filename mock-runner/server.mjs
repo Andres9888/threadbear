@@ -957,7 +957,7 @@ function livePagesRequest(method, p) {
       if (off || typeof p.url !== 'string') throw rpcError(-32602, 'Choose a live page.');
       const page = livePagesNow().find((row) => row.url === p.url);
       if (!page) throw rpcError(-32602, 'Page no longer available.');
-      return { html: `<!doctype html><style>body{background:#171d26;color:white;font:18px system-ui;margin:44px}</style><h1>${page.title}</h1><p>Saturday at six in the courtyard.</p><script>document.title = 'Party invite ready'</script>` };
+      return { html: `<!doctype html><style>body{background:#171d26;color:white;font:18px system-ui;margin:44px}</style><h1>${page.title}</h1><p>Saturday at six in the courtyard.</p><a id="map" href="https://maps.example/courtyard?at=six" target="_blank">Map</a> <a id="rsvp" href="https://rsvp.example/party">RSVP</a><script>document.title = 'Party invite ready'</script>` };
     }
     case 'artifacts.list':
       return off ? { on: false, pages: [] } : { on: true, pages: livePagesNow() };

@@ -1887,6 +1887,11 @@ fn step(
             "ok {}",
             serde_json::to_string(&crate::open_gate::take_opened()).unwrap_or_default()
         ))),
+        // The open gate's question, read, and answered with `answer`.
+        "question" => Ok(json!(format!(
+            "ok {}",
+            crate::open_gate::scripted_question(cmd["answer"].as_str(), cx)
+        ))),
         "quilt" => Ok(crate::quilt::automation(app, cmd, cx)),
         "milestone" => Ok(crate::milestones::automation(app, cmd, cx)),
         // Thread chips in a row's words, as the Swift app's `chip`.
