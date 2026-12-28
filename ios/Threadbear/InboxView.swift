@@ -971,15 +971,17 @@ struct ConnectionToast: View {
 
     var body: some View {
         Group {
-            if !model.connected {
-                toast("Reconnecting…", icon: "wifi.slash")
-            } else if let error = model.lastError {
+            // First: a change that couldn't be sent says so while there's no connection.
+            if let error = model.lastError {
                 toast(error, icon: "exclamationmark.triangle")
                     .onTapGesture { model.clearError() }
                     .task(id: error) {
-                        try? await Task.sleep(for: .seconds(6))
+                        // Cancelled by the picker closing (it has one of these too), or by another error: that one stays.
+                        guard (try? await Task.sleep(for: .seconds(6))) != nil, model.lastError == error else { return }
                         model.clearError()
                     }
+            } else if !model.connected {
+                toast("Reconnecting…", icon: "wifi.slash")
             }
         }
         .animation(.default, value: model.connected)
