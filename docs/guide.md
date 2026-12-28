@@ -4090,6 +4090,7 @@ Your picture at the top left of the iPhone Inbox opens a menu with **Settings**,
 first picture is the one on the GitHub account your main Mac's `gh` command line tool is
 signed in to. Without one you get the first letter of your name. A picture you choose
 shows on every iPhone you've paired, and **Remove picture** goes back to the letter.
+In version 1.0.11 there's no picture, and **Settings** is in the bar at the bottom.
 
 The bar at the bottom of the iPhone Inbox opens **Tasks**
 (when enabled), **Projects** and **Live pages**, with a round **New** beside it. With Tasks
@@ -4900,8 +4901,10 @@ scrub a secret out of a picture: `"sync": { "pastedPictures": false }` in
 through that deployment on its way to the Mac and is deleted once the Mac has
 it; one you picked and never sent goes after a day. A message from the phone
 waits up to two weeks for its Mac to take it.
-A thread you share can be read by anyone with its link, pictures included,
-and only that thread. The pictures are uploaded only while it's shared,
+Your name and your GitHub account's picture go up too, for the top of the
+iPhone's Inbox.
+A thread you share can be read by anyone with its link, and only that thread.
+Its pictures are included unless you turn off Include pictures. The pictures are uploaded only while it's shared,
 and only real pictures from its own media folder: your attachments, the
 screenshots its tools took, and pictures the agent copies in there on
 purpose (it's told where, as `THREADBEAR_MEDIA_DIR`). One an agent points
