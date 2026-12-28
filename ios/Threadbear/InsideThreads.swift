@@ -1,47 +1,11 @@
 import SwiftUI
 import ThreadbearKit
 
-/// Sends the search's question (ThreadAsk) and keeps its answer: once typing
-/// pauses, and again only when the kit says so.
-@Observable final class ThreadAsker {
-    private(set) var ask = ThreadAsk()
-    @ObservationIgnored private var timer: Task<Void, Never>?
-    @ObservationIgnored var send: (String) async throws -> [FoundThread] = { _ in [] }
-
-    func change(_ change: (inout ThreadAsk) -> Void) {
-        let before = ask.wakeAt
-        var next = ask
-        change(&next)
-        if next != ask { ask = next }
-        guard next.wakeAt != before else { return }
-        timer?.cancel()
-        guard let at = next.wakeAt else { return }
-        timer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(0, at.timeIntervalSinceNow)))
-            guard !Task.isCancelled else { return }
-            self?.wake()
-        }
-    }
-
-    private func wake() {
-        var question: ThreadAsk.Question?
-        change { question = $0.due(now: .now) }
-        guard let question else { return }
-        Task { [weak self, send] in
-            do {
-                let rows = try await send(question.text)
-                self?.change { $0.answered(question, rows, now: .now) }
-            } catch {
-                self?.change { $0.failed(question) }
-            }
-        }
-    }
-}
-
 /// Keeps the asker up to date with what's typed, the threads the lists have
 /// and the connection.
 struct AsksThreads: ViewModifier {
     var asker: ThreadAsker
+    /// What's searched for, or nothing.
     var words: String
     @Environment(AppModel.self) private var model
 
@@ -49,12 +13,12 @@ struct AsksThreads: ViewModifier {
         content
             .onChange(of: words, initial: true) {
                 asker.send = { [model] in try await model.search($0) }
-                asker.change { $0.want(model.canSearchThreads ? words : "", now: .now) }
+                asker.change { $0.want(model.canSearchThreads ? words : "", now: $1) }
             }
-            .onChange(of: model.canSearchThreads) { _, can in asker.change { $0.want(can ? words : "", now: .now) } }
-            .onChange(of: model.listedThreads, initial: true) { _, ids in asker.change { $0.lists(ids, now: .now) } }
-            .onChange(of: model.connected, initial: true) { _, on in asker.change { $0.connected(on, now: .now) } }
-            .onChange(of: model.connection) { asker.change { $0.reconnected(now: .now) } }
+            .onChange(of: model.canSearchThreads) { _, can in asker.change { $0.want(can ? words : "", now: $1) } }
+            .onChange(of: model.listedThreads, initial: true) { _, ids in asker.change { $0.lists(ids, now: $1) } }
+            .onChange(of: model.connected, initial: true) { _, on in asker.change { $0.connected(on, now: $1) } }
+            .onChange(of: model.connection) { asker.change { $0.reconnected(now: $1) } }
     }
 }
 
@@ -67,21 +31,25 @@ struct InsideThreads: View {
     var words: SearchWords
     var retry: () -> Void
     var open: (FoundThread) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if !found.isEmpty || ask.asking {
             Section {
                 if let trouble = ask.trouble {
-                    HStack(spacing: 8) {
-                        Image(systemName: trouble == .offline ? "wifi.slash" : "exclamationmark.circle").imageScale(.small)
-                        Text(trouble.text)
-                        Spacer(minLength: 0)
+                    let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                    row {
+                        HStack(spacing: 8) {
+                            Image(systemName: trouble == .offline ? "wifi.slash" : "exclamationmark.circle").imageScale(.small)
+                            Text(trouble.text)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         if trouble == .failed {
                             Button("Try again", action: retry).buttonStyle(.borderless).foregroundStyle(Color.accentColor)
                         }
                     }
                     .modifier(SearchNote())
-                } else if ask.found == nil {
+                } else if ask.asking, found.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("Searching messages")
@@ -129,7 +97,7 @@ private struct InsideRow: View {
                     Text(title).font(.body).lineLimit(1)
                     Spacer(minLength: 6)
                     if let at = found.hit?.at {
-                        Text(RelativeTime.short(at, now: model.now)).font(.footnote).monospacedDigit().foregroundStyle(Look.faint)
+                        Text(RelativeTime.short(at, now: model.now)).font(.footnote).monospacedDigit().foregroundStyle(Look.faint).fixedSize()
                     }
                 }
                 Text([thread.placeText, model.runnerName(thread.runnerId)].compactMap { $0 }.joined(separator: " · "))
@@ -173,6 +141,13 @@ private extension SearchHit.Speaker {
         case .agent: "Agent"
         case .tool: "Tool"
         }
+    }
+}
+
+extension Text {
+    /// With the words searched for in the found colour, or as it is.
+    init(_ text: String, marking words: SearchWords?) {
+        if let words { self.init(AttributedString(text).marking(words)) } else { self.init(verbatim: text) }
     }
 }
 

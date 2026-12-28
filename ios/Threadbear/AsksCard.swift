@@ -598,13 +598,13 @@ struct WorkedItems: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .step(message.seq)
                     } else {
-                        MessageView(message: message, folds: message.folds).foundRow(message.seq)
+                        MessageView(message: message, folds: message.folds).foundRow(message.seq, folded: true)
                     }
                 case let .tools(run): ToolRunView(items: run)
                 case let .worked(inner): WorkedView(worked: inner)
                 case let .gap(gap): NoteRow(gap: gap)
-                case let .note(note): NoteRow(note: note).foundRow(note.seq)
-                case let .reply(message): WokenByRow(message: message, unread: false).foundRow(message.seq)
+                case let .note(note): NoteRow(note: note).foundRow(note.seq, folded: true)
+                case let .reply(message): WokenByRow(message: message, unread: false).foundRow(message.seq, folded: true)
                 }
             }
         }

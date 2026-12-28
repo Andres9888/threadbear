@@ -2,15 +2,14 @@ import SwiftUI
 import ThreadbearKit
 
 /// A message to open a thread at, from Inside threads.
-struct FoundMessage {
-    var threadId: String
+struct FoundMessage: Hashable {
     var seq: Int
     var words: SearchWords
 }
 
 /// The message a thread was opened at, for its row to mark and to say where
-/// it is. The mark never moves the view: getting there is ThreadView's
-/// `Arrival`, once.
+/// it is. The mark never moves the view: getting there is ThreadView's, once
+/// (Arrival).
 @Observable final class FoundPlace {
     let seq: Int
     let words: SearchWords
@@ -41,67 +40,64 @@ struct FoundMessage {
     }
 }
 
-/// Getting to that message. Over for good once it's there, or once Mike does
-/// anything himself.
-enum Arrival: Equatable {
-    case finding
-    /// It isn't in the thread any more.
-    case gone
-    /// Not in the ten pages read, so it asks before reading more.
-    case further
-    case failed
-}
-
-/// Over the top of the thread while it's looking, or when it can't get there.
+/// Over the top of the thread while it's looking for that message, or when it
+/// can't get there.
 struct ArrivalPill: View {
-    var arrival: Arrival
+    var note: Arrival.Note
     var again: () -> Void
     var close: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 8) {
-            if arrival == .finding { ProgressView().controlSize(.small) }
-            Text(words)
-            if let action {
-                Button(action, action: again).fontWeight(.semibold).buttonStyle(.borderless)
-            }
-            if arrival != .finding {
-                Button(action: close) {
-                    Image(systemName: "xmark")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
+        // At the largest sizes the button goes under the words, not beside them.
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
+            row {
+                HStack(spacing: 8) {
+                    if note == .finding { ProgressView().controlSize(.small) }
+                    Text(words)
                 }
-                .buttonStyle(.borderless)
-                .tint(.secondary)
-                .accessibilityLabel("Close")
-                .padding(.vertical, -8)
-                .padding(.trailing, -8)
+                if let action {
+                    Button(action, action: again).fontWeight(.semibold).buttonStyle(.borderless)
+                }
             }
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .tint(.secondary)
+            .accessibilityLabel("Close")
+            .padding(.vertical, typeSize.isAccessibilitySize ? 0 : -8)
+            .padding(.trailing, -8)
         }
         .font(.subheadline)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().strokeBorder(Look.tile) }
+        .background(.regularMaterial, in: shape)
+        .overlay { shape.strokeBorder(Look.tile) }
         .padding(.horizontal)
         .padding(.top, 8)
         .transition(.opacity)
         .onChange(of: words, initial: true) { UIAccessibility.post(notification: .announcement, argument: words) }
     }
 
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 20, style: .continuous) }
+
     private var words: String {
-        switch arrival {
+        switch note {
         case .finding: "Finding the message"
         case .gone: "That message isn't here any more"
         case .further: "This is further back"
-        case .failed: "Couldn't load the message"
+        case .failed: "Couldn't load that message"
         }
     }
 
     private var action: String? {
-        switch arrival {
+        switch note {
         case .finding, .gone: nil
         case .further: "Keep looking"
         case .failed: "Try again"
@@ -168,8 +164,14 @@ private struct FoundMark: ViewModifier {
         content
             .environment(\.foundWords, found.words)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // One thing to go to, which says why, with the message inside it.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("The message you searched for")
             .accessibilityFocused($focused)
-            .onChange(of: found.arrivals) { focused = true }
+            .onChange(of: found.arrivals) {
+                AccessibilityNotification.Announcement("Found the message").post()
+                focused = true
+            }
             .padding(.leading, folded ? 10 : 0)
             .background(alignment: .leading) {
                 // Past the row's edges, so the words don't touch the colour.

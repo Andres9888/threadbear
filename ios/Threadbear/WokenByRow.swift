@@ -24,8 +24,8 @@ struct WokenByRow: View {
                             Text(NotePill.time(WokenBy.time(message.reply?.at) ?? message.at)).font(.caption).foregroundStyle(.secondary)
                         }
                         // Verbatim: a stranger's words are never Markdown.
-                        if let subject = by.subject { Text(AttributedString(subject).marking(found)).fontWeight(.semibold) }
-                        if let text = by.text { Text(AttributedString(text).marking(found)).foundLine(found?.part(of: text)) }
+                        if let subject = by.subject { Text(subject, marking: found).fontWeight(.semibold) }
+                        if let text = by.text { Text(text, marking: found).foundLine(found?.part(of: text)) }
                         if by.subject == nil, by.text == nil { Text(WokenBy.noWords).foregroundStyle(.secondary) }
                     }
                     .textSelection(.enabled)

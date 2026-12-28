@@ -37,7 +37,7 @@ struct CodeBlockView: View {
         if let coloured = CodeColours.attributed(code, language: language, dark: colorScheme == .dark) {
             return Text(coloured.marking(found))
         }
-        return Text(AttributedString(code).marking(found))
+        return Text(code, marking: found)
     }
 
     private var header: some View {

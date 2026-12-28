@@ -4,10 +4,17 @@ import ThreadbearKit
 /// A page the Inbox's bar or your picture's menu opens.
 private enum InboxPage: Hashable { case settings, runnerOrder, tasks, livePages }
 
+/// A thread open over the Inbox, and the message it was opened at, from
+/// Inside threads.
+private struct OpenThread: Hashable {
+    var id: String
+    var message: FoundMessage?
+}
+
 struct InboxView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var path: [String] = []
+    @State private var path: [OpenThread] = []
     /// What Back has popped, for a swipe left on a thread (PageSwipe.swift).
     @State private var forward = ForwardStack()
     @State private var composing = false
@@ -23,9 +30,6 @@ struct InboxView: View {
     @State private var query = ""
     /// What's been asked of phone:search, and its answer.
     @State private var asker = ThreadAsker()
-    /// The message a thread's being opened at, from Inside threads. ThreadView
-    /// takes it as it's pushed, and any other way in clears it.
-    @State private var opening: FoundMessage?
     @FocusState private var searchFocused: Bool
     /// A thread started from the sheet that's ready before the sheet's gone,
     /// to open once it has.
@@ -44,6 +48,10 @@ struct InboxView: View {
     @State private var taskSheets = InboxTaskSheets()
     @State private var allTasks = false
 
+    /// What's searched for, however it was typed: nothing for only spaces.
+    private var typed: SearchQuery { SearchQuery(query) }
+    private var isSearching: Bool { !typed.text.isEmpty }
+
     var body: some View {
         NavigationStack(path: $path) {
             inbox
@@ -53,7 +61,7 @@ struct InboxView: View {
         .overlay(alignment: .bottom) { BottomToasts() }
         // Reserve space for the last row and keep Undo above the bar.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if path.isEmpty && page == nil && !searchFocused && query.isEmpty {
+            if path.isEmpty && page == nil && !searchFocused && !isSearching {
                 InboxActionBar(
                     tasks: { page = .tasks },
                     projects: { projectsShown = true },
@@ -136,7 +144,7 @@ struct InboxView: View {
                             }
                         }
                     }
-                    if query.trimmingCharacters(in: .whitespaces).isEmpty, !model.starting.isEmpty {
+                    if !isSearching, !model.starting.isEmpty {
                         Section {
                             ForEach(model.starting) { startingRow($0) }
                         } header: {
@@ -144,13 +152,13 @@ struct InboxView: View {
                         }
                     }
                     let sections = model.sections
-                    if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                        let typed = SearchQuery(query)
+                    if isSearching {
+                        let typed = self.typed
                         results(search(typed), typed)
                     } else if !model.loaded.contains(.inbox) {
                         LoadingRows()
                     }
-                    if query.trimmingCharacters(in: .whitespaces).isEmpty, model.loaded.contains(.inbox) {
+                    if !isSearching, model.loaded.contains(.inbox) {
                         // Real sections, so each heading sticks to the top while
                         // its rows scroll under it. A row changing heading flies
                         // there over the list (RowFlight.swift), as a List only
@@ -165,8 +173,8 @@ struct InboxView: View {
                 // empty section would leave.
                 .listSectionSpacing(0)
                 .scrollDismissesKeyboard(.interactively)
-                .modifier(AsksThreads(asker: asker, words: query.trimmingCharacters(in: .whitespacesAndNewlines)))
-                .navigationDestination(for: String.self) { id in ThreadView(threadId: id, at: opening?.threadId == id ? opening : nil) }
+                .modifier(AsksThreads(asker: asker, words: typed.text))
+                .navigationDestination(for: OpenThread.self) { ThreadView(threadId: $0.id, at: $0.message) }
                 // One destination for them all. With one `isPresented` each, a push
                 // while the app was busy could have SwiftUI rebuild the new page
                 // for ever, on a black screen (26 Dec 2026).
@@ -270,9 +278,9 @@ struct InboxView: View {
                 .accessibilityAction(named: "Reconnect") { Task { await refresh() } }
                 .overlay { RowFlightLayer() }
                 .overlay(alignment: .top) {
-                    if query.trimmingCharacters(in: .whitespaces).isEmpty { PullPeekBear(pull: pull) }
+                    if !isSearching { PullPeekBear(pull: pull) }
                 }
-                .environment(\.searched, query.isEmpty ? nil : SearchQuery(query))
+                .environment(\.searched, isSearching ? typed : nil)
                 .onChange(of: spoken) { _, words in
                     if let words { UIAccessibility.post(notification: .announcement, argument: words) }
                 }
@@ -280,13 +288,10 @@ struct InboxView: View {
                 // `-ThreadbearOpenFound`: opens the first of Inside threads, as a tap does.
                 .onChange(of: asker.ask.found != nil) { _, found in
                     guard found, path.isEmpty, ProcessInfo.processInfo.arguments.contains("-ThreadbearOpenFound") else { return }
-                    let typed = SearchQuery(query)
                     if let first = search(typed).inside.first { open(first, typed) }
                 }
                 #endif
-                .onChange(of: query, initial: true) { _, text in
-                    model.setSearching(!text.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
+                .onChange(of: isSearching, initial: true) { _, searching in model.setSearching(searching) }
                 .onChange(of: model.searchText, initial: true) { _, text in
                     guard let text else { return }
                     query = text
@@ -294,7 +299,7 @@ struct InboxView: View {
                 }
                 .onChange(of: path.isEmpty, initial: true) { _, empty in model.threadOpen = !empty }
                 .onChange(of: path) { old, new in
-                    forward.pathChanged(from: old, to: new)
+                    forward.pathChanged(from: old.map(\.id), to: new.map(\.id))
                     // `-ThreadbearForward <threadId>`: that thread forward from the
                     // first one opened, for screenshots of the swipe card.
                     let args = ProcessInfo.processInfo.arguments
@@ -309,8 +314,7 @@ struct InboxView: View {
                         page = nil
                         path = []
                     } else {
-                        opening = nil
-                        path = [id]
+                        path = [OpenThread(id: id)]
                     }
                     model.openThreadId = nil
                 }
@@ -330,12 +334,11 @@ struct InboxView: View {
     }
 
     private func open(_ threadId: String, at message: FoundMessage? = nil) {
-        opening = message
-        path.append(threadId)
+        path.append(OpenThread(id: threadId, message: message))
     }
 
     private func open(_ found: FoundThread, _ typed: SearchQuery) {
-        open(found.thread.threadId, at: found.hit.map { FoundMessage(threadId: found.thread.threadId, seq: $0.seq, words: typed.words) })
+        open(found.thread.threadId, at: found.hit.map { FoundMessage(seq: $0.seq, words: typed.words) })
     }
 
     /// Pull to refresh: the bear blinks with a light tap as the list's held open,
@@ -426,7 +429,7 @@ struct InboxView: View {
         let ask = asker.ask
         // Only once Convex has answered and every list is in.
         if search.isEmpty, !ask.asking, ask.found != nil || !model.canSearchThreads {
-            if model.loaded.isSuperset(of: [.inbox, .hibernating, .den]) {
+            if everyListIsIn {
                 ContentUnavailableView.search(text: typed.text)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -450,7 +453,7 @@ struct InboxView: View {
             Section { putAwayRows(search.archived, from: .den) } header: { SectionHeading(title: "Archived", icon: "archivebox") }
         }
         InsideThreads(found: search.inside, ask: ask, words: typed.words) {
-            asker.change { $0.reconnected(now: .now) }
+            asker.change { $0.reconnected(now: $1) }
         } open: { one in
             open(one, typed)
         }
@@ -462,14 +465,19 @@ struct InboxView: View {
                      unsettled: asker.ask.unsettled, now: model.now, wakes: model.wakes)
     }
 
-    /// What a screen reader hears as the search comes to something.
+    private var everyListIsIn: Bool { model.loaded.isSuperset(of: [.inbox, .hibernating, .den]) }
+
+    /// What a screen reader hears as the search comes to something: this one,
+    /// not the words before the last letter typed.
     private var spoken: String? {
-        guard UIAccessibility.isVoiceOverRunning, !asker.ask.text.isEmpty else { return nil }
-        if let trouble = asker.ask.trouble { return trouble.text }
-        guard asker.ask.found != nil else { return "Searching messages" }
-        let search = search(SearchQuery(query))
+        let ask = asker.ask, typed = self.typed
+        guard UIAccessibility.isVoiceOverRunning, isSearching, ask.text == typed.text else { return nil }
+        if let trouble = ask.trouble { return trouble.text }
+        guard ask.found != nil else { return "Searching messages" }
+        let search = search(typed)
         let inside = search.inside.count
         if inside > 0 { return inside == 1 ? "1 thread found inside" : "\(inside) threads found inside" }
+        guard !ask.asking, everyListIsIn else { return "Searching messages" }
         return search.isEmpty ? "No threads found" : "Nothing found inside threads"
     }
 
@@ -745,7 +753,7 @@ struct ThreadRow: View {
                     }
                 }
             VStack(alignment: .leading, spacing: 3) {
-                Text(AttributedString(model.title(of: thread)).marking { searched?.spans(inTitle: $0) ?? [] })
+                title(of: thread)
                     .font(.body.weight(emphasised ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -784,6 +792,13 @@ struct ThreadRow: View {
         return kind == .needsYou || (RowStatus.wantsYou(thread) && kind != .working) || done
     }
     private var emphasised: Bool { RowStatus.wantsYou(thread) || RowStatus.kind(thread, now: model.now) == .needsYou || done }
+
+    /// Its name, with what's searched for marked.
+    private func title(of thread: PhoneThread) -> Text {
+        let title = model.title(of: thread)
+        guard let searched else { return Text(verbatim: title) }
+        return Text(AttributedString(title).marking { searched.spans(inTitle: $0) })
+    }
 
     private var line2: String {
         var parts = [thread.placeText]

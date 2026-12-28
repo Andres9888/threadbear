@@ -175,7 +175,7 @@ enum PhotoChip {
     /// `prs`: what's known of the pull requests in it, by their addresses.
     /// `found`: the words searched for, to mark.
     static func text(_ message: String, font: UIFont, traits: UITraitCollection, prs: [String: PRFact] = [:], found: SearchWords? = nil) -> Text {
-        let marked = { (words: String) in Text(AttributedString(words).marking(found)) }
+        let marked = { (words: String) in Text(words, marking: found) }
         let pieces = InlinePictures.pieces(message)
         let hasMedia = pieces.contains {
             switch $0 {

@@ -117,6 +117,8 @@ final class AppModel {
         // Which arguments it takes comes just after a connection.
         for _ in 0..<100 where apiVersion == nil { try await Task.sleep(for: .milliseconds(100)) }
         guard let backend, apiVersion != nil else { throw TransportError.server("Not connected.") }
+        // An older one can't, which wasn't known when it was typed.
+        guard canSearchThreads else { return [] }
         return try await backend.search(text, everywhere: isFake || (apiVersion ?? 0) >= BackendCompatibility.searchEverywhereAPIVersion,
                                         why: isFake || (apiVersion ?? 0) >= BackendCompatibility.searchWhyAPIVersion)
     }
@@ -1365,6 +1367,8 @@ final class AppModel {
             // -ThreadbearPileUp <seconds>: then a hundred messages come in at once to every thread, as when the phone's been away.
             let pileUp = UserDefaults.standard.double(forKey: "ThreadbearPileUp")
             if pileUp > 0 { fake.pileUp(after: .seconds(pileUp)) }
+            // -ThreadbearLongAtWork: the long thread's in the middle of a turn, which then finishes.
+            if args.contains("-ThreadbearLongAtWork") { fake.keepLongAtWork() }
             // -ThreadbearOlderFails: a page of older messages can't be read.
             fake.olderFails = args.contains("-ThreadbearOlderFails")
             // -ThreadbearCutOff: the phone has no connection.
