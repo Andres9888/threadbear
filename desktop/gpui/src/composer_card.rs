@@ -489,7 +489,8 @@ impl Composer {
             }
             // Another card's come and this hasn't been drawn since: the last
             // keys on the one before may not be in the file yet.
-            Some(_) if self.card.source_seq.is_some() => unsent(),
+            // None left says so, or ones he's deleted would come back.
+            Some(_) if self.card.source_seq.is_some() => Some(unsent().unwrap_or_default()),
             Some(_) => None,
         };
         let (questions, open) = pane.read(cx).question_box_drafts(cx);

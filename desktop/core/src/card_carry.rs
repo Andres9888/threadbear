@@ -147,6 +147,15 @@ pub fn is_command(words: &str) -> bool {
     words.trim_start().starts_with(['!', '/'])
 }
 
+/// Whether what comes after `words` in the message box starts the message:
+/// nothing's there, or only pictures, which can go by themselves (one that
+/// couldn't be copied does).
+pub fn starts_message(words: &str) -> bool {
+    words
+        .chars()
+        .all(|c| c == PICTURE_MARK || c.is_whitespace())
+}
+
 /// A message box's draft with answers left over after its words, or before
 /// them when they're a command.
 pub fn join_to_draft(
@@ -158,7 +167,7 @@ pub fn join_to_draft(
     }
     let command = is_command(&draft.0);
     let empty = draft.0.trim().is_empty() && draft.1.is_empty();
-    let left = own_lines(left, command || empty);
+    let left = own_lines(left, command || starts_message(&draft.0));
     if empty {
         return left;
     }
@@ -460,6 +469,17 @@ mod tests {
         assert_eq!(
             join("!npm test", which, &[(0, "!pwd")]),
             "Which command?\n!pwd\n!npm test"
+        );
+        // After a picture too, as it can go and leave them first.
+        assert!(starts_message(" \u{FFFC}\n") && !starts_message("a \u{FFFC}"));
+        let left = all_left(typed(&[(0, "!pwd")]), &[ask("Which command?")]);
+        let pictured = (
+            "\u{FFFC}".to_owned(),
+            vec![ImageRef::new("/tmp/a.png", "image/png")],
+        );
+        assert_eq!(
+            join_to_draft(pictured, &left).0,
+            "\u{FFFC}\nWhich command?\n!pwd"
         );
         // Only then: anywhere else his words stay as he wrote them.
         assert_eq!(join("Also this", which, &[(0, "!pwd")]), "Also this\n!pwd");

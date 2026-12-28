@@ -102,6 +102,7 @@ impl Composer {
                 pane: pane.entity_id(),
                 loaded: pane_now.is_loaded(),
                 events: (model.first_seq(), model.last_seq()),
+                rows: model.items().len(),
                 drafts: crate::drafts::saved_version(),
             }
         };
@@ -153,7 +154,7 @@ impl Composer {
         if card_carry::is_command(&before) || input.read(cx).has_composition() {
             return;
         }
-        let first = before.trim().is_empty();
+        let first = card_carry::starts_message(&before);
         let left = std::mem::take(&mut self.leftover);
         let (words, images) = card_carry::own_lines(&left, first);
         let new_line = if before.is_empty() || before.ends_with('\n') {
@@ -181,6 +182,8 @@ pub(crate) struct LookedAt {
     pane: EntityId,
     loaded: bool,
     events: (i64, i64),
+    /// Another runner's turn can end before events that came first.
+    rows: usize,
     drafts: u64,
 }
 
