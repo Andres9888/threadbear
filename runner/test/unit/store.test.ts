@@ -206,3 +206,71 @@ test('an append that fails leaves no half line behind for the next one', () => {
   log.append({ seq: 2, ts: '2026-10-26T00:00:01.000Z', threadId: 't', type: 'system.note', text: 'two' } as any);
   assert.deepEqual(new EventLog(file).read(1, 2).map((e: any) => e.text), ['one', 'two']);
 });
+
+// Quality review, 28 Dec 2026: a log that couldn't be read just then was taken
+// as empty, and an append that then failed cut all of it away.
+function failing<K extends 'openSync' | 'readdirSync' | 'readFileSync' | 'appendFileSync' | 'truncateSync'>(names: K[], code: string, run: () => void): void {
+  const real = names.map((n) => fs[n]);
+  const fail = () => {
+    throw Object.assign(new Error(code), { code });
+  };
+  Object.assign(fs, Object.fromEntries(names.map((n) => [n, fail])));
+  try {
+    run();
+  } finally {
+    Object.assign(fs, Object.fromEntries(names.map((n, i) => [n, real[i]])));
+  }
+}
+
+test('a log that is there but cannot be read is never taken as empty, or cut', () => {
+  const home = tmpDir();
+  const store = new ThreadStore(home);
+  fs.mkdirSync(store.threadDir('t1'), { recursive: true });
+  const file = path.join(store.threadDir('t1'), 'events.ndjson');
+  for (let i = 1; i <= 3; i++) store.log('t1').append(ev(i));
+  const whole = fs.readFileSync(file, 'utf8');
+  store.forget('t1');
+  for (const code of ['EMFILE', 'EIO', 'EACCES']) {
+    failing(['openSync', 'readFileSync'], code, () => assert.throws(() => store.log('t1'), new RegExp(code)));
+    // Read again, not kept as it was then.
+    assert.equal(store.log('t1').lastSeq, 3);
+    failing(['appendFileSync'], 'ENOSPC', () => assert.throws(() => store.log('t1').append(ev(4)), /ENOSPC/));
+    assert.equal(fs.readFileSync(file, 'utf8'), whole);
+    store.forget('t1');
+  }
+  // One opened from its tail, whose first read in full fails.
+  const log = store.log('t1');
+  failing(['openSync', 'readFileSync'], 'EMFILE', () => assert.throws(() => log.read(1, 3), /EMFILE/));
+  failing(['appendFileSync'], 'ENOSPC', () => assert.throws(() => log.append(ev(4)), /ENOSPC/));
+  assert.equal(fs.readFileSync(file, 'utf8'), whole);
+  log.append(ev(4));
+  assert.deepEqual(log.read(1, 9).map((e) => e.seq), [1, 2, 3, 4]);
+});
+
+test('a failed append never cuts whole lines written by someone else, nor writes onto half of one', () => {
+  const file = path.join(tmpDir(), 'events.ndjson');
+  const log = new EventLog(file);
+  log.append(ev(1));
+  new EventLog(file).append(ev(2));
+  fs.appendFileSync(file, '{"seq":3,"ts');
+  failing(['appendFileSync'], 'EIO', () => assert.throws(() => log.append(ev(2)), /EIO/));
+  assert.equal(log.lastSeq, 2);
+  log.append(ev(3));
+  assert.deepEqual(new EventLog(file).read(1, 9).map((e) => e.seq), [1, 2, 3]);
+  // Half a line that can't be cut off, then a whole one and another half.
+  fs.appendFileSync(file, '{"seq":4');
+  failing(['appendFileSync', 'truncateSync'], 'ENOSPC', () => assert.throws(() => log.append(ev(4)), /ENOSPC/));
+  fs.appendFileSync(file, '}\n{"seq":5,"ts');
+  const held = fs.readFileSync(file, 'utf8');
+  failing(['truncateSync'], 'ENOSPC', () => assert.throws(() => log.append(ev(4)), /couldn't be cut off/));
+  assert.equal(fs.readFileSync(file, 'utf8'), held);
+  log.append(ev(5));
+  assert.deepEqual(new EventLog(file).read(1, 9).map((e) => e.seq), [1, 2, 3, 4, 5]);
+});
+
+test('a threads folder that is there but cannot be listed stops the start, rather than loading none', () => {
+  const store = new ThreadStore(tmpDir());
+  assert.deepEqual(store.loadAll().records, [], 'none yet is none');
+  fs.mkdirSync(paths.threads(store.home), { recursive: true });
+  failing(['readdirSync'], 'EIO', () => assert.throws(() => store.loadAll(), /EIO/));
+});

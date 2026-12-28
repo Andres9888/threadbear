@@ -1427,6 +1427,8 @@ export class Runner {
         if (rec) records.push(rec);
       } catch (e) {
         this.log.error("couldn't rebuild a thread's record", { threadId: id, error: String(e) });
+        // Still there, so tried again like those, and not deleted from Convex as gone.
+        this.unread.push(id);
       }
     }
     // Left on disk, not loaded (store.ts, retiredHelper).
@@ -1454,7 +1456,17 @@ export class Runner {
         typeof rec.lastSeq === 'number' &&
         Number.isInteger(rec.lastSeq) &&
         rec.lastSeq >= 0;
-      if (!archivedQuiet) rec.lastSeq = this.store.log(rec.id).lastSeq;
+      if (!archivedQuiet) {
+        try {
+          rec.lastSeq = this.store.log(rec.id).lastSeq;
+        } catch (e) {
+          // Taken in and recovered once it can be, as one whose record can't
+          // be read: one left mid-turn here would say it's running for good.
+          this.log.error("couldn't read a thread's log, so it's left for now and tried again", { threadId: rec.id, error: String(e) });
+          this.unread.push(rec.id);
+          continue;
+        }
+      }
       const st: ThreadState = { rec, rt: newRuntime(Date.parse(rec.lastActivityAt) || 0) };
       if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
       // A box's restored thread: nothing starts (recovery, a carry-on, a

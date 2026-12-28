@@ -748,6 +748,8 @@ const TAIL_BYTES = 64 * 1024;
 // Reused across synchronous openTail() calls so startup doesn't allocate 64 KB per thread.
 const TAIL_BUF = Buffer.allocUnsafe(TAIL_BYTES);
 
+const isMissing = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+
 // Append-only events.ndjson with a byte-offset index, so a page of a
 // 4,000-event thread is one read of the bytes it needs. seq N is line N.
 //
@@ -755,6 +757,10 @@ const TAIL_BUF = Buffer.allocUnsafe(TAIL_BYTES);
 // count, which is all a start needs for most threads. The index is built
 // on the first read(). Reading every log in full at start (456 MB over
 // 1,273 threads) took 1.5 to 2 s of each runner restart (12 Nov).
+//
+// One that's there but can't be read just now (too many files open, a disk
+// error) throws, and is never taken as empty: an append that then failed cut
+// the whole log away as if it were its own half line (28 Dec 2026).
 export class EventLog {
   readonly file: string;
   // Built on the first read(); appends keep it up to date once it is.
@@ -778,7 +784,8 @@ export class EventLog {
     let fd: number;
     try {
       fd = fs.openSync(this.file, 'r');
-    } catch {
+    } catch (e) {
+      if (!isMissing(e)) throw e;
       this.offsets = [];
       this.count = 0;
       this.size = 0;
@@ -795,7 +802,8 @@ export class EventLog {
       const len = Math.min(total, TAIL_BYTES);
       const at = total - len;
       const buf = TAIL_BUF.subarray(0, len);
-      fs.readSync(fd, buf, 0, len, at);
+      // The buffer is shared: short of a whole read, the rest is another log's.
+      if (fs.readSync(fd, buf, 0, len, at) !== len) return false;
       const lastNl = buf.lastIndexOf(0x0a);
       if (lastNl < 0) return false;
       const prevNl = lastNl === 0 ? -1 : buf.lastIndexOf(0x0a, lastNl - 1);
@@ -820,7 +828,8 @@ export class EventLog {
     let buf: Buffer;
     try {
       buf = fs.readFileSync(this.file);
-    } catch {
+    } catch (e) {
+      if (!isMissing(e)) throw e;
       this.offsets = [];
       this.count = 0;
       this.size = 0;
@@ -886,6 +895,8 @@ export class EventLog {
       fs.mkdirSync(dir, { recursive: true });
       // Never onto half a line: if it can't be cut off, this throws.
       if (this.torn) this.cutHalfLine();
+      // It had whole lines this didn't know of.
+      if (event.seq !== this.count + 1) throw new Error(`event seq ${event.seq} out of order (last ${this.count})`);
       try {
         fs.appendFileSync(this.file, line);
       } catch (e) {
@@ -911,9 +922,30 @@ export class EventLog {
     }
   }
 
+  // Only ever half a line: with a whole one past what this knows of, the log
+  // is read afresh instead.
   private cutHalfLine(): void {
-    if ((fs.statSync(this.file, { throwIfNoEntry: false })?.size ?? 0) > this.size) fs.truncateSync(this.file, this.size);
+    if ((fs.statSync(this.file, { throwIfNoEntry: false })?.size ?? 0) > this.size) {
+      if (this.hasLineAfter(this.size)) {
+        this.torn = false;
+        this.loadIndex();
+        if (this.torn) throw new Error("half a line at the end of the thread's log couldn't be cut off");
+        return;
+      }
+      fs.truncateSync(this.file, this.size);
+    }
     this.torn = false;
+  }
+
+  private hasLineAfter(start: number): boolean {
+    const fd = fs.openSync(this.file, 'r');
+    try {
+      const buf = Buffer.alloc(TAIL_BYTES);
+      for (let at = start, n = 0; (n = fs.readSync(fd, buf, 0, buf.length, at)) > 0; at += n) if (buf.subarray(0, n).includes(0x0a)) return true;
+      return false;
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   // Events with fromSeq <= seq <= toSeq.
@@ -994,10 +1026,16 @@ export class ThreadStore {
   loadAll(): { records: ThreadRecord[]; broken: string[]; unread: string[] } {
     const dir = paths.threads(this.home);
     let names: string[] = [];
-    try {
-      names = fs.readdirSync(dir);
-    } catch {
-      return { records: [], broken: [], unread: [] };
+    for (let i = 1; ; i++) {
+      try {
+        names = fs.readdirSync(dir);
+        break;
+      } catch (e) {
+        if (isMissing(e)) return { records: [], broken: [], unread: [] };
+        // Never started with none: sync would delete them all from Convex as gone.
+        if (i >= READ_TRIES) throw e;
+        sleepSync(READ_WAIT_MS);
+      }
     }
     const records: ThreadRecord[] = [];
     const broken: string[] = [];
@@ -1038,7 +1076,7 @@ export class ThreadStore {
     try {
       text = fs.readFileSync(path.join(paths.threads(this.home), id, 'thread.json'), 'utf8');
     } catch (e) {
-      if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
+      if (isMissing(e)) return undefined;
       throw e;
     }
     let rec: ThreadRecord;
