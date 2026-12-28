@@ -289,7 +289,10 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 189: a phone's review answer takes `noneFor` and `later`
 // (REVIEW_PER_QUESTION_API_VERSION).
 // API 190: a hosted page's project, for the phones (ARTIFACT_PROJECT_API_VERSION).
-export const BACKEND_API_VERSION = 191;
+// API 191: sharing a thread without its pictures (SHARE_PICTURES_API_VERSION).
+// API 192: only the archive marks changed since a time (ARCHIVE_MARKS_SINCE_API_VERSION).
+export const BACKEND_API_VERSION = 192;
+const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
 const REVIEW_PER_QUESTION_API_VERSION = 189;
@@ -3784,6 +3787,10 @@ export class ConvexSync {
       addText: async (a) => (await post('mutation', 'archive:addText', v178 ? a : { ...a, files: a.files.map(({ storageId, sha256 }) => ({ storageId, sha256 })) })) as AddTextAnswer,
       dropText: async (threadId, fromSeq, keep) => (await post('mutation', 'archive:dropText', { threadId, fromSeq, ...(keep && v152 ? { keep } : {}) })) as DropAnswer,
       marks: async (cursor) => (await post('query', 'archive:textMarks', cursor ? { cursor } : {})) as Awaited<ReturnType<ArchiveTextBackend['marks']>>,
+      ...(this.backendApiVersion >= ARCHIVE_MARKS_SINCE_API_VERSION
+        ? { changed: async (since: number, cursor?: string) => (await post('query', 'archive:textMarks', { since, ...(cursor ? { cursor } : {}) })) as Awaited<ReturnType<ArchiveTextBackend['marks']>> }
+        : {}),
+      where: `${this.deps.config.url ?? ''} ${runnerId}`,
       ...(v152 ? { usage: async () => (await post('query', 'archive:textUsage', {})) as Awaited<ReturnType<NonNullable<ArchiveTextBackend['usage']>>> } : {}),
       thread: async (threadId) => (await post('query', 'archive:textThread', { threadId })) as TextThreadAnswer,
       discard: async (storageIds) => {

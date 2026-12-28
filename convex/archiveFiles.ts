@@ -744,7 +744,7 @@ export async function clearArchive(ctx: MutationCtx, runnerId: string, { read, s
   for await (const m of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
     read(m, 1);
     const to = await other(m.threadId);
-    if (to) await ctx.db.patch('archiveMarks', m._id, { runnerId: to, high: undefined });
+    if (to) await ctx.db.patch('archiveMarks', m._id, { runnerId: to, high: undefined, updatedAt: Date.now() });
     else {
       await ctx.db.delete('archiveMarks', m._id);
       await dropNum(ctx, m.threadId);

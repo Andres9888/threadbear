@@ -989,4 +989,7 @@
 //    relay:queueCommand's `share` take `pictures`, with no `access` when only
 //    that changes, and phone:share only for a row that says it: a runner from before 191 would ignore it. An app shows
 //    the switch only for those. A runner sends it only to 191 or later.
-export const API_VERSION = 191;
+// 192: archive:textMarks takes `since` and then gives only the marks changed
+//    from then on, and says Convex's time as `at` (docs/protocol/keys.md,
+//    "Marks"). A runner sends it only to 192 or later.
+export const API_VERSION = 192;

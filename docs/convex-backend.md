@@ -707,6 +707,8 @@ says how far that is on each runner: `off`, `here` or `shared`). The runner uplo
   `archive:textThread` gives one thread's mark, or why it won't take any,
   before a runner uploads anything of a thread with no mark. A drop with
   `keep` (152) leaves the mark at -1 with its `high` instead of deleting it.
+  Every write to one sets `updatedAt` (but `finishAt` alone), as a runner asks
+  for those changed since its last read (191) rather than all of them each hour.
   Stage 3: `rev`, that of the thread's last recorded stretch (files or
   none), kept through a drop to -1 and a move.
 - `archiveCounters` (stage 3): `rev`, one more for every `addText`
@@ -974,6 +976,16 @@ Backend changes (these deploy prod when they land on main; Mike said yes to
    timestamps (`ctx.db.vars.commitTs`, convex 1.49) were the other way: an
    int64 field and index on each table, an API bump, and every size count,
    scrub and export taught about it, for the same saving.
+
+### Quiet checks and archive marks (28 Dec 2026, API 191)
+
+The week of 21 to 27 Dec was 3.55 GB. Schedule runs were 109 MB a day of it:
+about 3,500 runs a day, nearly all checks that found nothing, each claimed,
+confirmed and recorded for 25 to 40 KB, so one schedule every minute could
+pass the free plan's 33 MB a day by itself. Now such a run costs nothing in
+Convex but a record every ten minutes (`QUIET_TELL_MS`, runner/src/schedules.ts).
+`archive:textMarks` was 80 MB a day, every mark read again each hour and at
+each runner start; now it's those changed since, and all of them once a day.
 
 ### The restart cost (5 Nov 2026, API 37)
 

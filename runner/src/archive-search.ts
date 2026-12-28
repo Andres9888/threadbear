@@ -32,7 +32,7 @@ import { END_MS, endWorker, startWorker } from './worker-end.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { toolName } from './archive-format.ts';
-import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type TextSource, type Unclean, type UploadStatus } from './archive-upload.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type KeptMarks, type TextSource, type Unclean, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal } from './archive-index.ts';
 import type { BuildResult, BuildStep, GaveUp, PeriodBuilt } from './archive-build.ts';
 import { periodSpan, samePeriod, type Period } from './archive-periods.ts';
@@ -515,7 +515,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     limits?: { searchMs?: number; saidMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; spansAskMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildMaxSegment?: number; putRetryMs?: number; endMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
-    text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
+    text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; kept?: { read(): KeptMarks | undefined; write(k: KeptMarks): void }; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
   };
   private uploader?: ArchiveUploader;
   // A segment build under way: one asked for (build), or the schedule's of one period.
@@ -646,6 +646,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         log: deps.log,
         ...(deps.now ? { now: deps.now } : {}),
         ...(text.limits ? { limits: text.limits } : {}),
+        ...(text.kept ? { kept: text.kept } : {}),
         source: {
           // With the values known this moment, as `chunk`. The first since every
           // folder was read again as it was switched on: those are the ones

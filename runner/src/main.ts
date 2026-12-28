@@ -20,6 +20,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { readShareImage } from './share-images.ts';
 import { CallerGate } from './rpc-gate.ts';
+import type { KeptMarks } from './archive-upload.ts';
 import { MARK_NAMES, ownThreadMarks, threadOfSocket } from './peer.ts';
 import { threadKey as makeThreadKey } from './rpc-auth.ts';
 import { makePrivate } from './win-acl.ts';
@@ -121,7 +122,7 @@ import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
 import { CloudIdle } from './cloud-idle.ts';
 import { acquireLock } from './lock.ts';
-import { guardRunnerPaths, isDirectory, isRunnerSecret, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
+import { atomicWriteFileSync, guardRunnerPaths, isDirectory, isRunnerSecret, readJsonSync, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
 import { mailScriptProtection, protectedRunnerPaths } from './secrets-guard.ts';
 import { MailPins, setMailPins } from './mail-pins.ts';
 import { useGitSnapshotHome } from './safe-git.ts';
@@ -1992,7 +1993,17 @@ async function main(): Promise<void> {
           },
           elsewhere: farThreads,
           // Its text to the user's own Convex too (archive-upload.ts, stage 2).
-          text: { backend: () => sync.archiveText(), sha256: (bytes) => crypto.createHash('sha256').update(bytes).digest('hex') },
+          text: {
+            backend: () => sync.archiveText(),
+            sha256: (bytes) => crypto.createHash('sha256').update(bytes).digest('hex'),
+            kept: {
+              read: () => {
+                const k = readJsonSync<KeptMarks>(path.join(cfg.home, 'archive-marks.json'));
+                return k?.v === 1 && Array.isArray(k.marks) ? k : undefined;
+              },
+              write: (k) => atomicWriteFileSync(path.join(cfg.home, 'archive-marks.json'), JSON.stringify(k)),
+            },
+          },
         });
   if (archiveSearch) runner.onNotification((n) => archiveSearch?.notify(n));
   // Asking the Open Anything box for a thread by what it's about (thread-ask.ts).

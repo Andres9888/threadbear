@@ -521,7 +521,7 @@ async function switchThread(ctx: MutationCtx, m: Move): Promise<void> {
   // From here on S's index lets go of its text, and T's never has it: a
   // search reads what's up to here itself (archiveSearch.ts olderOf).
   const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', m.threadId)).first();
-  if (mark) await ctx.db.patch('archiveMarks', mark._id, { movedTo: m.to, movedAt: now, movedRev: mark.rev ?? 0, movedSeq: mark.throughSeq });
+  if (mark) await ctx.db.patch('archiveMarks', mark._id, { movedTo: m.to, movedAt: now, movedRev: mark.rev ?? 0, movedSeq: mark.throughSeq, updatedAt: now });
   await moveView(ctx, m.from, t.view, undefined);
   await moveView(ctx, m.to, undefined, t.view);
   await buryIndexRows(ctx, m.threadId, m.to);
@@ -727,7 +727,7 @@ export const rehomeRows = machines.internalMutation({
     // not S's `high` (archive.ts): T never sends S's text again, so none of
     // it is a re-send of T's, and its files T had no room for are holes.
     if (name === 'archiveText' && cursor === null) {
-      for (const mk of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) if (mk.runnerId === from) await ctx.db.patch('archiveMarks', mk._id, { runnerId: to, high: undefined });
+      for (const mk of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) if (mk.runnerId === from) await ctx.db.patch('archiveMarks', mk._id, { runnerId: to, high: undefined, updatedAt: Date.now() });
     }
     for (const row of page.page as Record<string, any>[]) {
       if (name === 'archiveText') {

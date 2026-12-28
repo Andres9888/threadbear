@@ -353,7 +353,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   hibernating thread you messaged, with the model's one-sentence reason, which
   stays on this Mac,
   `schedule-runs/`, schedule runs your Convex backend hasn't been told
-  of yet, a file each, kept only until it has, `activity/`, the activity
+  of yet (one whose check found nothing waits up to about ten minutes), a file each, kept only until it has, `activity/`, the activity
   log, only while Keep an activity log is on in Settings > Advanced (what
   you click, open, choose and send in the app, never what you type; a file
   a day, each deleted after 30 days, left out of Time Machine and never
@@ -1222,7 +1222,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   up through a one-hour upload ticket (`archive:textUploadUrl`, then
   `archive:addText`); what's been uploaded is asked of Convex
   (`archive:textMarks`, and `archive:textThread` for a thread it has no
-  mark for) and kept only in memory. Each stretch is masked again with the
+  mark for) and kept in memory and in `archive-marks.json` (thread ids and
+  how far each has gone up, no text), so a restart asks only what changed. Each stretch is masked again with the
   secret values known as it's built; when the runner learns new ones, the
   index worker looks for them in what it has already sent and has those
   threads sent again masked, keeping a keyed hash of each value it has

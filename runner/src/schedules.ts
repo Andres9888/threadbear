@@ -117,10 +117,21 @@ type UnrecordedRun = RanParams & { since: number; slot?: string };
 // What only this process keeps about one: how often it's been tried, whether
 // that's been warned of, and whether the backend has said yes (it's
 // forgotten once a row shows it, as a yes can come with the row edited).
-type HeldRun = UnrecordedRun & { tries?: number; warned?: boolean; acked?: boolean; retriedFor?: string };
+// `quiet`: one that found nothing, not told to the backend before then.
+type HeldRun = UnrecordedRun & { quiet?: number; tries?: number; warned?: boolean; acked?: boolean; retriedFor?: string };
 type Hold = { kind: 'due' | 'request'; expect: string; lost: boolean; timer?: TimerHandle };
 // convex/sync.ts claimSchedule's claim lasts 2 minutes; renewed well inside it.
 const CLAIM_RENEW_MS = 45_000;
+// A check that finds nothing sends nothing, so it needs no claim: claiming,
+// confirming and recording each one cost 25 to 40 KB of Convex I/O a run (28
+// Dec 2026), and one every minute alone was past the free plan. So while
+// Convex has taken a run or claim of the schedule within QUIET_CHECK_MS, its
+// check runs first, and a run that finds nothing is only written down here
+// (`unrecorded`), and told to Convex when it hasn't heard for QUIET_TELL_MS.
+// One that finds something is claimed before it's sent, as ever. Past
+// QUIET_CHECK_MS (offline, or just started) it's claimed first again.
+const QUIET_TELL_MS = 10 * 60_000;
+const QUIET_CHECK_MS = 20 * 60_000;
 const runKey = (r: RanParams) => `${r.scheduleId}\n${r.lastRun.at}\n${r.lastRun.outcome}\n${r.lastRun.threadId ?? ''}`;
 type Outcome = NonNullable<Schedule['lastRun']>;
 type ScheduleHistory = { id: string; createdAt: string; runs: Outcome[] };
@@ -348,6 +359,8 @@ export class Scheduler {
   // until it lands.
   private unrecorded = new Map<string, HeldRun>();
   private recording = new Set<string>();
+  // When the backend last took a run or a claim of each schedule.
+  private heardAt = new Map<string, number>();
   // Claims this process holds while it checks, sends and records a run, by
   // schedule (hold): renewed before they lapse, as a check can run longer
   // than a claim lasts.
@@ -1747,9 +1760,9 @@ export class Scheduler {
   // stays sent; one the backend can't be told of yet is written down first
   // and tried again until it lands (`unrecorded` says why).
   // `slot`: the nextRunAt a due run was claimed at.
-  private async recordRun(rec: ScheduleRecord, sent: boolean, request?: string, slot?: string): Promise<void> {
+  private async recordRun(rec: ScheduleRecord, sent: boolean, request?: string, slot?: string, quiet = false): Promise<void> {
     if (!this.backend || !rec.lastRun) return;
-    const run: UnrecordedRun = {
+    const run: HeldRun = {
       scheduleId: rec.id,
       lastRun: { ...rec.lastRun },
       sent,
@@ -1761,6 +1774,7 @@ export class Scheduler {
       since: this.clock.now(),
       ...(slot ? { slot } : {}),
     };
+    if (quiet) this.keepQuiet(run);
     this.unrecorded.set(runKey(run), run);
     // On disk before it's sent: if this process goes before the backend
     // answers, the next one still knows the run happened.
@@ -1768,20 +1782,40 @@ export class Scheduler {
     await this.recordRuns(rec.id);
   }
 
+  // A run that found nothing waits to be told (QUIET_TELL_MS), and takes the
+  // place of the one waiting before it: the backend only needs the last, from
+  // the slot its row still says.
+  private keepQuiet(run: HeldRun): void {
+    run.quiet = (this.heardAt.get(run.scheduleId) ?? -Infinity) + QUIET_TELL_MS;
+    for (const [key, r] of [...this.unrecorded]) {
+      if (r.scheduleId !== run.scheduleId || r.quiet === undefined || r.acked || r.tries || r.expectUpdatedAt !== run.expectUpdatedAt || this.recording.has(key)) continue;
+      if (r.slot) run.slot = r.slot;
+      this.forgetRun(key);
+    }
+  }
+
+  private toldAll(scheduleId: string): boolean {
+    for (const r of this.unrecorded.values()) if (r.scheduleId === scheduleId && !r.acked) return false;
+    return true;
+  }
+
   // Tells the backend about a schedule's unrecorded runs, oldest first,
-  // stopping at the first that fails (tried again next tick).
-  private async recordRuns(scheduleId: string): Promise<void> {
+  // stopping at the first that fails (tried again next tick). A quiet one
+  // waits its time, unless something after it is to be told (`all`).
+  private async recordRuns(scheduleId: string, all = false): Promise<void> {
     const backend = this.backend;
     if (!backend) return;
     for (const [key, run] of [...this.unrecorded]) {
       if (run.scheduleId !== scheduleId || run.acked) continue;
+      if (!all && run.quiet !== undefined && run.quiet > this.clock.now() && ![...this.unrecorded.values()].some((r) => r.scheduleId === scheduleId && r.quiet === undefined && !r.acked)) continue;
       // Already being told (a run now while a tick is at it): in order, so
       // the rest wait for it too.
       if (this.recording.has(key)) return;
       this.recording.add(key);
       try {
-        const { since: _s, slot: _sl, tries: _t, warned: _w, acked: _a, retriedFor: _rf, ...p } = run;
+        const { since: _s, slot: _sl, tries: _t, warned: _w, acked: _a, retriedFor: _rf, quiet: _q, ...p } = run;
         await backend.ran(p);
+        this.heardAt.set(scheduleId, this.clock.now());
         // A yes for what was sent: if an edit came in meanwhile and the run
         // took its updatedAt (overlayUnrecorded), it's told again with that.
         if (run.expectUpdatedAt === p.expectUpdatedAt) run.acked = true;
@@ -1943,7 +1977,7 @@ export class Scheduler {
   }
 
   private saveRun(run: HeldRun): void {
-    const { tries: _t, warned: _w, acked: _a, ...r } = run;
+    const { tries: _t, warned: _w, acked: _a, quiet: _q, ...r } = run;
     try {
       fs.mkdirSync(this.runsDir, { recursive: true });
       atomicWriteFileSync(this.runFile(runKey(r)), `${JSON.stringify(r)}\n`);
@@ -2084,11 +2118,37 @@ export class Scheduler {
         if (this.frozenForMove(rec.threadId) || this.stillActivating(rec)) continue;
         if (this.slotRan(rec.id, rec.nextRunAt) || this.ranElsewhere(rec.id, (r) => r.slot === rec.nextRunAt)) continue;
         const due = rec.nextRunAt;
+        // What the check runs as: the record can change in place while it
+        // runs and while the claim is confirmed below, and its result is
+        // only for that command in that folder (Codex's review).
+        const checkedAs = { command: rec.check, folder: rec.check ? this.checkFolder(rec) : undefined };
+        let early: Awaited<ReturnType<Scheduler['checked']>>;
+        if (rec.check && now - (this.heardAt.get(rec.id) ?? -Infinity) <= QUIET_CHECK_MS) {
+          early = await this.checked(rec);
+          if (this.stopped) continue;
+          // As it is now (stillClaimed says why), and nothing is held to let go of.
+          const after = this.items.get(rec.id);
+          if (early === 'later' || !after || !this.mine(after) || after.createdAt !== rec.createdAt || after.paused || after.finishedAt || after.nextRunAt !== due) continue;
+          if (after.check !== checkedAs.command || this.checkFolder(after) !== checkedAs.folder) continue;
+          rec = after;
+          if (early && 'skip' in early) {
+            await this.send(rec, false, early);
+            if (rec.at) this.finish(rec);
+            else this.planAfterRun(rec);
+            await this.recordRun(rec, false, undefined, due, !rec.at);
+            continue;
+          }
+          // To be sent: Convex hears of the quiet runs first, or it has an
+          // older slot than the one to claim. What the check printed is kept.
+          await this.recordRuns(rec.id, true);
+          if (!this.toldAll(rec.id)) continue;
+        }
         const claimed = await backend.claim(rec.id, 'due', due).catch((e) => {
           this.log.warn('could not claim a schedule run', { scheduleId: rec.id, error: String(e) });
           return false;
         });
         if (!claimed || this.stopped) continue;
+        this.heardAt.set(rec.id, this.clock.now());
         this.hold(backend, rec.id, 'due', due);
         // The record as it is now: the subscription may have brought a
         // newer one (its check changed) or none (deleted, maybe by another
@@ -2096,11 +2156,11 @@ export class Scheduler {
         const fresh = this.stillDue(backend, rec, due);
         if (!fresh) continue;
         rec = fresh;
-        // What the check runs as: the record can change in place while it
-        // runs and while the claim is confirmed below, and its result is
-        // only for that command in that folder (Codex's review).
-        const checkedAs = { command: rec.check, folder: rec.check ? this.checkFolder(rec) : undefined };
-        const checked = await this.checked(rec);
+        if (!early) {
+          checkedAs.command = rec.check;
+          checkedAs.folder = rec.check ? this.checkFolder(rec) : undefined;
+        }
+        const checked = early ?? (await this.checked(rec));
         if (this.stopped) continue;
         const after = this.stillDue(backend, rec, due);
         if (!after) continue;

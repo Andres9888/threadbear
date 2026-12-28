@@ -1228,6 +1228,9 @@ export const appSchema = defineSchema({
   })
     .index('by_threadId', ['threadId'])
     .index('by_moved', ['movedTo', 'movedAt'])
+    // What a runner's reading its marks again asks for (textMarks `since`):
+    // whatever changes something textMarks gives sets `updatedAt`.
+    .index('by_runner_updated', ['runnerId', 'updatedAt'])
     .index('by_runner_thread', ['runnerId', 'threadId']),
   // The archive's deployment-wide counters (stage 3): `rev`, the newest
   // revision an addText took, and `num`, the last thread number given.

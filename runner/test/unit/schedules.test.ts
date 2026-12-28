@@ -1924,7 +1924,8 @@ test('a backend cron with a check skips running the check while its previous thr
   for (let i = 0; i < 8; i++) await tick();
   assert.equal(seen.length, 2, 'check ran fresh after retry');
   assert.equal(threads().length, 1, 'nothing new so no thread started');
-  assert.match(b.rows.get(sc.id)?.lastRun?.note ?? '', /nothing new/);
+  // Known here at once; the backend is told within ten minutes.
+  assert.match(s.list().find((x) => x.id === sc.id)?.lastRun?.note ?? '', /nothing new/);
   s.stop();
 });
 
@@ -2994,4 +2995,126 @@ test("245: one that takes the default, made or changed by a thread before the fi
   const kept = JSON.parse(fs.readFileSync(path.join(h.home, 'schedule-modes-since.json'), 'utf8'));
   assert.deepEqual([kept.mode, kept.ids['only-in-backend']], ['auto', old]);
   sched.stop();
+});
+
+// 28 Dec 2026: a check that found nothing was claimed, confirmed and recorded
+// in Convex each time, so one every minute alone cost more than the free plan.
+async function quietSchedule(answer: () => string, cron = '* * * * *') {
+  const h = makeHarness();
+  const { thread } = idleThread(h);
+  const b = fakeBackend(h.clock, [LAPTOP]);
+  let checks = 0;
+  const start = async (holder: string) => {
+    const sched = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger, zone: () => 'UTC', self: LAPTOP, syncOn: true, runCheck: async () => (checks++, { ok: true, output: answer() }) });
+    sched.start();
+    await sched.attach(b.for(holder, LAPTOP.id));
+    for (let i = 0; i < 6; i++) await tick();
+    return sched;
+  };
+  const sched = await start('laptop-a');
+  const sc = await sched.create({ text: 'Look', cron, threadId: thread.id, check: 'true' });
+  const minutes = async (n: number) => {
+    // Half a minute at a time, as the scheduler looks.
+    for (let m = 0; m < 2 * n; m++) {
+      h.clock.advance(MIN / 2);
+      for (let i = 0; i < 10; i++) await tick();
+    }
+  };
+  const count = (what: string) => b.calls.filter((c) => c.startsWith(what)).length;
+  const sent = () => h.events(thread.id).filter((e) => e.type === 'user.message' && e.text?.includes('Look')).length;
+  return { h, b, sc, sched, start, minutes, count, sent, checks: () => checks };
+}
+
+test('a check every minute that finds nothing runs each minute, and tells the backend every ten', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(1);
+  assert.deepEqual([q.checks(), q.count('ran skipped')], [1, 1], 'the first is claimed and told');
+  // The first one's claim is looked at once more, 45 seconds on.
+  await q.minutes(1);
+  const claims = q.count('claim');
+  await q.minutes(29);
+  assert.equal(q.checks(), 31, 'none missed');
+  assert.equal(q.count('claim'), claims, 'none claimed');
+  assert.equal(q.count('ran skipped'), 4);
+  assert.equal(q.b.rows.get(q.sc.id)!.nextRunAt, iso(q.h.clock.now()), 'and the backend has all but the latest');
+  assert.equal(q.sent(), 0);
+  q.sched.stop();
+});
+
+test('a check that finds something after quiet runs is claimed and sent once, the quiet ones told first', async () => {
+  let says = '';
+  const q = await quietSchedule(() => says);
+  await q.minutes(4);
+  const from = q.b.calls.length;
+  says = 'news';
+  await q.minutes(1);
+  says = '';
+  assert.equal(q.sent(), 1);
+  const calls = q.b.calls.slice(from);
+  assert.equal(calls[0], 'ran skipped');
+  assert.match(calls[1]!, /^claim due/);
+  assert.equal(calls.filter((c) => c === 'ran sent').length, 1);
+  assert.equal(q.b.rows.get(q.sc.id)!.runs, 1);
+  await q.minutes(3);
+  assert.equal(q.sent(), 1, 'never again');
+  q.sched.stop();
+});
+
+test('what a check finds while the backend is away is kept, and sent once it answers', async () => {
+  let says = '';
+  const q = await quietSchedule(() => says);
+  await q.minutes(3);
+  q.b.setDown(true);
+  says = 'news';
+  await q.minutes(2);
+  says = '';
+  assert.equal(q.sent(), 0, 'nothing goes without a claim');
+  q.b.setDown(false);
+  await q.minutes(2);
+  assert.equal(q.sent(), 1);
+  assert.equal(q.b.rows.get(q.sc.id)!.runs, 1);
+  q.sched.stop();
+});
+
+test('with no word from the backend for twenty minutes, a check is claimed before it runs again', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(2);
+  q.b.setDown(true);
+  await q.minutes(40);
+  const checks = q.checks();
+  assert.ok(checks <= 24, `${checks} checks`);
+  await q.minutes(5);
+  assert.equal(q.checks(), checks, 'none without a claim');
+  q.sched.stop();
+});
+
+test('a runner that starts after quiet runs does not run their slots again, and tells them', async () => {
+  const q = await quietSchedule(() => '');
+  await q.minutes(5);
+  const checks = q.checks();
+  const told = q.count('ran skipped');
+  q.sched.stop();
+  const next = await q.start('laptop-b');
+  assert.equal(q.checks(), checks);
+  await q.minutes(1);
+  assert.equal(q.checks(), checks + 1);
+  assert.ok(q.count('ran skipped') > told);
+  assert.equal(q.b.rows.get(q.sc.id)!.nextRunAt, iso(q.h.clock.now()), 'what the last one left');
+  assert.equal(next.list().find((s) => s.id === q.sc.id)!.nextRunAt, iso(q.h.clock.now() + MIN));
+  next.stop();
+});
+
+test('a schedule paused or deleted elsewhere during a quiet check is left as it is', async () => {
+  let during: (() => void) | undefined;
+  const q = await quietSchedule(() => (during?.(), 'news'.slice(0, during ? 4 : 0)));
+  await q.minutes(3);
+  during = () => {
+    during = undefined;
+    q.b.rows.delete(q.sc.id);
+    q.b.push();
+  };
+  const claims = q.count('claim');
+  await q.minutes(3);
+  assert.deepEqual([q.sent(), q.count('claim')], [0, claims]);
+  q.sched.stop();
 });

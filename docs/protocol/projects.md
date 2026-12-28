@@ -792,7 +792,14 @@ schedule keeps `poolId` (and `provider`), so the run still picks its login.
   records the run (a check can run 5 minutes), asks once more just before
   the send and sends nothing if it's no longer its, and keeps it until
   `sync:scheduleRan` gets through: a lapsed claim let the other process
-  send the same run again. What it
+  send the same run again. A run whose check finds nothing sends nothing,
+  so while the backend has taken a run or claim of that schedule in the last
+  20 minutes its check runs before any claim, and a run that found nothing is
+  kept in `schedule-runs/` and told to the backend at most every 10 minutes,
+  the last standing for those before it: another Mac, the phone and the
+  website can show such a schedule's last and next run up to about that late.
+  When a check finds something, the runs kept are told first, then the run is
+  claimed as above. What it
   sends is the claimed schedule as it is once the claim (and its check)
   come back: still there, still this runner's, and the same schedule
   (`createdAt`), or nothing is sent and the claim is let go. The main Mac

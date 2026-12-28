@@ -450,7 +450,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size (at least 4 KB) against the archive's own allowance and limit; `resend` (152) for text the thread's mark says Convex held before; `bytes` (152), the file's size, checked before its body goes |
 | `addText` | its own | `runnerId`; one stretch of the thread's text: the thread its runner's, the files its own unnamed archive uploads, starting past the thread's mark (API 151) |
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
-| `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
+| `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor` (only those changed from `since`, API 191), and its archive usage (API 151) |
 | `textUsage` | its own | `runnerId`; its archive usage alone, as `textMarks` gives it (API 152); to one that may upload, also `leaving`: bytes of `total` on their way out, segments retired and not purged yet and this runner's staged parts (none from a backend before stage 3's S7). `usage` wherever it's given also has `taken` (180), the count `indexReport` goes by: a runner that hasn't heard of the last one reads its marks again before it sends |
 | `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; API 154, a runner's segment build) |
 | `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
@@ -994,8 +994,13 @@ website never do, and see no change.
   badly could fill it with new text once (upload a little, drop it, send
   more back in its place). That is accepted: it's bounded, it's the
   owner's own allowed runner, and stage 6's eviction makes room.
-- **Marks.** `archive:textMarks({ key, runnerId, cursor? })`: the runner's
-  marks a page at a time, with its usage and the deployment's total and cap.
+- **Marks.** `archive:textMarks({ key, runnerId, cursor?, since? })`: the runner's
+  marks a page at a time, with its usage and the deployment's total and cap,
+  and Convex's time as `at`. With `since` (191) only those changed from then
+  on; one deleted or moved off isn't said. The runner keeps what it read
+  (`archive-marks.json`) and asks each hour, and as it starts, from ten
+  minutes before its last read. It reads all of them once a day, when `taken`
+  isn't what it knows of, and after a refused drop.
   `archive:textThread({ key, runnerId, threadId })`: one thread's `{
   throughSeq, rules?, high?, holes?, rev?, num?, moved? }` (-1 for none; `high`,
   `holes`, `rev`, `num` and `moved` (178: it came from another computer, and
