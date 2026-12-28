@@ -43,6 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxDefaults
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -626,6 +628,19 @@ private fun LoadingRow() {
 }
 
 /**
+ * How far a thread's row is swiped, forgotten once the row goes. Material's
+ * own is saved by the row's key, so a row that came back (refused, no signal,
+ * brought back from Archived) archived itself again for as long as it was on
+ * screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun rememberRowSwipe(): SwipeToDismissBoxState {
+    val threshold = SwipeToDismissBoxDefaults.positionalThreshold
+    return remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, threshold) }
+}
+
+/**
  * A row in Starred, Inbox, Running, or waiting on a schedule: swipe left to
  * archive, right to hibernate (or wake, a starred one that's asleep), and
  * hold for the rest, as the iPhone's swipe actions and context menu.
@@ -638,7 +653,7 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
     val asleep = under == PhoneSection.STARRED && InboxSections.isAsleep(t, rows.now)
     val task = if (under == PhoneSection.INBOX) rows.tasks.state.inboxHeld[t.threadId] else null
     var menu by remember { mutableStateOf(false) }
-    val state = rememberSwipeToDismissBoxState()
+    val state = rememberRowSwipe()
     LaunchedEffect(state.currentValue) {
         when (state.currentValue) {
             SwipeToDismissBoxValue.EndToStart -> {
@@ -693,7 +708,7 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
 private fun PutAwayRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val change = if (under == PhoneSection.ARCHIVED) ThreadChange.Unarchive else ThreadChange.Wake
-    val state = rememberSwipeToDismissBoxState()
+    val state = rememberRowSwipe()
     LaunchedEffect(state.currentValue) {
         if (state.currentValue == SwipeToDismissBoxValue.EndToStart) {
             model.shell.bringBack(t.threadId, change)
