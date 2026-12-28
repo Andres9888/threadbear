@@ -440,16 +440,15 @@ impl Threadbear {
     }
 
     /// `runnerName(of:)`: "bruce" for another runner's thread.
-    /// A thread on a virtual runner is named after it ("Cloud (Fly)"):
-    /// its box's own name is only its machine's id.
+    /// A thread's own box is "the cloud": its name is only its machine's id.
     pub(crate) fn runner_name_of(&self, runner_id: &str) -> String {
         let Some(r) = self.remote.runners.iter().find(|r| r.id == runner_id) else {
             return "another Mac".to_owned();
         };
-        match r.runner_box.as_ref().and_then(|b| b.service.as_deref()) {
-            Some(service) => self.service_name_of(service),
-            None => r.name.clone(),
+        if r.runner_box.is_some() {
+            return "the cloud".to_owned();
         }
+        r.name.clone()
     }
 
     /// `runnerLabel(of:)`: the runner's name on a sidebar row ("m5",
