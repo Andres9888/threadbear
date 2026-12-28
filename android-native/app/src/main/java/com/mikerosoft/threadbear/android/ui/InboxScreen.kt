@@ -109,6 +109,7 @@ import com.mikerosoft.threadbear.kit.ThreadSearch
 import com.mikerosoft.threadbear.kit.changedHeadings
 import com.mikerosoft.threadbear.kit.isInboxZero
 import java.time.Instant
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -659,7 +660,8 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
             SwipeToDismissBoxValue.EndToStart -> {
                 model.change(t.threadId, ThreadChange.Archive)
                 // Gone from the list at once; back in place if it couldn't go.
-                if (!model.shell.archiving(t.threadId)) state.reset()
+                model.commands.entries.first { !model.shell.archiving(t.threadId) }
+                state.reset()
             }
             SwipeToDismissBoxValue.StartToEnd -> {
                 if (asleep) model.change(t.threadId, ThreadChange.Wake) else rows.hibernate(t)
@@ -712,7 +714,8 @@ private fun PutAwayRow(t: PhoneThread, under: PhoneSection, rows: RowContext, mo
     LaunchedEffect(state.currentValue) {
         if (state.currentValue == SwipeToDismissBoxValue.EndToStart) {
             model.shell.bringBack(t.threadId, change)
-            if (t.threadId !in model.bringingBack(model.commands.entries.value)) state.reset()
+            model.commands.entries.first { t.threadId !in model.bringingBack(it) }
+            state.reset()
         }
     }
     SwipeToDismissBox(
