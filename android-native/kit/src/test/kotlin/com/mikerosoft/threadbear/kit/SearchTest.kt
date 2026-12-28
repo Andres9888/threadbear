@@ -291,6 +291,19 @@ class SearchTest {
         assertEquals(null, s.ask.found.value.rows)
     }
 
+    @Test fun tryAgainAsksAtOnceAndOnlyWhereItCouldnt() = runTest {
+        val s = Screen(this)
+        s.ask.want("dentist"); s.ask.retry(); pass(300)
+        s.ask.retry(); runCurrent()
+        assertEquals(1, s.asked.size)
+        s.asked.last().completeExceptionally(IllegalStateException("no")); runCurrent()
+        s.ask.retry(); runCurrent()
+        assertEquals(2, s.asked.size)
+        assertEquals(null, s.ask.found.value.trouble)
+        answer(s, said)
+        assertEquals(listOf("inbox Said"), s.drawn())
+    }
+
     @Test fun aLateAnswerThatSettlesItCancelsTheRetry() = runTest {
         val s = Screen(this)
         val b = thread("B", 6).copy(waitState = WaitState.DONE)

@@ -45,6 +45,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -69,6 +70,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -95,13 +97,13 @@ import com.mikerosoft.threadbear.kit.RunnerOrder
 import com.mikerosoft.threadbear.kit.ScheduleWake
 import com.mikerosoft.threadbear.kit.SearchHit
 import com.mikerosoft.threadbear.kit.SearchMove
+import com.mikerosoft.threadbear.kit.SearchTrouble
 import com.mikerosoft.threadbear.kit.SearchWords
 import com.mikerosoft.threadbear.kit.StartingThread
 import com.mikerosoft.threadbear.kit.TasksButton
 import com.mikerosoft.threadbear.kit.ThreadAsk
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadSearch
-import com.mikerosoft.threadbear.kit.WaitState
 import com.mikerosoft.threadbear.kit.changedHeadings
 import com.mikerosoft.threadbear.kit.isInboxZero
 import java.time.Instant
@@ -411,14 +413,15 @@ private fun SearchResults(
     val list = rememberLazyListState()
     LaunchedEffect(list) { list.interactionSource.interactions.collect { if (it is DragInteraction.Start) keyboard?.hide() } }
     @Composable
-    fun Note(words: String, waiting: Boolean = false) = Row(
+    fun Note(words: String, waiting: Boolean = false, again: (() -> Unit)? = null) = Row(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         if (waiting) {
             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(10.dp))
         }
-        Text(words, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(words, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (again != null) TextButton(again) { Text("Try again", color = LocalSignals.current.accent) }
     }
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = padding) {
         if (nothing) {
@@ -445,7 +448,7 @@ private fun SearchResults(
             stickyHeader(key = "h:inside") { Heading("Inside threads", search.inside.size, folded = false, foldable = false) {} }
             insideRows(search.inside, inside)
             if (asking) item(key = "searching") { Note("Searching messages", waiting = true) }
-            if (trouble != null) item(key = "trouble") { Note(trouble.words) }
+            if (trouble != null) item(key = "trouble") { Note(trouble.words, again = if (trouble == SearchTrouble.FAILED) ask::retry else null) }
         }
     }
     Status(
@@ -460,13 +463,14 @@ private fun SearchResults(
     )
 }
 
-/** Threads found by what was said in them, wherever each is: a put-away one swipes back as it does under its own heading. */
+/** Threads found by what was said in them, each swiped as under the heading it has when it isn't searched for (InboxSections.placement). */
 private fun LazyListScope.insideRows(threads: List<PhoneThread>, rows: RowContext) {
     items(threads, key = { "inside:${it.threadId}" }) { t ->
-        when {
-            t.archivedAt != null || t.waitState == WaitState.ARCHIVED -> PutAwayRow(t, PhoneSection.ARCHIVED, rows, animated(rows.glide))
-            InboxSections.isSnoozed(t, rows.now) -> PutAwayRow(t, PhoneSection.HIBERNATING, rows, animated(rows.glide))
-            else -> InboxRow(t, PhoneSection.INBOX, rows, animated(rows.glide))
+        when (val under = InboxSections.placement(t, rows.now, rows.wakes)) {
+            null -> PutAwayRow(t, if (SearchMove.ARCHIVE.made(t, rows.now)) PhoneSection.ARCHIVED else PhoneSection.HIBERNATING, rows, animated(rows.glide))
+            // Its row leaves "Working" to the heading, which isn't over it here.
+            PhoneSection.RUNNING -> InboxRow(t, PhoneSection.INBOX, rows, animated(rows.glide))
+            else -> InboxRow(t, under, rows, animated(rows.glide))
         }
     }
 }
@@ -846,7 +850,7 @@ fun ThreadRow(
                 val runners by model.runners.collectAsStateWithLifecycle()
                 val runner = if (runners.size > 1) runners.firstOrNull { it.runnerId == t.runnerId }?.name else null
                 val doing = RowStatus.doing(t)
-                val line = if (hit != null) t.placeText else listOfNotNull(InboxSections.wakeLine(t, now), t.placeText, runner, doing).joinToString(" · ")
+                val line = (if (hit != null) listOfNotNull(t.placeText, runner) else listOfNotNull(InboxSections.wakeLine(t, now), t.placeText, runner, doing)).joinToString(" · ")
                 Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
@@ -889,7 +893,8 @@ fun ThreadRow(
                 }
                 Text(
                     said, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    // Two rows of the largest text are a few words.
+                    maxLines = if (LocalDensity.current.fontScale >= 1.5f) 4 else 2, overflow = TextOverflow.Ellipsis,
                 )
             }
         }

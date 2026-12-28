@@ -87,7 +87,7 @@ data class ThreadSearch(
     }
 }
 
-/** Why the search has no answer from Convex, in the words the website uses too. */
+/** Why the search has no answer from Convex, in the words the website uses too. Offline, it goes by itself once there's a connection. */
 enum class SearchTrouble(val words: String) {
     OFFLINE("Offline, so older messages weren't searched"),
     FAILED("Couldn't search older messages"),
@@ -235,6 +235,13 @@ class ThreadAsk(
             if (early) waitFor(setOf(id))
         }
         say()
+    }
+
+    /** Try again, where it says it couldn't. */
+    fun retry() {
+        if (!broken) return
+        timer?.cancel(); timer = null
+        look()
     }
 
     /** Whether there's a connection. Nothing is sent without one, and what's still wanted goes once it's back. */
