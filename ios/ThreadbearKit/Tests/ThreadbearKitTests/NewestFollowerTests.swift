@@ -64,4 +64,20 @@ import Testing
         f.moved(from: place(5080), to: place(5000))
         #expect(f.follows)
     }
+
+    /// Opened at a message found in a search, near the end or not: a new one
+    /// coming in doesn't move it until he scrolls down there himself.
+    @Test func openedAtAMessageItStaysUntilHeScrolls() {
+        var f = NewestFollower()
+        f.hold()
+        f.moved(from: place(4000), to: place(5000))
+        #expect(!f.follows)
+        f.release()
+        #expect(!f.follows)
+        f.moved(from: place(4000), to: place(4980))
+        #expect(f.follows)
+        f.hold()
+        f.sent()
+        #expect(f.follows)
+    }
 }

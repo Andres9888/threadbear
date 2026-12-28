@@ -228,6 +228,24 @@ import Testing
         #expect(h.images.map(\.seq).sorted() == [922, 1001])
     }
 
+    /// Reading back through a thread as the phone comes back from a long time
+    /// away: what came meanwhile is read in between, and nothing here goes.
+    @Test func comingBackAfterAWholePageKeepsWhatWasThere() {
+        var h = MessageHistory(), newer = MessageHistory()
+        h.takeLive(page(921...1000, hasMore: true))
+        h.takeOlder(page(721...920, hasMore: true), before: 921)
+        #expect(!h.misses(page(990...1069, hasMore: true)))
+        #expect(h.misses(page(1301...1380, hasMore: true)))
+        newer.takeLive(page(1301...1380, hasMore: true))
+        newer.takeOlder(page(1101...1300, hasMore: true), before: 1301)
+        #expect(!h.meets(newer))
+        newer.takeOlder(page(901...1100, hasMore: true), before: 1101)
+        #expect(h.meets(newer))
+        h.take(newer)
+        #expect(h.messages.map(\.seq) == Array(721...1380))
+        #expect(h.live?.messages.count == 80 && h.nextBefore == 721)
+    }
+
     /// A whole short thread, as it grows past a page: it said there was more
     /// before its first message, and Load earlier came in at the top.
     @Test func aThreadGrowingPastAPageHasNothingBeforeItsStart() {

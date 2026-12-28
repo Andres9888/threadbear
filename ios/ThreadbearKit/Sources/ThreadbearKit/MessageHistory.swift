@@ -98,6 +98,31 @@ public struct MessageHistory: Sendable, Equatable {
         if let first = page.messages.first?.seq { lowest = min(lowest ?? first, first) }
     }
 
+    /// Whether there may be messages between this and a new live page (the
+    /// phone was away while a whole page of new ones came), which `takeLive`
+    /// would start again from the newest for.
+    public func misses(_ page: MessagePage) -> Bool {
+        guard let last = live?.messages.last?.seq, let first = page.messages.first?.seq else { return false }
+        return last < first
+    }
+
+    /// Whether `newer`, read back from a page this misses, has reached it.
+    public func meets(_ newer: MessageHistory) -> Bool {
+        guard newer.hasMore, let last = live?.messages.last?.seq, let first = newer.firstSeq else { return true }
+        return first <= last
+    }
+
+    /// What came while the phone was away, read back until it `meets` this:
+    /// nothing here goes, so whoever's reading keeps their place.
+    public mutating func take(_ newer: MessageHistory) {
+        guard let page = newer.live else { return }
+        takeLive(MessagePage(messages: newer.messages, hasMore: newer.hasMore, images: newer.images))
+        loadedRows = min(loadedRows + newer.loadedRows, Self.olderMaxRows * Self.loadedMax)
+        loadedPictures = min(loadedPictures + newer.loadedPictures, Self.olderMaxPictures * Self.loadedMax)
+        loadedBytes = min(loadedBytes + newer.loadedBytes, Self.olderMaxBytes * Self.loadedMax)
+        takeLive(page)
+    }
+
     /// About how much a row holds: its text and the other words on it,
     /// plus a little for the rest. Counted from lengths Swift already
     /// knows, so it costs nothing per update.
