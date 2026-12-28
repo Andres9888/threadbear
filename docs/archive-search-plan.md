@@ -3450,7 +3450,7 @@ the line.
 - **The rows** (`ThreadSearch.inside`, drawn by InsideThreads.swift). A thread
   the phone hasn't loaded that matches by name goes in its own state's
   section, after the others there. They all went under Archived before.
-- **Opening one.** `MessageSeek` reads back 200 messages at a time, ten pages
+- **Opening one.** `MessageSeek` reads back 200 messages at a time, three pages
   before it asks, and they go into the thread together once the message is
   there, so the view moves once. Getting there (`Arrival`) and the mark
   (`FoundPlace`, FoundMessage.swift) are separate: the first ends for good on
@@ -3467,9 +3467,10 @@ the line.
   newer than the last message shown goes in, so nothing moves. If the row
   you're on folds into "Worked for…", the view goes to that line. A page that
   fails is tried three more times, waiting longer each time, and again on a new
-  connection. Past ten pages it doesn't start: you keep your place, and Go to
+  connection. Past three pages it doesn't start: you keep your place, and Go to
   latest takes the newest page, as reaching the end or sending does.
-- **What ten pages cost.** On Tinker Desk's simulator (an M2, optimised build)
-  one update that puts in 2,000 messages (1,248 rows of long sample replies)
-  holds the app still for 5.7 s; one page of 200, 0.47 s. Nearly all of it is
-  SwiftUI making the rows. Not measured on a phone.
+- **Why three pages** (`MessageSeek.pagesPerGo`; Android has ten). On
+  Tinker Desk's simulator (an M2, optimised build) one update that puts in
+  2,000 messages (1,248 rows of long sample replies) holds the app still for
+  5.7 s; one page of 200, 0.47 s. Nearly all of it is SwiftUI making the rows.
+  Not measured on a phone.

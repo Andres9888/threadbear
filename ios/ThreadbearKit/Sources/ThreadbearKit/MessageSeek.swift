@@ -10,12 +10,15 @@ public struct MessageSeek: Sendable, Equatable {
         case found
         /// It isn't in the thread any more.
         case gone
-        /// Ten pages read and still not there: it stops, until asked to go on.
+        /// `pagesPerGo` read and still not there: it stops, until asked to go on.
         case further
     }
 
     /// Pages read before it stops and asks.
-    static let pages = 10
+    /// They go into the thread in one update, which holds the app still while
+    /// SwiftUI makes the rows: 0.47 s for a page, 5.7 s for ten (a simulator
+    /// on an M2, 28 Dec). CatchUp's limit too. Android's is ten.
+    static let pagesPerGo = 3
     /// Messages in each, the same as Load earlier asks for.
     public static let pageRows = 200
 
@@ -37,7 +40,7 @@ public struct MessageSeek: Sendable, Equatable {
         }
         if older?.messages.contains(where: { $0.seq == seq }) == true { return .found }
         guard let first = older?.messages.first?.seq ?? from, first > seq, older?.hasMore ?? history.hasMore else { return .gone }
-        return read < Self.pages ? .page(before: first) : .further
+        return read < Self.pagesPerGo ? .page(before: first) : .further
     }
 
     /// The messages before `before`, as asked for.

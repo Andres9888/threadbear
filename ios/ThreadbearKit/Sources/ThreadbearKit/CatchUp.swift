@@ -13,8 +13,6 @@ public struct CatchUp: Sendable, Equatable {
         case stop
     }
 
-    /// Pages read back before it stops, of MessageSeek.pageRows each.
-    static let pages = 10
     /// How long it waits after each page that couldn't be read, and then no more.
     static let waits: [Double] = [2, 6, 15]
 
@@ -34,7 +32,7 @@ public struct CatchUp: Sendable, Equatable {
         guard let before = newer.nextBefore, let last = shown.live?.messages.last?.seq,
               // Every message has the number after the one before it, so a
               // gap too long for the pages left isn't worth starting on.
-              before - last - 1 <= (Self.pages - read) * MessageSeek.pageRows,
+              before - last - 1 <= (MessageSeek.pagesPerGo - read) * MessageSeek.pageRows,
               failures <= Self.waits.count else { return .stop }
         return .page(before: before, wait: failures == 0 ? 0 : Self.waits[failures - 1])
     }

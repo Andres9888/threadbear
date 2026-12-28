@@ -36,11 +36,16 @@ import Testing
         #expect(find(Array(1...900), 880).pages == 0, "one already here is asked nothing")
     }
 
-    @Test func stopsAfterTenPagesAndGoesOnWhenAsked() {
+    @Test func stopsAfterThreePagesAndReadsThreeMoreWhenAsked() {
         var (next, pages, seek, history) = find(Array(1...5000), 10)
-        #expect(next == .further && pages == 10)
+        #expect(next == .further && pages == 3)
         seek.goOn()
-        #expect(seek.next(in: history) == .page(before: 2971), "from where it got to")
+        for before in [4371, 4171, 3971] {
+            #expect(seek.next(in: history) == .page(before: before), "from where it got to")
+            seek.take(page(Array(1...5000), limit: 200, before: before), before: before)
+        }
+        #expect(seek.next(in: history) == .further)
+        seek.goOn()
         history.takeLive(page(Array(1...9000), limit: 30))
         #expect(seek.next(in: history) == .page(before: 8971), "or from the newest, when the thread started again there")
     }
@@ -48,7 +53,7 @@ import Testing
     @Test func oneThatIsntThereAnyMoreIsGoneWithoutReadingPastWhereItWas() {
         let without = find((1...900).filter { $0 != 700 }, 700)
         #expect(without.next == .gone && without.pages == 1)
-        #expect(find(Array(50...900), 10).next == .gone, "older than the thread keeps")
+        #expect(find(Array(400...900), 10).next == .gone, "older than the thread keeps")
         #expect(find(Array(1...20), 99).next == .gone)
         #expect(find([], 1).next == .gone)
     }

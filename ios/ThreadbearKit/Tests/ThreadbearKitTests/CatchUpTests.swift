@@ -38,13 +38,13 @@ import Testing
         #expect(c.next(for: h) == .page(before: 1301, wait: 0))
     }
 
-    @Test func moreThanTenPagesIsNotStartedOn() {
+    @Test func moreThanThreePagesIsNotStartedOn() {
         let h = shown(921...1000)
-        #expect(CatchUp(page(3001...3080)).next(for: h) == .page(before: 3001, wait: 0))
-        #expect(CatchUp(page(3002...3081)).next(for: h) == .stop)
+        #expect(CatchUp(page(1601...1680)).next(for: h) == .page(before: 1601, wait: 0))
+        #expect(CatchUp(page(1602...1681)).next(for: h) == .stop)
         // Shorter pages than asked for (big messages) count too.
-        var c = CatchUp(page(3001...3080))
-        c.take(page(2991...3000), before: 3001)
+        var c = CatchUp(page(1601...1680))
+        c.take(page(1591...1600), before: 1601)
         #expect(c.next(for: h) == .stop)
     }
 }
