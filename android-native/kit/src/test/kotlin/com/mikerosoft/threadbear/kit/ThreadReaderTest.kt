@@ -116,7 +116,6 @@ class ThreadReaderTest {
         phone.live()
         pass(150)
         assertTrue(phone.reader.isArriving)
-        assertFalse(phone.reader.follows(atEnd = true), "nor is it pulled to a reply meanwhile")
         phone.reader.takeOver()
         assertNull(phone.find)
         pass(60_000)
@@ -126,7 +125,6 @@ class ThreadReaderTest {
         // Nor is it ever said to be there.
         phone.reader.reached(shown = true)
         assertNull(phone.find)
-        assertTrue(phone.reader.follows(atEnd = true))
     }
 
     @Test fun itsThereOnlyOnceTheViewIs() = runTest {
@@ -137,9 +135,7 @@ class ThreadReaderTest {
         phone.reader.reached(shown = true)
         assertEquals(FindState.THERE, phone.find)
         assertEquals(1, phone.ended)
-        // From then it's a thread like any other: at the end, new ones are followed.
-        assertTrue(phone.reader.follows(atEnd = true))
-        assertFalse(phone.reader.follows(atEnd = false))
+        assertFalse(phone.reader.isArriving)
         // Brought back after that, it doesn't start again.
         val back = ThreadReader(backgroundScope, phone.connected, at = 880, arrived = true) { phone.page(200, it) }
         assertFalse(back.isArriving)
@@ -152,7 +148,7 @@ class ThreadReaderTest {
             it.live()
             pass(200)
             assertEquals(FindState.FAILED, it.find)
-            assertTrue(it.reader.follows(atEnd = true), "meanwhile it's a thread like any other")
+            assertFalse(it.reader.isArriving, "meanwhile it's a thread like any other")
             it.connected.value = false
             it.instead = null
         }
@@ -239,7 +235,7 @@ class ThreadReaderTest {
         phone.connected.value = false; runCurrent(); phone.connected.value = true
         pass(60_000)
         assertEquals(10, phone.asked, "nor all of them again")
-        phone.reader.toEnd()
+        phone.reader.catchUp()
         assertEquals((2322..2401).toList(), phone.seqs)
         assertFalse(phone.reader.behind.value)
         // Pages that never catch up with what goes on coming stop at ten too.
@@ -317,20 +313,12 @@ class ThreadReaderTest {
         phone.live()
         phone.live(more = 1500, further = true)
         pass(250)
-        phone.reader.toEnd()
+        phone.reader.catchUp()
         assertEquals((1521..1600).toList(), phone.seqs)
         val asked = phone.asked
         phone.live(more = 90)
         pass(60_000)
         assertEquals(asked, phone.asked)
         assertEquals((1611..1690).toList(), phone.seqs)
-    }
-
-    /** By how far it is, not by how many rows: three short ones can be on screen, and one tall one not. */
-    @Test fun theEndIsOnScreenWithinALineOfIt() {
-        assertTrue(ThreadReader.isAtEnd(0f))
-        assertTrue(ThreadReader.isAtEnd(40f))
-        assertFalse(ThreadReader.isAtEnd(41f))
-        assertFalse(ThreadReader.isAtEnd(null))
     }
 }

@@ -14,9 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * An open thread's messages and what's being read of them: the live page as
  * it comes, older pages, those between when a whole page came while the phone
- * was away, and the message a search opened it at ([at]), with who moves the
- * view to that one. What only the screen knows (the reader is at the end, or
- * did something) it says here.
+ * was away, and the message a search opened it at ([at]). What the reader
+ * does, and where the view is, ThreadScroll says here.
  *
  * Every read is given up after [LATE_MS] and gone with it: a call on a
  * connection that's lost waits for ever, and one left behind kept both Try
@@ -27,7 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ThreadReader(
     private val scope: CoroutineScope,
     private val connected: StateFlow<Boolean>,
-    private val at: Int? = null,
+    val at: Int? = null,
     /** It was there, or the reader took over, before the app was closed and brought back. */
     arrived: Boolean = false,
     private val ended: () -> Unit = {},
@@ -51,7 +50,7 @@ class ThreadReader(
     /** More than a page came while the reader was further up, and what's shown ends before it. */
     val behind: StateFlow<Boolean> = _behind
 
-    /** Said by the screen: the reader is scrolling. */
+    /** The reader is scrolling. */
     val scrolling = MutableStateFlow(false)
 
     /** The view is still the arrival's. Over for good when it's there, or when the reader does anything. */
@@ -66,9 +65,6 @@ class ThreadReader(
     private var joining: Job? = null
     /** It's too far to read. */
     private var far = false
-    /** How often what came while away has been put in, for the screen to know which change of rows that is. */
-    var joins = 0
-        private set
     /** The newest live page, which isn't shown while [behind]. */
     private var newest: MessagePage? = null
 
@@ -108,7 +104,7 @@ class ThreadReader(
      * Reads the messages between what's shown and the newest page, then puts
      * them all in at once. Nothing changes until then, and nothing at all when
      * there are more than ten pages of them or they can't be read: the reader
-     * keeps their place, and [toEnd] shows the newest.
+     * keeps their place, and [catchUp] shows the newest.
      */
     private fun join() {
         joining = scope.launch {
@@ -140,7 +136,6 @@ class ThreadReader(
                 // They go in under the reader's finger, which would have to be taken off it.
                 scrolling.first { !it }
                 if (!h.takeJoined(between, page)) { far = true; return@launch }
-                joins++
                 val now = newest ?: page
                 if (!h.leavesGap(now)) {
                     joining = null
@@ -158,15 +153,6 @@ class ThreadReader(
     fun catchUp() {
         if (_behind.value) newest?.let(::take)
     }
-
-    /** The reader goes to the end, or sends something. */
-    fun toEnd() {
-        takeOver()
-        catchUp()
-    }
-
-    /** Whether a new message moves the view on: only for a reader [atEnd] (isAtEnd), and never from under the arrival. */
-    fun follows(atEnd: Boolean) = atEnd && !isArriving
 
     fun takeLateImages(images: List<MessageImage>) {
         if (h.live == null) return
@@ -300,11 +286,5 @@ class ThreadReader(
         /** Tries again at what came while away, each after twice the wait. */
         const val MISSES = 4
         const val MISS_MS = 2_000L
-
-        /** As the website's: this near the end is at it. */
-        private const val NEAR_END_DP = 40f
-
-        /** Whether the end of the thread is on screen, by how many dp of it are [below]; null when that's too far to know. */
-        fun isAtEnd(below: Float?) = below != null && below <= NEAR_END_DP
     }
 }

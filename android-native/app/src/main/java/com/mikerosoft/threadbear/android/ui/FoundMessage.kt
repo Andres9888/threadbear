@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
@@ -32,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,14 +52,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.mikerosoft.threadbear.kit.FindState
 import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.SearchWords
-import com.mikerosoft.threadbear.kit.ThreadItem
-import com.mikerosoft.threadbear.kit.rowOf
-import kotlin.math.abs
 
 // A thread opened at a message a search found (OpenAt.kt in the kit), as the
 // website's found-message.tsx: the message washed over for a moment, with a
@@ -80,7 +73,7 @@ fun AnnotatedString.marking(spans: List<IntRange>): AnnotatedString = if (spans.
 /**
  * The message the thread was opened at. It says which message that is and
  * where it was last drawn, and moves nothing itself: that's the arrival's
- * (goTo), once.
+ * (TranscriptList), once.
  */
 class FoundMark(val at: OpenAt) {
     /** How strong the wash is: full as the arrival starts, then gone. */
@@ -149,47 +142,6 @@ fun SaidText(
         },
         color, style = style, maxLines = maxLines, overflow = overflow, textAlign = textAlign, inlineContent = inlineContent, onTextLayout = { laid = it },
     )
-}
-
-/** Where the arrival puts the message: this far down what shows of the list. */
-private const val DOWN = 0.3f
-/** Frames it has to stay put for, as the keyboard goes and tall rows get their size, and the most the arrival takes. */
-private const val STILL_FRAMES = 20
-private const val MOST_FRAMES = 180
-
-/**
- * Moves the list to the message, till it's still, the reader does
- * something, or there's no more room to scroll. [top] and [height] are what
- * shows of the list, in the window. The list is drawn upside down, so
- * scrolling on is towards older messages. False when it has no line of its
- * own to go to, only what came before it.
- */
-suspend fun LazyListState.goTo(found: FoundMark, going: () -> Boolean, items: () -> List<ThreadItem>, rowsUnder: () -> Int, top: () -> Float, height: () -> Float): Boolean {
-    var still = 0
-    for (frame in 0 until MOST_FRAMES) {
-        withFrameNanos { }
-        if (!going()) return false
-        val drawn = found.top
-        if (drawn == null) {
-            val shown = items()
-            val row = shown.rowOf(found.at.seq) ?: continue
-            scrollToItem(rowsUnder() + shown.lastIndex - row.index)
-            if (!row.own) return false
-            continue
-        }
-        val by = top() + height() * DOWN - drawn
-        still = if (abs(by) < 1f || abs(scrollBy(by)) < 1f) still + 1 else 0
-        if (still >= STILL_FRAMES) break
-    }
-    return found.top != null
-}
-
-/** How many dp of the thread are below what shows, or null when that's more than a list knows. The composer's room counts as shown. */
-fun LazyListState.below(density: Density): Float? {
-    val shown = layoutInfo.visibleItemsInfo
-    // Not drawn yet: as it was left.
-    val px = if (shown.isEmpty()) firstVisibleItemScrollOffset.takeIf { firstVisibleItemIndex == 0 } else shown.firstOrNull { it.index == 0 }?.let { -it.offset }
-    return px?.let { with(density) { it.toDp().value } }
 }
 
 /** The wash over the message, fading. Gone at once with animations off; the bar stays either way. */

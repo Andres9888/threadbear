@@ -27,6 +27,7 @@ import com.mikerosoft.threadbear.kit.PhoneMessage
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadDetail
 import com.mikerosoft.threadbear.kit.ThreadReader
+import com.mikerosoft.threadbear.kit.ThreadScroll
 import com.mikerosoft.threadbear.kit.TransportError
 import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
@@ -83,6 +84,9 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
         val b = model.backend.value ?: throw TransportError.Server("Not connected.")
         b.olderMessages(threadId, before, ThreadReader.ROWS, model.apiVersion >= BackendApi.LOGIN_NOTES)
     }
+
+    /** Who scrolls it: here, as what the reader's on outlives a rotation. */
+    val scroll = ThreadScroll(reader)
 
     init { viewModelScope.launch { model.backend.drop(1).collect { reader.freshConnection() } } }
 
@@ -184,8 +188,6 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
 
     val locals = MutableStateFlow<List<LocalSend>>(emptyList())
     private var nextKey = 0L
-    /** Something was sent from here: the view goes to the end, from anywhere. */
-    val sending = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private fun markSeen(d: ThreadDetail) {
         if (markSeenGate.shouldSend(d.thread)) {
@@ -221,8 +223,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String, at: Ope
         val shown = if (photos.isEmpty()) words
             else WaitingSends.mirrored(WaitingSend("", CommandState.PENDING, words, photoCount, 0.0, videoCount.takeIf { it > 0 }))
         locals.update { it + LocalSend(key, shown) }
-        reader.toEnd()
-        sending.tryEmit(Unit)
+        scroll.toEnd()
         viewModelScope.launch {
             try {
                 // Up already, as Send waits for them; one that failed gets a fresh try.

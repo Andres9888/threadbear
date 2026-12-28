@@ -31,6 +31,7 @@ class OpenAtTest {
         assertEquals(listOf("cafe"), words("Café cafe", "cafe"))
         assertEquals(listOf("cafe\u0301"), words("the cafe\u0301 menu", "cafe"), "an accent goes with its letter")
         assertEquals(listOf("re\u0301sume\u0301"), words("my re\u0301sume\u0301 here", "r\u00e9sum\u00e9"), "however either is written")
+        assertEquals(listOf("r\u00e9sum\u00e9"), words("my r\u00e9sum\u00e9 here", "re\u0301sume\u0301"))
         assertEquals(listOf("كِتَاب"), words("هذا كِتَاب جديد", "كتاب"), "vowel marks inside a word don't split it")
         assertEquals(emptyList(), words("anything", " ,. "))
         assertEquals(listOf("and", "walnuts"), words("and walnuts, zebra", "and ".repeat(15) + "wal zebra"), "sixteen, the sixteenth the prefix")

@@ -79,7 +79,8 @@ class SearchWords(query: String) {
         /** Lower case with the accents off, so "séttings" finds "Settings". */
         private fun fold(text: String) = marks.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "").lowercase()
 
-        private fun split(text: String) = word.findAll(text.lowercase()).map { it.value }.take(MOST_WORDS).toList()
+        /** As the search splits it, with an accent that's a character of its own joined to its letter where there's one for both. */
+        private fun split(text: String) = word.findAll(Normalizer.normalize(text, Normalizer.Form.NFC).lowercase()).map { it.value }.take(MOST_WORDS).toList()
 
         /** A drawn word in one piece: accents joined to their letters, and those with no letter to join (vowel marks) left out. */
         private fun joined(word: String) = marks.replace(Normalizer.normalize(word, Normalizer.Form.NFC), "").lowercase()

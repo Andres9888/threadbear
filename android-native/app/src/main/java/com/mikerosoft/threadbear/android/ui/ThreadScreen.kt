@@ -49,6 +49,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
@@ -64,9 +65,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -103,9 +108,6 @@ import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.PhoneRunner
 import com.mikerosoft.threadbear.kit.CardMentions
 import com.mikerosoft.threadbear.kit.FoldedMessage
-import com.mikerosoft.threadbear.kit.ThreadReader
-import com.mikerosoft.threadbear.kit.firstSeq
-import com.mikerosoft.threadbear.kit.rowOf
 import com.mikerosoft.threadbear.kit.Hibernate
 import com.mikerosoft.threadbear.kit.LabReviewText
 import com.mikerosoft.threadbear.kit.MessageImage
@@ -121,15 +123,13 @@ import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadItem
 import com.mikerosoft.threadbear.kit.ThreadLinks
 import com.mikerosoft.threadbear.kit.ThreadPictures
+import com.mikerosoft.threadbear.kit.ThreadRow
 import com.mikerosoft.threadbear.kit.ThreadStatus
 import com.mikerosoft.threadbear.kit.Turns
 import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import java.time.Instant
 import kotlinx.coroutines.flow.update
-import kotlin.math.abs
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -194,17 +194,17 @@ fun ThreadScreen(threadId: String, at: OpenAt?, back: () -> Unit, open: (String)
         }
     }
     // What's no touch or key: typed on the screen's keyboard or said, and leaving.
-    LaunchedEffect(vm, box) { snapshotFlow { box.text.text.toString() }.drop(1).collect { vm.reader.takeOver() } }
+    LaunchedEffect(vm, box) { snapshotFlow { box.text.text.toString() }.drop(1).collect { vm.scroll.touched() } }
     val activity = LocalActivity.current
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (activity?.isChangingConfigurations != true) vm.reader.takeOver() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (activity?.isChangingConfigurations != true) vm.scroll.touched() }
     val pickerContext = thread?.let { model.modelPickerContext(it, runners, accounts) }
     val canChangeModel = model.canChangeThreadSettings
     CompositionLocalProvider(LocalPushThread provides push, LocalButtonThread provides threadId) {
     Scaffold(
         // A finger down or a key anywhere here and the view is the reader's.
         Modifier.pointerInput(vm) {
-            awaitPointerEventScope { while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) vm.reader.takeOver() }
-        }.onPreviewKeyEvent { vm.reader.takeOver(); false },
+            awaitPointerEventScope { while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) vm.scroll.touched() }
+        }.onPreviewKeyEvent { vm.scroll.touched(); false },
         snackbarHost = { SnackbarHost(LocalSnackbar.current) },
         topBar = { ThreadBar(thread, back) { openReview("") } },
         bottomBar = {
@@ -447,21 +447,15 @@ private fun Info(icon: androidx.compose.ui.graphics.vector.ImageVector, text: St
 }
 
 /** One row of the transcript, bottom first (the list is drawn upside down so it sits on the newest). */
-private sealed class Row_ {
-    abstract val key: String
-    data class Item(val item: ThreadItem) : Row_() { override val key get() = "i:${item.id}" }
+private sealed class Row_ : ThreadRow {
+    abstract override val key: String
+    data class Item(override val item: ThreadItem) : Row_() { override val key get() = "i:${item.id}" }
     data class Pinned(val image: MessageImage) : Row_() { override val key get() = "p:${image.seq}:${image.url}" }
     data class Waiting(val send: WaitingSend, val says: Boolean) : Row_() { override val key get() = "w:${send.commandId}" }
     data class Local(val send: LocalSend) : Row_() { override val key get() = "l:${send.key}" }
     data object Card : Row_() { override val key get() = "card" }
     data object Earlier : Row_() { override val key get() = "earlier" }
 }
-
-/** How far the list itself looks for the row it was on: about 100 rows, kept well inside. */
-private const val NEAR_ROWS = 40
-
-/** The row being read: its key, its first message to find it by once it's folded into another, and how far its end is over the end of what shows, in pixels. */
-private data class ReadingRow(val key: Any, val seq: Int?, val up: Int)
 
 @Composable
 private fun Transcript(
@@ -482,13 +476,14 @@ private fun Transcript(
     val state = rememberLazyListState()
     val reader = vm.reader
     val density = LocalDensity.current
-    // The one rule for being at the end: what follows new messages and what shows Go to latest.
-    val atEnd by remember(state, density) { derivedStateOf { ThreadReader.isAtEnd(state.below(density)) } }
+    val scroll = vm.scroll
+    val found = remember(at) { at?.let(::FoundMark) }
+    val list = remember(state, density, found) { TranscriptList(state, density, found) }
+    val coming = rememberCoroutineScope()
+    DisposableEffect(list) { scroll.attach(list, coming); onDispose { } }
+    val atEnd by remember(list) { derivedStateOf { list.atEnd } }
     val page by vm.page.collectAsStateWithLifecycle()
-    // Where the reader is, when rows last changed under them. A turn that folds
-    // can leave the whole thread on screen, though they never went to the end.
-    var kept by remember { mutableStateOf<ReadingRow?>(null) }
-    LaunchedEffect(page) { page?.let { reader.takeLive(it, further = !atEnd || kept != null) } }
+    LaunchedEffect(page) { page?.let { reader.takeLive(it, further = !scroll.follows) } }
     val history by reader.history.collectAsStateWithLifecycle()
     val late by vm.lateImages.collectAsStateWithLifecycle()
     LaunchedEffect(late) { reader.takeLateImages(late) }
@@ -577,89 +572,24 @@ private fun Transcript(
             if (canLoadMore) add(Row_.Earlier)
         }
     }
-    // Moved from here, not by the reader.
-    val ours = remember { booleanArrayOf(false) }
-    suspend fun moving(move: suspend () -> Unit) { ours[0] = true; try { move() } finally { ours[0] = false } }
-    // By a screen reader or a wheel too, which are no touch.
-    LaunchedEffect(state) { snapshotFlow { state.isScrollInProgress }.collect {
-        reader.scrolling.value = it && !ours[0]
-        if (reader.scrolling.value) { kept = null; reader.takeOver() }
-    } }
-
-    // Whatever changes around the reader, the row they're on stays where it is
-    // (ThreadReader has what comes in). The list does that by itself for its
-    // lowest row, by key, but looks for the key only near where it was, and
-    // that row can have folded into "Worked for". Then it's the lowest row on
-    // screen that's still there, or else the row that holds the message now.
-    val before = remember { arrayOfNulls<List<Row_>>(1) }
-    val joins = remember { intArrayOf(reader.joins) }
-    // As the list stood before the rows it's about to draw.
-    val follows = remember { booleanArrayOf(false) }
-    SideEffect {
-        val old = before[0]
-        if (old === rows) return@SideEffect
-        before[0] = rows
-        val joined = reader.joins != joins[0]
-        joins[0] = reader.joins
-        val further = !atEnd && !ours[0]
-        // At the end only because its rows folded: what came while away can still be on its way.
-        val waits = kept != null && (joined || reader.behind.value)
-        if (reader.isArriving || !(further || waits)) {
-            kept = null
-            follows[0] = reader.follows(true)
-            return@SideEffect
-        }
-        follows[0] = false
-        val first = state.firstVisibleItemIndex
-        fun at(key: Any) = rows.indexOfFirst { it.key == key }
-        if (further) {
-            val seen = state.layoutInfo.visibleItemsInfo.filter { it.index >= first }
-            val row = seen.firstOrNull { at(it.key) >= 0 } ?: seen.firstOrNull() ?: return@SideEffect
-            kept = ReadingRow(row.key, (old?.getOrNull(row.index) as? Row_.Item)?.item?.firstSeq, row.offset)
-            if (row.index == first && at(row.key).let { it >= 0 && abs(it - first) <= NEAR_ROWS }) return@SideEffect
-        }
-        val place = kept ?: return@SideEffect
-        // Never from under a finger.
-        if (reader.scrolling.value) return@SideEffect
-        val to = at(place.key).takeIf { it >= 0 }
-            ?: place.seq?.let { items.rowOf(it) }?.let { at("i:${items[it.index].id}") } ?: return@SideEffect
-        state.requestScrollToItem(to, -place.up)
-    }
-    val lastSeq = messages.lastOrNull()?.seq
-    LaunchedEffect(lastSeq, pendingLocals.size) { if (follows[0]) moving { state.animateScrollToItem(0) } }
-    LaunchedEffect(vm) { vm.sending.collect { kept = null; moving { state.scrollToItem(0) } } }
-
-    // Opened at a message a search found (FoundMessage.kt). The arrival takes
-    // the view to it once; the mark on it is drawn for as long as this is open.
+    SideEffect { list.pads = inner; scroll.changed(rows) }
     val find by reader.find.collectAsStateWithLifecycle()
-    val found = remember(at) { at?.let(::FoundMark) }
-    val shownItems by rememberUpdatedState(items)
-    val under by rememberUpdatedState(rows.size - items.size - if (canLoadMore) 1 else 0)
-    val view = remember { floatArrayOf(0f, 0f) }
-    val pads = rememberUpdatedState(inner)
-    val coming = rememberCoroutineScope()
-    LaunchedEffect(found, find) {
-        if (found == null || find != FindState.FOUND) return@LaunchedEffect
-        coming.launch { found.fade() }
-        var shown = false
-        try {
-            moving {
-                shown = state.goTo(
-                    found, going = { reader.isArriving }, items = { shownItems }, rowsUnder = { under },
-                    top = { view[0] + with(density) { pads.value.calculateTopPadding().toPx() } },
-                    height = { view[1] - with(density) { (pads.value.calculateTopPadding() + pads.value.calculateBottomPadding()).toPx() } },
-                )
-            }
-        } catch (_: CancellationException) {
-            // Turned round, it goes there again; moved by the reader, it's theirs.
-            coroutineContext.ensureActive()
-            reader.takeOver()
-        }
-        reader.reached(shown)
+    LaunchedEffect(list, find) {
+        if (find == FindState.FOUND) coming.launch { found?.fade() }
+        scroll.looking(find)
     }
-    // Down at the end of what's shown, with more past it that couldn't be read.
+    // Every way of scrolling it but the app's own comes through here.
+    val hears = remember(scroll) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y != 0f) scroll.scrolled()
+                return Offset.Zero
+            }
+        }
+    }
     val behind by reader.behind.collectAsStateWithLifecycle()
-    LaunchedEffect(behind, atEnd, find, kept) { if (behind && kept == null && reader.follows(atEnd)) reader.catchUp() }
+    // Said when it gets there, not again when the phone's turned round.
+    val wasThere = remember { reader.find.value == FindState.THERE }
     var closed by remember(find) { mutableStateOf(false) }
 
     // A note's Wake now or Should've shown me goes from the thread as shown
@@ -694,7 +624,7 @@ private fun Transcript(
             LazyColumn(
                 state = state,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize().onGloballyPositioned { view[0] = it.positionInWindow().y; view[1] = it.size.height.toFloat() },
+                modifier = Modifier.fillMaxSize().nestedScroll(hears).onGloballyPositioned { list.top = it.positionInWindow().y; list.height = it.size.height.toFloat() },
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = inner.calculateTopPadding() + 8.dp, bottom = inner.calculateBottomPadding() + 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
             ) {
@@ -728,13 +658,9 @@ private fun Transcript(
             if (found != null) {
                 val top = Modifier.align(Alignment.TopCenter).padding(top = inner.calculateTopPadding() + 8.dp, start = 16.dp, end = 16.dp)
                 find?.takeIf { !closed }?.let { FindingPill(it, top, again = reader::lookAgain) { closed = true } }
-                Status(if (find == FindState.THERE) "At the message" else find?.says?.takeIf { !closed }.orEmpty(), top)
+                Status(if (find == FindState.THERE && !wasThere) "At the message" else find?.says?.takeIf { !closed }.orEmpty(), top)
             }
-            if (behind || (found != null && !atEnd)) LatestPill(Modifier.align(Alignment.BottomCenter).padding(bottom = inner.calculateBottomPadding() + 10.dp)) {
-                kept = null
-                reader.toEnd()
-                coming.launch { moving { state.scrollToItem(0) } }
-            }
+            if (behind || (found != null && !atEnd)) LatestPill(Modifier.align(Alignment.BottomCenter).padding(bottom = inner.calculateBottomPadding() + 10.dp), scroll::toEnd)
         }
     }
 
