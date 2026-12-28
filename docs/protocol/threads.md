@@ -740,19 +740,20 @@ cut and no character split. `who` is `you`, `agent` (another thread's agent too)
 or `tool`, and is left out for a schedule's message and Threadbear's own. A
 thread found by name has a `hit` only when its message was among those read
 anyway, so its lack says nothing. Without `why` the answer is as before. The website
-sends it.
+and the iPhone send it.
 
 The iPhone, the website and Android send `everywhere`, once typing pauses (300
 ms, the website 250), one call for each search, never a live query: any message
 written anywhere would run that again. An answer to words since changed is
 dropped. All three match the librarian's words in the threads they have, and
 draw a thread they have from their own row. On Android one they don't have goes
-in the section its own state gives; the iPhone puts it after its archived ones.
-The website does as Android with one that matches by name, and puts the rest in
-a section of their own at the end, "Inside threads" (docs/website.md). An app that sends no `everywhere` gets archived
+in the section its own state gives.
+The website and the iPhone do as Android with one that matches by name, and put
+the rest in a section of their own at the end, "Inside threads"
+(docs/website.md). An app that sends no `everywhere` gets archived
 threads by name, as before.
 
-The answer has a thread as it was when asked, so on the website and Android
+The answer has a thread as it was when asked, so on all three
 its row is used only while none of the lists has the thread. When a found
 thread leaves the lists, or a move made on that phone (archive, hibernate, wake,
 unarchive) is done, the row is hidden and the same words are asked once more:

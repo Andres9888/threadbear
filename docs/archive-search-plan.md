@@ -3015,7 +3015,9 @@ stops offering Agent Archive's thread search.
      them under "Inside threads", with the line (28 Dec, mock-up A).
    - Built: the Mac app lists what was said on that Mac in the sidebar's
      search (28 Dec, "Stage 5, the Mac app" below).
-   - Not yet: the line on the iPhone and Android.
+   - Built: the iPhone does as the website (28 Dec, "Stage 5, the iPhone"
+     below).
+   - Not yet: the line on Android.
 6. **The setting for how long Convex keeps things**, and the cap.
 
 Left out of the first version: ranking by how close the words sit, and a
@@ -3433,3 +3435,28 @@ computer's threads only, and asks Convex nothing.
   other words, is still looked for as it stands if the first pass runs out of
   time.
 - Not in the ⌘P box, which finds names.
+
+## Stage 5, the iPhone (28 Dec): Inside threads
+
+The website's section and rules, on `phone:search` with `why`, so it covers
+every computer's threads. An older backend still gives the threads, without
+the line.
+
+- **The question** (`ThreadAsk` in ThreadbearKit, the website's `SearchOnce`):
+  once typing pauses for 0.3 s, and again only when a found thread leaves the
+  lists, the connection comes back, or the app reconnects. After 10 s without
+  an answer it says it couldn't search, with Try again; offline, that older
+  messages weren't searched. "No results" waits for the answer.
+- **The rows** (`ThreadSearch.inside`, drawn by InsideThreads.swift). A thread
+  the phone hasn't loaded that matches by name goes in its own state's
+  section, after the others there. They all went under Archived before.
+- **Opening one.** `MessageSeek` reads back 200 messages at a time, ten pages
+  before it asks, and they go into the thread together once the message is
+  there, so the view moves once. Getting there (`Arrival`) and the mark
+  (`FoundPlace`, FoundMessage.swift) are separate: the first ends for good on
+  arriving or on a scroll, a tap, typing, a message sent or a sheet opening,
+  and the mark never moves the view. A folded turn or run of tool calls that
+  holds the message starts open.
+- **Coming back after a long time away.** When a whole page of messages came
+  meanwhile, the thread used to start again from the newest. While you're
+  reading further up it now reads what's between and keeps your place.
