@@ -907,9 +907,24 @@ function snapshotRoot(): string {
   try {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   } catch (e) {
-    throw new Error(`Threadbear couldn't make its private folder for git's config (${root}): ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(`Threadbear couldn't make its private folder for git's config (${root}): ${e instanceof Error ? e.message : String(e)}`, { cause: e });
   }
   return root;
+}
+// Whether this process isn't allowed to make those copies, as in a thread's
+// sandbox, which keeps its shell out of the runner's data dir: then every git
+// above that needs one fails, whatever state the repo is in (tb land,
+// restrictedLand). Only a refusal to write is that: anything else (a full
+// disk, a file in the folder's place) is left for git to fail on and say.
+export function gitCopiesBlocked(): boolean {
+  if (process.platform === 'win32') return false;
+  try {
+    removeSnapshot(fs.mkdtempSync(path.join(snapshotRoot(), 'git-')));
+    return false;
+  } catch (e) {
+    const why = ((e as Error).cause ?? e) as NodeJS.ErrnoException;
+    return ['EPERM', 'EACCES', 'EROFS'].includes(why.code ?? '');
+  }
 }
 // A regular file's bytes, or undefined when there's none (or it isn't one:
 // a fifo would hang git as it would this, and a link isn't followed). Opened

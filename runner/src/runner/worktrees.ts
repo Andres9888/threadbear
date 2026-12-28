@@ -761,6 +761,11 @@ export const worktreesPart = {
       const r = await untrustedGit(w.path, args);
       return r.ok ? r.stdout.trim() : undefined;
     };
+    const mainText = async (args: string[]): Promise<string | undefined> => {
+      const r = await untrustedGit(w.mainCheckout, args);
+      return r.ok ? r.stdout.trim() : undefined;
+    };
+    const mainNow = () => mainText(['rev-parse', '--verify', 'refs/heads/main']);
     const verifyCleanHead = async (): Promise<string | undefined> => {
       const [branchNow, headNow, statusNow] = await Promise.all([
         gitText(['rev-parse', '--abbrev-ref', 'HEAD']),
@@ -796,12 +801,17 @@ export const worktreesPart = {
       if (beforeMismatch) {
         return { ok: false, exitCode: 1, text: `The worktree is not ready to land (${beforeMismatch}), so nothing ran. Run tb land again.` };
       }
-      const [mainSha, countStr, logLines, changedDiff] = await Promise.all([
-        gitText(['rev-parse', '--verify', 'refs/heads/main']),
-        gitText(['rev-list', '--count', `refs/heads/main..${params.commit}`]),
-        gitText(['log', '--oneline', '-n', '10', `refs/heads/main..${params.commit}`]),
-        untrustedGit(w.path, ['diff', '-z', '--no-renames', '--name-only', `refs/heads/main...${params.commit}`]),
-      ]);
+      // Main and what's ahead of it from the main checkout the runner has on
+      // record: the worktree's own .git is the thread's to change, and one
+      // naming another repo could call a commit landed that isn't.
+      const mainSha = await mainNow();
+      const [countStr, logLines, changedDiff] = mainSha
+        ? await Promise.all([
+            mainText(['rev-list', '--count', `${mainSha}..${params.commit}`]),
+            mainText(['log', '--oneline', '-n', '10', `${mainSha}..${params.commit}`]),
+            untrustedGit(w.mainCheckout, ['diff', '-z', '--no-renames', '--name-only', `${mainSha}...${params.commit}`]),
+          ])
+        : [undefined, undefined, { ok: false, stdout: '' }];
       if (!mainSha || countStr === undefined || !changedDiff.ok) {
         return { ok: false, exitCode: 1, text: `Couldn't read commits ahead of main in ${w.path}, so nothing ran.` };
       }
@@ -939,7 +949,7 @@ export const worktreesPart = {
     if (afterMismatch) {
       return { ok: false, exitCode: 1, text: `The worktree changed while waiting for approval (${afterMismatch}), so nothing ran. Run tb land again.` };
     }
-    const mainAfter = await gitText(['rev-parse', '--verify', 'refs/heads/main']);
+    const mainAfter = await mainNow();
     if (!mainAfter || mainAfter !== approvedMainSha) {
       return { ok: false, exitCode: 1, text: `main moved while waiting for approval (expected ${approvedMainSha.slice(0, 9)}, found ${mainAfter?.slice(0, 9) ?? '?'}), so nothing ran. Run tb land again.` };
     }

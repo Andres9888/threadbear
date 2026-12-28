@@ -206,6 +206,14 @@ refused: review it and click Land, or switch to Full access. Once allowed,
 the runner checks the commit and main haven't moved, then lands it alone,
 running the check in a fresh clone the agent can't write to.
 
+In a sandbox that keeps the shell out of the runner's data dir, the
+preflight can't run: git's private copies go in `<home>/runner/git-snapshots`
+(`runner/src/safe-git.ts`). `tb land` says so in a line and asks the runner
+straight away. The runner still refuses uncommitted changes and
+`.threadbear/` changes before the card, but a conflict with main or an
+unread `Important:` line is then found after the yes, by the landing, and
+nothing lands.
+
 ### A landing outlives its tb
 
 The `tb land` you run starts the landing in a process of its own and
