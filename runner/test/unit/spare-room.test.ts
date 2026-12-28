@@ -218,7 +218,8 @@ test('setting it aside stops when the runner does, when a save needs it, and giv
   const real = fsp.writeFile;
   let wrote = 0;
   fsp.writeFile = (async (...a: Parameters<typeof real>) => {
-    if (++wrote === 4) throw Object.assign(new Error('Unknown system error -69'), { code: 'Unknown system error -69', errno: process.platform === 'linux' ? -122 : -69 });
+    // Node has no name for a quota's error on a Mac or Linux; Windows has no such number, so there it's a full disk's.
+    if (++wrote === 4) throw process.platform === 'win32' ? enospc() : Object.assign(new Error('Unknown system error -69'), { code: 'Unknown system error -69', errno: process.platform === 'linux' ? -122 : -69 });
     return real(...a);
   }) as typeof real;
   try {
