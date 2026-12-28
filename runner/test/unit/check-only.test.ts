@@ -77,7 +77,7 @@ test('the iPhone app check skips Intel Macs but builds on Apple silicon', () => 
     c.put('bin/xcrun', '#!/bin/sh\nexit 0\n', 0o755);
     c.put('ios/scripts/private-dir.mjs', 'console.log(process.argv[2]);\n');
     c.put('scripts/one-build.sh', '#!/bin/sh\nexec "$@"\n', 0o755);
-    c.put('bin/xcodebuild', '#!/bin/sh\ntouch "$HOME/built"\n', 0o755);
+    c.put('bin/xcodebuild', '#!/bin/sh\necho "$*" >"$HOME/built"\n', 0o755);
     c.put('changes', 'ios/Threadbear/Composer.swift\n');
     const built = path.join(c.root, 'built');
     for (const arch of ['x86_64', 'arm64']) {
@@ -88,6 +88,9 @@ test('the iPhone app check skips Intel Macs but builds on Apple silicon', () => 
       assert.match(step(result.out, 'iphone app build') ?? '', arch === 'arm64' ? /^ok / : /^skip .*Apple silicon/, result.out);
       assert.equal(fs.existsSync(built), arch === 'arm64', result.out);
     }
+    // Fetching its public packages never asks the login keychain, whose
+    // password window held the step till it was killed.
+    assert.match(fs.readFileSync(built, 'utf8'), / -packageAuthorizationProvider netrc /);
   } finally {
     fs.rmSync(c.root, { recursive: true, force: true });
   }

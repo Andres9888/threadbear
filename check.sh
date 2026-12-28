@@ -1348,6 +1348,10 @@ fi
 # Threadbear build at a time on the machine (scripts/one-build.sh), the
 # wait for that outside the step's time limits. Its log is just the errors
 # and xcodebuild's verdict; the whole output is kept beside it.
+# The packages are all public, so it's told to look for logins in ~/.netrc
+# (none there is fine), not the login keychain: from cold, macOS put up a
+# password window for that, and the build waited on it till the step was
+# killed (two forks, 24 and 26 Dec 2026). As --disable-keychain, above.
 iphone_app_build() {
   local want="$1" full="$LOGS/iphone-app-build-full.log" dd rc
   shift
@@ -1381,7 +1385,7 @@ else
   fi
   step "iphone app build" "$ROOT/ios" iphone_app_build "$IOS_APP_DD" xcodebuild -project Threadbear.xcodeproj \
     -scheme Threadbear -configuration Debug -sdk iphonesimulator -arch arm64 ONLY_ACTIVE_ARCH=YES \
-    CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+    -packageAuthorizationProvider netrc CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
 fi
 if [ "$E2E" = 1 ]; then
   # Claude's first, then Codex's (codex*.e2e.test.ts: the conversation
