@@ -156,7 +156,7 @@ type Memory = {
 type Look = { now: number; task: BackgroundTask; file: TaskFile; outputs: Output[]; shell?: BackgroundShell; landing?: Landing };
 
 // A job's state after one look, updating what's remembered of it.
-export function judgeJob(memory: Memory, look: Look): BackgroundState | undefined {
+function judgeJob(memory: Memory, look: Look): BackgroundState | undefined {
   const { now, task, file, shell, landing } = look;
   const say = (is: BackgroundState['is'], since: number): BackgroundState => ({ is, since: new Date(since).toISOString() });
   if (landing) return say(landing.is, landing.since);
