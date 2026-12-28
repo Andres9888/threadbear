@@ -234,6 +234,17 @@ impl LeaveGate {
         self.inputs_then = inputs;
         true
     }
+
+    /// `allow` for a local page's link, which is only asked about: one for
+    /// each click, with no second to wait, so clicking again straight after
+    /// a Cancel asks again. The app asks one question at a time.
+    pub fn allow_question(&mut self, inputs: u64) -> bool {
+        if inputs <= self.inputs_then {
+            return false;
+        }
+        self.inputs_then = inputs;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -490,5 +501,14 @@ mod tests {
         assert!(gate.allow(start, 1));
         assert!(gate.allow(start + ms(1200), 2));
         assert!(!gate.allow(start + ms(2400), 2));
+    }
+
+    #[test]
+    fn each_click_asks_about_one_link() {
+        let mut gate = LeaveGate::default();
+        assert!(!gate.allow_question(0), "nobody has clicked");
+        assert!(gate.allow_question(1));
+        assert!(!gate.allow_question(1), "the same click");
+        assert!(gate.allow_question(2), "straight after a Cancel");
     }
 }

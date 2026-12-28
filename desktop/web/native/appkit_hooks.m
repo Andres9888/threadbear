@@ -259,9 +259,16 @@ void tb_view_remove(void *nativeView) {
 static NSMapTable<NSView *, NSNumber *> *g_inputs;
 // Whether the last thing a person did in the app was press in this view: a
 // click, or Return, which presses a link that has the keyboard. Anything done
-// elsewhere since clears it. A local page's link is only asked about then
-// (mac/panel.rs, `Shared::ask`).
+// since clears it: another key, a click elsewhere, a scroll, or leaving the
+// app. A local page's link is only asked about then (mac/panel.rs,
+// `Shared::ask`).
 static NSMapTable<NSView *, NSNumber *> *g_clicked;
+
+static void tb_forget_clicks(void) {
+  for (NSView *watched in g_clicked.keyEnumerator.allObjects) {
+    [g_clicked setObject:@NO forKey:watched];
+  }
+}
 
 static void tb_note_input(NSView *view, BOOL click) {
   for (NSView *watched in g_clicked.keyEnumerator.allObjects) {
@@ -287,8 +294,16 @@ void tb_view_watch_input(void *nativeView) {
   dispatch_once(&once, ^{
     g_inputs = [NSMapTable weakToStrongObjectsMapTable];
     g_clicked = [NSMapTable weakToStrongObjectsMapTable];
-    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskKeyDown;
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskKeyDown | NSEventMaskScrollWheel;
     [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
+      if (event.type == NSEventTypeScrollWheel) {
+        // Not a flick's momentum, which can run on past the click that stops
+        // it, nor the empty events a resting finger sends.
+        if (event.momentumPhase == NSEventPhaseNone && (event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0)) {
+          tb_forget_clicks();
+        }
+        return event;
+      }
       NSWindow *window = event.window;
       if (event.type == NSEventTypeKeyDown) {
         if (event.isARepeat) {
@@ -305,6 +320,12 @@ void tb_view_watch_input(void *nativeView) {
       }
       return event;
     }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification
+                                                    object:nil
+                                                     queue:nil
+                                                usingBlock:^(NSNotification *note) {
+                                                  tb_forget_clicks();
+                                                }];
   });
   NSView *view = (__bridge NSView *)nativeView;
   if (view && ![g_inputs objectForKey:view]) {

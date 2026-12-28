@@ -1746,10 +1746,10 @@ impl PlatformWindow for MacWindow {
             .find(|(_, label)| !label.is_cancel())
             .map(|(ix, _)| ix)
             .filter(|&ix| ix > 0)
-            // Threadbear: with just Cancel and a yes there's no middle button
-            // to reach, and a space typed as a Critical alert comes up must
-            // not press the yes.
-            .filter(|_| !(matches!(level, PromptLevel::Critical) && answers.len() == 2));
+            // Threadbear: an Info alert keeps the focus on Cancel. It's the one
+            // a page's link asks with (open_gate.rs), and a space typed as it
+            // comes up must not press the yes.
+            .filter(|_| !matches!(level, PromptLevel::Info));
 
         let alert = NSAlert::new(self.1);
         alert.setAlertStyle(match level {

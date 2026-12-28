@@ -330,7 +330,7 @@ web copy. On the iPhone the thread shows it as a card with Run (it goes up
 the way pictures in replies do, at most 10 MB; the Android app and the
 website don't run them yet). It stays sealed off: it can't reach the internet
 or read any file but its own. On the Mac, clicking a web link in it shows the
-whole address and asks before your browser opens it; on the iPhone links in it
+whole address and asks before opening it; on the iPhone links in it
 don't open (use **Open on web**). On the Mac its
 scripts run only once the web runtime is inside the app, where macOS seals
 Chromium off from your files too: the app puts it there at its next update

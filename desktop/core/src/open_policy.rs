@@ -2142,7 +2142,7 @@ fn page_link_authority(web: &str) -> &str {
 /// have put anything it holds in the address, so all of it is shown.
 pub fn page_link_question(web: &str) -> Question {
     Question {
-        title: format!("Open {} in your browser?", page_link_authority(web)),
+        title: format!("Open {}?", page_link_authority(web)),
         detail: format!("This page wants to open:\n\n{web}"),
         yes: "Open Link".to_owned(),
         always: None,
@@ -2181,11 +2181,11 @@ mod tests {
         let web = "https://www.netflix.com/title/80049832?a=1#b";
         assert_eq!(page_link(web).as_deref(), Some(web));
         let q = page_link_question(web);
-        assert_eq!(q.title, "Open www.netflix.com in your browser?");
+        assert_eq!(q.title, "Open www.netflix.com?");
         assert!(q.detail.ends_with(web) && q.always.is_none());
         assert_eq!(
             page_link_question("http://localhost:3000/x").title,
-            "Open localhost:3000 in your browser?"
+            "Open localhost:3000?"
         );
         let long = format!("https://example.com/{}", "a".repeat(MAX_ASK_LINK));
         for refused in [

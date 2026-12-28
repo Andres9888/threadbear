@@ -107,9 +107,9 @@ Feature: Live pages
     Then the local page in the pane is titled "Party invite ready"
     And nothing was opened in the browser
 
-  # Mike, 28 Dec: he clicked the shows on a page of Netflix picks and nothing
-  # happened. The page is sealed, and could put what it holds in a link, so
-  # a click asks with the whole address, and a script alone gets nowhere.
+  # Mike, 28 Dec: clicking the shows on a page of Netflix picks did nothing.
+  # The page is sealed, and could put what it holds in a link, so a click
+  # asks with the whole address, and a script alone gets nowhere.
   @livepages.page @live-pages @web-runtime
   Scenario: A link clicked in a page opens in the browser once I've seen where it goes
     Given the web runtime is installed
@@ -119,11 +119,11 @@ Feature: Live pages
     When the panel's page clicks its own link "#map" by itself
     Then no link is asked about
     When I click the panel page's link "#map"
-    Then I'm asked "Open maps.example in your browser?" about "https://maps.example/courtyard?at=six"
+    Then I'm asked "Open maps.example?" about "https://maps.example/courtyard?at=six"
     When I answer no
     Then nothing was opened in the browser
     When I click the panel page's link "#rsvp"
-    Then I'm asked "Open rsvp.example in your browser?" about "https://rsvp.example/party"
+    Then I'm asked "Open rsvp.example?" about "https://rsvp.example/party"
     When I answer yes
     Then "https://rsvp.example/party" was opened in the browser
     And the local page in the pane is titled "Party invite ready"

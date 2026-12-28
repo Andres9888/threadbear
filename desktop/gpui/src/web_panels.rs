@@ -588,9 +588,13 @@ impl WebPanels {
                 }
                 crate::open_gate::open_web(&url, cx);
             }
-            // Never for a page kept out of sight: its scripts still run.
+            // Never for a page kept out of sight (its scripts still run), or
+            // once they've gone on to something else.
             PanelEvent::Ask(url) => {
-                if self.page(key).is_some_and(|p| !p.hidden()) {
+                if self
+                    .page(key)
+                    .is_some_and(|p| !p.hidden() && p.last_input_was_click())
+                {
                     crate::open_gate::open_from_page(&url, cx);
                 }
             }

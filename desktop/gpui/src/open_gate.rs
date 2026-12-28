@@ -212,10 +212,15 @@ pub(crate) fn open_from_page(url: &str, cx: &mut App) {
     let up = PageAsking;
     // Straight to the browser, never an agent's tab (`open_web_page`), which
     // may have moved on from the address that was shown.
-    ask(policy::page_link_question(&web), cx, move |cx, _| {
-        let _up = up;
-        system_open(&web, cx)
-    });
+    ask_at(
+        PromptLevel::Info,
+        policy::page_link_question(&web),
+        cx,
+        move |cx, _| {
+            let _up = up;
+            system_open(&web, cx)
+        },
+    );
 }
 
 thread_local! {
@@ -1355,14 +1360,23 @@ pub(crate) fn reveal(path: &str, origin: Origin, cx: &mut App) {
 /// The question as an alert over the app's window, Cancel first so Return is
 /// no; `yes` runs only on a yes button, told whether it was the one that
 /// remembers (`Question::always`). That one sits between Cancel and Open, so
-/// the key focus GPUI gives the last button is on Open, never on Always. With
-/// only the two, a Critical alert keeps the focus on Cancel, so a space typed
-/// as it comes up is a no.
+/// the key focus GPUI gives the last button is on Open, never on Always.
 /// Critical, as only that style draws the caution sign (Warning draws nothing
 /// on a sheet, so it looked like any other question; Mike, 19 Nov). Asked
 /// once the click that led here has finished, as the window is busy with it
 /// until then. With no window to ask over, the answer is no.
 fn ask(question: Question, cx: &mut App, yes: impl FnOnce(&mut App, bool) + 'static) {
+    ask_at(PromptLevel::Critical, question, cx, yes);
+}
+
+/// `ask`, at a level: an Info alert has no caution sign, and keeps the key
+/// focus on Cancel, so a space typed as it comes up is a no.
+fn ask_at(
+    level: PromptLevel,
+    question: Question,
+    cx: &mut App,
+    yes: impl FnOnce(&mut App, bool) + 'static,
+) {
     #[cfg(feature = "automation")]
     if std::env::var_os("THREADBEAR_AUTOMATION").is_some() {
         SCRIPTED_QUESTION.set(Some((question, Box::new(yes))));
@@ -1383,13 +1397,7 @@ fn ask(question: Question, cx: &mut App, yes: impl FnOnce(&mut App, bool) + 'sta
         let always_at = question.always.is_some().then_some(1);
         let open_at = answers.len() - 1;
         let Ok(answer) = handle.update(cx, |_, window, cx| {
-            window.prompt(
-                PromptLevel::Critical,
-                &question.title,
-                Some(&question.detail),
-                &answers,
-                cx,
-            )
+            window.prompt(level, &question.title, Some(&question.detail), &answers, cx)
         }) else {
             return;
         };

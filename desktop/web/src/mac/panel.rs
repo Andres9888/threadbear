@@ -111,7 +111,9 @@ impl Shared {
     /// A page for the browser, one for each click and at most one a second
     /// from this panel; any more are dropped without a word (`LeaveGate`).
     fn leave(&self, url: String) {
-        self.send_once_a_click(Event::Leave(url));
+        if self.gate_allows(|gate, inputs| gate.allow(std::time::Instant::now(), inputs)) {
+            self.send(Event::Leave(url));
+        }
     }
 
     /// A local page's link, for the app to ask about: only while a click (or
@@ -120,30 +122,26 @@ impl Shared {
     /// they're typing somewhere else, so the question would come up under
     /// their fingers (Codex's and Gemini's reviews, 28 Dec).
     fn ask(&self, url: String) {
-        // SAFETY: as in `send_once_a_click`; the shim returns false for null.
+        // SAFETY: as in `gate_allows`; the shim returns false for null.
         let clicked = unsafe {
             tb_view_last_input_was_click(self.view.load(Ordering::Acquire) as *mut c_void)
         };
-        if clicked {
-            self.send_once_a_click(Event::Ask(url));
+        if clicked && self.gate_allows(|gate, inputs| gate.allow_question(inputs)) {
+            self.send(Event::Ask(url));
         }
     }
 
-    /// Sends `event` if the page may send one now.
-    fn send_once_a_click(&self, event: Event) {
+    /// What the gate says, given the clicks and keys in the page so far.
+    fn gate_allows(&self, allow: impl FnOnce(&mut LeaveGate, u64) -> bool) -> bool {
         // SAFETY: the address is 0 until open stores the page's NSView, and
         // the shim returns 0 for null. Handlers run on Chromium's UI thread,
         // the main thread here. It relies on no handler running after the
         // PanelPage's drop removes the view, as the address isn't cleared.
         let inputs =
             unsafe { tb_view_input_count(self.view.load(Ordering::Acquire) as *mut c_void) };
-        let allowed = self
-            .gate
+        self.gate
             .lock()
-            .is_ok_and(|mut gate| gate.allow(std::time::Instant::now(), inputs));
-        if allowed {
-            self.send(event);
-        }
+            .is_ok_and(|mut gate| allow(&mut gate, inputs))
     }
 
     pub(crate) fn fail_calls(&self, why: &str) {
@@ -754,6 +752,13 @@ impl PanelPage {
         // ignores), kept alive by its parent until drop removes it; PanelPage
         // isn't Send, so this is on the main thread.
         unsafe { tb_view_input_count(self.view) }
+    }
+
+    /// Whether a click (or Return) in the page is still the last thing the
+    /// person did, for the app to check again as it's about to ask.
+    pub fn last_input_was_click(&self) -> bool {
+        // SAFETY: as in `input_count`.
+        unsafe { tb_view_last_input_was_click(self.view) }
     }
 
     /// A scripted app's stand-in for a person's click in the page: the
