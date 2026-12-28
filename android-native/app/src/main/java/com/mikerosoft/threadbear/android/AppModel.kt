@@ -49,7 +49,6 @@ import com.mikerosoft.threadbear.kit.ThreadSettingsChange
 import com.mikerosoft.threadbear.kit.ThreadsView
 import com.mikerosoft.threadbear.kit.TransportError
 import com.mikerosoft.threadbear.kit.WaitingSends
-import com.mikerosoft.threadbear.kit.WaitingSettings
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1202,7 +1201,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
     val canChangeThreadSettings: Boolean get() = apiVersion >= BackendApi.MOBILE_PICKER
 
     /** Optimistic settings changes in flight, keyed by threadId, paired with CommandKey.Settings(threadId). */
-    private val pendingSettings = HashMap<String, WaitingSettings>()
+    private val pendingSettings = HashMap<String, ThreadSettingsChange>()
 
     fun runner(runnerId: String?, list: List<PhoneRunner> = runners.value): PhoneRunner? {
         if (!runnerId.isNullOrEmpty()) return list.firstOrNull { it.runnerId == runnerId }
@@ -1260,12 +1259,10 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         val b = _backend.value ?: return
         if (change.isEmpty || !canChangeThreadSettings) return
         val key = CommandKey.Settings(threadId)
-        // The picker stays open after an effort or a login: letting go of that one may stop it being sent.
-        val waiting = (pendingSettings[threadId] ?: WaitingSettings()).add(change, commands[key])
         commands.forget(key)
-        pendingSettings[threadId] = waiting
-        commands.start(key, send = { b.update(threadId, ThreadChange.Settings(waiting.toSend)) }) { state ->
-            if (!state.holdsChange && pendingSettings[threadId] == waiting) {
+        pendingSettings[threadId] = change
+        commands.start(key, send = { b.update(threadId, ThreadChange.Settings(change)) }) { state ->
+            if (!state.holdsChange && pendingSettings[threadId] == change) {
                 pendingSettings.remove(threadId)
             }
             said(state, "The runner couldn't update that thread's model.")
@@ -1317,7 +1314,9 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         if (held(CommandKey.Unarchive(id)) != null) t = WaitGuess.unarchived(t.copy(archivedAt = null))
         held(CommandKey.Rename(id))?.value?.let { t = t.copy(title = it) }
         if (held(CommandKey.Settings(id)) != null) {
-            for (change in pendingSettings[id]?.shown.orEmpty()) t = modelPickerContext(t).applyingOptimistic(change, t)
+            pendingSettings[id]?.let { change ->
+                t = modelPickerContext(t).applyingOptimistic(change, t)
+            }
         }
         return t
     }

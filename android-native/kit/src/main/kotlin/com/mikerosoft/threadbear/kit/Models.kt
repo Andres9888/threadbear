@@ -990,21 +990,6 @@ data class ThreadSettingsChange(
     val isEmpty: Boolean
         get() = accountId == null && poolId == SettingsField.Keep && provider == null && model == SettingsField.Keep && effort == SettingsField.Keep
 
-    /**
-     * This and then [later], as one change: the latest value of each. A login
-     * and a pool take each other's place, as the runner takes the login of the two.
-     */
-    fun then(later: ThreadSettingsChange): ThreadSettingsChange {
-        val login = later.accountId != null
-        return ThreadSettingsChange(
-            accountId = later.accountId ?: accountId.takeIf { later.poolId !is SettingsField.Set },
-            poolId = if (login || later.poolId != SettingsField.Keep) later.poolId else poolId,
-            provider = if (login) later.provider else later.provider ?: provider,
-            model = if (later.model != SettingsField.Keep) later.model else model,
-            effort = if (later.effort != SettingsField.Keep) later.effort else effort,
-        )
-    }
-
     val json: JsonObject
         get() = buildJsonObject {
             accountId?.let { put("accountId", it) }
@@ -1025,24 +1010,6 @@ data class ThreadSettingsChange(
                 is SettingsField.Set -> put("effort", effort.value)
             }
         }
-}
-
-/**
- * The settings tapped on a thread that its row doesn't have yet
- * (WaitingSettings in the iPhone's kit). Each tap lets go of the command
- * before it, which may not have gone, so what's sent is every setting still
- * waiting.
- */
-data class WaitingSettings(
-    /** Each tap, to show on top of the row. */
-    val shown: List<ThreadSettingsChange> = emptyList(),
-    val toSend: ThreadSettingsChange = ThreadSettingsChange(),
-) {
-    /** [last]: where the command before this one has got to. */
-    fun add(change: ThreadSettingsChange, last: PendingCommand) = WaitingSettings(
-        shown = if (last.holdsChange) shown + change else listOf(change),
-        toSend = if (last.holdsChange && last.waiting) toSend.then(change) else change,
-    )
 }
 
 sealed class ThreadChange {
