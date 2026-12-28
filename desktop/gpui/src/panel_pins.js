@@ -98,8 +98,15 @@
       const b = boxOf(p.el, p.frames);
       const x = b.x + p.fx * b.w, y = b.y + p.fy * b.h;
       p.pin.style.display = p.note.style.display = "";
-      p.pin.style.left = p.note.style.left = x + "px";
-      p.pin.style.top = p.note.style.top = y + "px";
+      p.pin.style.left = x + "px";
+      p.pin.style.top = y + "px";
+      // Beside the pin. Where the panel is too narrow, under what it's on (or
+      // the pin, on something tall), or over it at the foot of the page: a
+      // note cut off is cut off in the picture too.
+      const low = b.y + b.h - y < 60 ? b.y + b.h + 32 : y + 32;
+      const right = innerWidth - 8 - 26 - p.note.offsetWidth, foot = innerHeight - 8 + 24 - p.note.offsetHeight;
+      p.note.style.left = Math.max(-18, Math.min(x, right)) + "px";
+      p.note.style.top = (x <= right ? Math.min(y, foot) : low <= foot ? low : y - 6 - p.note.offsetHeight) + "px";
     }
     raf = requestAnimationFrame(place);
   }

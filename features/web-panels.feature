@@ -109,7 +109,8 @@ Feature: Web pages in a thread's panels
     Then the panel shows the page "Panel home"
     When I press the control "Pin notes on the page for the agent"
     And I pin the note "Make this bigger" on the panel page's "#next"
-    And I press the control "Send these notes to the message box"
+    Then a note pinned at the right edge of the panel's page is all on it
+    When I press the control "Send these notes to the message box"
     Then the message box has a picture and '1. ' and 'pages": Make this bigger'
     And the panel's bar has "Pin notes on the page for the agent"
 

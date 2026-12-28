@@ -163,6 +163,30 @@ When("I pin the note {string} on the panel page's {string}", async function (thi
   }
 });
 
+// One wider than the room beside its pin, on a button as wide as the page,
+// taken off again by emptying it.
+Then("a note pinned at the right edge of the panel's page is all on it", async function (this: ThreadbearWorld) {
+  const js = `(async () => {
+    const wide = Object.assign(document.createElement('button'), { textContent: 'Place my order' });
+    wide.style.cssText = 'position:fixed;left:0;right:0;top:50%;height:40px';
+    document.body.append(wide);
+    if (!window.__tbPins.pin(innerWidth - 12, innerHeight / 2 + 20, 'Keep this where it can always be reached, however long the list above it gets')) return 'missed';
+    // Placed as each frame is drawn.
+    for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame(done));
+    const root = [...document.documentElement.children].map((el) => el.shadowRoot).find((shadow) => shadow?.querySelector('.note'));
+    const note = [...root.querySelectorAll('.note')].at(-1);
+    const { left, right, top, bottom } = note.getBoundingClientRect();
+    const seen = [left >= 0, top >= 0, right <= innerWidth, bottom <= innerHeight];
+    note.click();
+    note.querySelector('textarea').value = '';
+    root.querySelector('.pinmode').click();
+    wide.remove();
+    return JSON.stringify([seen, root.querySelectorAll('.note').length]);
+  })()`;
+  const out = okValue(await this.app.do({ cmd: 'webPanel', do: 'eval', js }));
+  assert.deepEqual(JSON.parse((JSON.parse(out) as { value: string }).value), [[true, true, true, true], 1]);
+});
+
 Then('the message box has a picture and {string} and {string}', async function (this: ThreadbearWorld, first: string, second: string) {
   await this.until('the notes in the box', (d) => (d.composer.images ?? 0) >= 1 && d.composer.text.includes(first) && d.composer.text.includes(second), 15_000);
 });
