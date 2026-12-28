@@ -108,6 +108,12 @@ public extension Backend {
 
     func livePages() async throws -> [PhoneLivePage] { [] }
 
+    func profile() -> AsyncThrowingStream<PhoneProfile, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile { PhoneProfile() }
+
     func livePage(slug: String) async throws -> LivePageBody? { nil }
 
     func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome {
@@ -275,6 +281,11 @@ public protocol Backend: Sendable {
     func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error>
     /// Every page with a web copy, newest first (API 188). Read once, not live.
     func livePages() async throws -> [PhoneLivePage]
+    /// Whose Threadbear it is (backend API 193), live.
+    func profile() -> AsyncThrowingStream<PhoneProfile, Error>
+    /// Shows a photo this phone uploaded as their picture on every phone, or
+    /// takes the picture away (backend API 193).
+    func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile
     /// One of them, or nil once it's gone (API 188).
     func livePage(slug: String) async throws -> LivePageBody?
     /// Answers a pending access request (API 129).
@@ -845,6 +856,15 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
 
     public func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error> {
         live("phone:artifactAccessRequests", [:], as: [ArtifactAccessRequest].self)
+    }
+
+    public func profile() -> AsyncThrowingStream<PhoneProfile, Error> {
+        live("phone:profile", [:], as: PhoneProfile.self)
+    }
+
+    public func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile {
+        let extra: [String: JSONValue] = storageId.map { ["storageId": .string($0)] } ?? [:]
+        return try Self.decode(PhoneProfile.self, try await transport.mutation("phone:setProfilePicture", args(extra)))
     }
 
     public func livePages() async throws -> [PhoneLivePage] {

@@ -992,4 +992,10 @@
 // 192: archive:textMarks takes `since` and then gives only the marks changed
 //    from then on, and says Convex's time as `at` (docs/protocol/keys.md,
 //    "Marks"). A runner sends it only to 192 or later.
-export const API_VERSION = 192;
+// 193: whose Threadbear it is, for the phones: a name and a picture.
+//    phone:profile gives both (the picture as an address), and
+//    phone:setProfilePicture takes a photo this phone uploaded, or none to
+//    take the picture away. sync:profileMissing and sync:fillProfile, the
+//    owner's alone: the main Mac fills what has never been set. An app shows
+//    Change picture only from 193.
+export const API_VERSION = 193;

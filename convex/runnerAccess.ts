@@ -303,6 +303,10 @@ export const ACCESS: Record<string, Access> = {
   // its desktop app; only the main Mac's key (and paired phones) writes.
   userPrefs: 'shared',
   setUserPrefs: 'owner',
+  // Whose Threadbear it is (API 193): only the main Mac looks for a name and
+  // picture. A runner key that could would put a face of its own on the phones.
+  profileMissing: 'owner',
+  fillProfile: 'owner',
   // Project tasks (API 122): each runner its own projects' tasks.
   projectTasks: 'own',
   projectTasksSince: 'own', // API 160: only what changed

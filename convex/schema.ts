@@ -2044,6 +2044,18 @@ export const appSchema = defineSchema({
     revs: v.optional(v.record(v.string(), v.number())),
   }),
 
+  // One row: whose Threadbear this is, for the phones (API 193). How `picture`
+  // moves is in convex/profile.ts.
+  profile: defineTable({
+    name: v.optional(v.string()),
+    picture: v.union(
+      v.object({ state: v.literal('none') }),
+      v.object({ state: v.literal('found'), storageId: v.id('_storage') }),
+      v.object({ state: v.literal('chosen'), storageId: v.id('_storage') }),
+      v.object({ state: v.literal('removed') }),
+    ),
+  }),
+
   accounts: defineTable({
     runnerId: v.string(),
     id: v.string(),

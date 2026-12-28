@@ -93,6 +93,26 @@ public enum PhotoPrep {
         return true
     }
 
+    /// How big a person's picture is kept: the largest it's drawn, at 3x.
+    public static let portraitPixels = 512
+
+    /// A photo as somebody's picture: the middle square of it, small, and
+    /// with nothing else the photo carried (where it was taken).
+    public static func portrait(from data: Data) -> Prepared? {
+        // Bigger first, so an ordinary photo's short side still fills the square.
+        guard let whole = jpeg(from: data, maxPixels: portraitPixels * 3, quality: 0.95),
+              let source = CGImageSourceCreateWithData(whole as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let side = min(image.width, image.height)
+        let square = CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2, width: side, height: side)
+        guard let cut = image.cropping(to: square) else { return nil }
+        let cutOut = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(cutOut, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, cut, nil)
+        guard CGImageDestinationFinalize(destination), let small = jpeg(from: cutOut as Data, maxPixels: portraitPixels) else { return nil }
+        return prepared(from: small)
+    }
+
     public static func jpeg(from data: Data, maxPixels: Int = maxPixels, quality: Double = 0.85) -> Data? {
         guard data.count <= maxSourceBytes, let source = CGImageSourceCreateWithData(data as CFData, nil), fits(source) else { return nil }
         let options: [CFString: Any] = [

@@ -37,6 +37,9 @@ dashboard panel.
   is docs/protocol/keys.md, "Runner keys"). `tb runner add` on the main Mac
   makes one for another Mac.
 - `convex/phone.ts`: the phone's API (section 6).
+- `convex/profile.ts` (API 193): whose Threadbear it is, one row: a name and a
+  picture for the phones (`phone:profile`, `phone:setProfilePicture`), filled in once by
+  the main Mac (`sync:profileMissing`, `sync:fillProfile`). Its header has the picture's states.
 - `convex/push.ts` (Node action) and `convex/devices.ts`: APNs over
   HTTP/2 with the team's token-based key, copied from Poddle's `apns.ts`.
   `sync:upsertThreads` schedules `push:notify` when a thread's `needsYou`

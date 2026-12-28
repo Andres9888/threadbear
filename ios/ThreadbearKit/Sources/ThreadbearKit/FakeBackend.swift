@@ -14,6 +14,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     private var scheduleList: [PhoneSchedule]
     private var starredModelsSnapshot: StarredModelsSnapshot? = StarredModelsSnapshot(models: [], rev: 1)
     private var userPrefsSnapshot: UserPrefsSnapshot? = UserPrefsSnapshot(revs: [:])
+    private var sampleProfile = PhoneProfile(name: "Sam")
     private var taskList: [PhoneTask] = FakeBackend.sampleTasks
     private var activityByTask: [String: [PhoneTaskActivity]] = FakeBackend.sampleActivity
     private var commands: [String: CommandStatus] = [:]
@@ -749,6 +750,21 @@ public final class FakeBackend: Backend, @unchecked Sendable {
 
     public func runnersSnapshot() async throws -> [PhoneRunner] {
         lock.withLock { runnerList }
+    }
+
+    public func profile() -> AsyncThrowingStream<PhoneProfile, Error> {
+        watch { [unowned self] in lock.withLock { sampleProfile } }
+    }
+
+    public func showPicture(_ url: URL) {
+        mutate { $0.sampleProfile.picture = url }
+    }
+
+    /// The sample phone keeps no files, so a chosen picture is only taken away.
+    public func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile {
+        guard storageId == nil else { throw TransportError.server("The sample app doesn't keep pictures.") }
+        mutate { $0.sampleProfile.picture = nil }
+        return lock.withLock { sampleProfile }
     }
 
     public func starredModels() -> AsyncThrowingStream<StarredModelsSnapshot?, Error> {

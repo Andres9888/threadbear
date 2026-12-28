@@ -159,7 +159,14 @@ final class ProjectPictures {
     static let shared = ProjectPictures()
     private var images: [URL: UIImage] = [:]
     @ObservationIgnored private var loading: Set<URL> = []
-    @ObservationIgnored private var failed: Set<URL> = []
+    private var failed: Set<URL> = []
+
+    func hasFailed(_ url: URL) -> Bool { failed.contains(url) }
+
+    /// Asks again for one that failed, as one does with no connection.
+    func retry(_ url: URL) {
+        if failed.remove(url) != nil { _ = image(at: url) }
+    }
 
     func image(at url: URL) -> UIImage? {
         if let image = images[url] { return image }

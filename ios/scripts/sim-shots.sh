@@ -41,6 +41,8 @@ shot() {
   echo "$OUT/$name.png"
 }
 shot inbox
+shot avatar-menu -ThreadbearAvatarMenu
+[[ -z "${AVATAR:-}" ]] || shot avatar-picture -ThreadbearAvatarMenu -ThreadbearAvatar "$AVATAR" -ThreadbearTaskWorkspace -ThreadbearRunners
 shot inbox-tasks -ThreadbearTaskWorkspace
 shot tasks-in-inbox -ThreadbearTaskWorkspace -ThreadbearInboxTasks
 shot search -ThreadbearSearch settings

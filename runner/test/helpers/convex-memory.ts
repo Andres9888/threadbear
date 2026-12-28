@@ -178,6 +178,7 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
   const tables: Record<string, Row[]> = {};
   const files = new Set<string>();
   const fileSizes = new Map<string, number>();
+  const fileTypes = new Map<string, string>();
   const deleted: string[] = [];
   let next = 0;
   const all = (t: string) => (tables[t] ??= []);
@@ -404,9 +405,9 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
     // (id) for a stored file, or (table, id) as the state machines library asks for its timers' jobs.
     system: {
       get: async (a: string, b?: string) => {
-        if (b === undefined) return files.has(a) ? { _id: a, size: fileSizes.get(a) ?? 1024 } : null;
+        if (b === undefined) return files.has(a) ? { _id: a, size: fileSizes.get(a) ?? 1024, ...(fileTypes.get(a) ? { contentType: fileTypes.get(a) } : {}) } : null;
         if (a === '_scheduled_functions') return jobs.get(b) ?? null;
-        return files.has(b) ? { _id: b, size: fileSizes.get(b) ?? 1024 } : null;
+        return files.has(b) ? { _id: b, size: fileSizes.get(b) ?? 1024, ...(fileTypes.get(b) ? { contentType: fileTypes.get(b) } : {}) } : null;
       },
       query: (table: string) => {
         if (table !== '_scheduled_functions') throw new Error(`convex-memory: no system table ${table}`);
@@ -458,6 +459,7 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
       const id = `stored${++next}`;
       files.add(id);
       fileSizes.set(id, blob.size);
+      fileTypes.set(id, blob.type);
       return id;
     },
   };

@@ -4020,10 +4020,16 @@ An open thread keeps up with new messages while you're at the bottom. Scroll
 up to read back and it stays where you are, whatever comes in, until you
 scroll back down or send something. The website does the same.
 
-The bar at the bottom of the iPhone Inbox opens **Settings**, **Tasks**
+Your picture at the top left of the iPhone Inbox opens a menu with **Settings**,
+**Notify me**, which of your computers are online (**Runners**), and **Change picture**. The
+first picture is the one on the GitHub account your main Mac's `gh` command line tool is
+signed in to. Without one you get the first letter of your name. A picture you choose
+shows on every iPhone you've paired, and **Remove picture** goes back to the letter.
+
+The bar at the bottom of the iPhone Inbox opens **Tasks**
 (when enabled), **Projects** and **Live pages**, with a round **New** beside it. With Tasks
 on, **New** asks whether you want a new thread or a new task. It hides while you search.
-In the sample app, **Settings** is where you can **Leave the demo**.
+In the sample app, **Settings**, under your picture, is where you can **Leave the demo**.
 
 The Inbox sorts threads the way the Mac's does, into Starred, Inbox,
 Running, Hibernating and Archived. A thread that finished saying it needs nothing from you is done

@@ -510,6 +510,8 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `setStarredModels` | owner only | only the main Mac (and paired phones) changes Mike's starred models |
 | `userPrefs` | any runner | Mike's cross-device preferences (recent slash commands, last-used picker picks, accent colour, dictation words, the Tasks page's saved views) |
 | `setUserPrefs` | owner only | only the main Mac (and paired phones) changes Mike's cross-device preferences |
+| `profileMissing` | owner only | whether the main Mac should still look for the name and picture the phones show |
+| `fillProfile` | owner only | a key that could fill them would put a face of its own on every phone |
 | `taskActivity` | its own | read the latest 200 changes for a task or thread, then pass before for older changes |
 | `projectTasks` | its own | its own projects' tasks and open questions |
 | `projectTasksSince` | its own | the same, only those changed since a time (API 160) |

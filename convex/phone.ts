@@ -3,6 +3,7 @@
 // Queries read the mirror; mutations only ever add a row to `commands`,
 // which the owning runner applies (docs/convex-backend.md, section 5) and
 // marks done or failed. Nothing here touches a runner directly.
+import { phoneProfile, readPhoneProfile, setPicture } from './profile';
 import { ConvexError, v, type Infer } from 'convex/values';
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { components, internal } from './_generated/api';
@@ -2133,6 +2134,35 @@ export const discardImage = mutation({
     const upload = await ctx.db.query('phoneUploads').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first();
     if (upload?.tokenId === me.id) await deleteIfUnused(ctx, storageId);
     return null;
+  },
+});
+
+// Whose Threadbear it is (API 193, convex/profile.ts): the picture at the top
+// of the Inbox, and the name on its menu.
+export const profile = query({
+  args: { token: v.string() },
+  returns: phoneProfile,
+  handler: async (ctx, { token }) => {
+    await checkPhoneToken(ctx, token);
+    return readPhoneProfile(ctx);
+  },
+});
+
+// A photo this phone uploaded, or none to take the picture away. Only its own
+// (phoneUploads), as a command's are: another file's id would put that file
+// on every phone.
+export const setProfilePicture = mutation({
+  args: { token: v.string(), storageId: v.optional(v.id('_storage')) },
+  returns: phoneProfile,
+  handler: async (ctx, { token, storageId }) => {
+    const me = await checkPhoneToken(ctx, token);
+    if (storageId) {
+      const upload = await ctx.db.query('phoneUploads').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first();
+      if (upload?.tokenId !== me.id) throw new ConvexError({ kind: 'notFound', message: 'that photo has gone' });
+    }
+    const old = await setPicture(ctx, storageId ?? null);
+    if (old) await deleteIfUnused(ctx, old);
+    return readPhoneProfile(ctx);
   },
 });
 

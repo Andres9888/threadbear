@@ -2,6 +2,7 @@
 // scripts/install-runner.sh); tests run it with THREADBEAR_HOME and
 // THREADBEAR_PORT pointing at temp places.
 // First, so every process the runner starts on Windows has no console window.
+import { findProfile } from './profile-find.ts';
 import { localDay, taskBadge, taskBadges, threadLive } from './task-badge.ts';
 import { Exposure, exposure, setExposure } from './patch-exposure.ts';
 import './win32-hide.ts';
@@ -1474,6 +1475,7 @@ async function main(): Promise<void> {
     // thread needs (BOX_CALLS): no presence, logins, projects, schedules,
     // pools, shared memory or machine figures.
     ...(box ? {} : { presence: async () => (atMac = isAtMac(rpcServer?.appConnected() ?? false, await hidIdleMs())) }),
+    ...(box ? {} : { findProfile: (missing: { name: boolean; picture: boolean }) => findProfile(missing) }),
     appConnected: () => rpcServer?.appConnected() ?? false,
     followProblem: () => (updaterReady ? updater.status().followProblem : undefined),
     updateFailed: () => reportedFailure(),

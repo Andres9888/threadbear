@@ -11,6 +11,7 @@
 // key the deployment's RUNNER_KEY was set to (`npx convex env set`).
 // THREADBEAR_SYNC=off turns it off whatever runner.json says, which
 // check.sh sets so no test runner ever writes to the real project.
+import type { FoundProfile } from './profile-find.ts';
 import { WAITING_FOR } from './wait-state.ts';
 import { CommandIntake } from './command-intake.ts';
 import { cloudDelay } from './cloud-idle.ts';
@@ -291,7 +292,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 190: a hosted page's project, for the phones (ARTIFACT_PROJECT_API_VERSION).
 // API 191: sharing a thread without its pictures (SHARE_PICTURES_API_VERSION).
 // API 192: only the archive marks changed since a time (ARCHIVE_MARKS_SINCE_API_VERSION).
-export const BACKEND_API_VERSION = 192;
+// API 193: the name and picture the phones show (PROFILE_API_VERSION).
+export const BACKEND_API_VERSION = 193;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
@@ -367,6 +369,8 @@ export const ARTIFACT_LIST_API_VERSION = 137;
 export const ARTIFACT_PROJECT_API_VERSION = 190;
 // From this one a row's share says whether the pictures go with it.
 export const SHARE_PICTURES_API_VERSION = 191;
+// sync:profileMissing and sync:fillProfile: the name and picture the phones show.
+export const PROFILE_API_VERSION = 193;
 const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
 export const PROJECT_TASK_METADATA_API_VERSION = 131;
@@ -1258,6 +1262,8 @@ export type SyncDeps = {
   sharedUsage?: { setShared(rows: SharedReading[]): void };
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
+  // Looks for the user's name and picture (profile-find.ts), for the phones.
+  findProfile?: (missing: { name: boolean; picture: boolean }) => Promise<FoundProfile>;
   taskWorkspace?: () => boolean;
   // How far thread search is on here (threadSearch on the heartbeat).
   threadSearch?: () => ThreadSearchHere;
@@ -2585,6 +2591,7 @@ export class ConvexSync {
   private starredModelsHeard = false;
   private starredSeedState: 'idle' | 'seeding' | 'done' = 'idle';
   private starredSeedTimer?: TimerHandle;
+  private profileLooked = false;
   private unsubUserPrefs?: () => void;
   private userPrefsVal?: UserPrefsSnapshot | null;
   private userPrefsHeard = false;
@@ -2928,6 +2935,7 @@ export class ConvexSync {
     }
     if (v >= STARRED_MODELS_API_VERSION && this.running) this.watchStarredModels();
     if (v >= USER_PREFS_API_VERSION && this.running) this.watchUserPrefs();
+    if (v >= PROFILE_API_VERSION && this.running) void this.fillProfile();
     // No answer is coming: the Mac stops waiting for a synced views list.
     if (v < USER_PREFS_API_VERSION && !this.userPrefsHeard) this.deps.publish?.({ method: 'userPrefs.updated', params: this.userPrefsEnvelope(null, false) });
     if (v >= ARTIFACT_ACCESS_REQUESTS_API_VERSION && this.running) this.watchArtifactAccessRequests();
@@ -3614,6 +3622,25 @@ export class ConvexSync {
         }, 15_000);
       },
     );
+  }
+
+  // The phones' name and picture, while they've never had one (API 193). Once a
+  // start, whatever comes of it: with no GitHub picture to find there's
+  // nothing to try again for, and the next start looks again.
+  private async fillProfile(): Promise<void> {
+    const { findProfile, key } = this.deps;
+    if (this.profileLooked || !findProfile || !key || !this.ownerKey() || this.deps.box) return;
+    this.profileLooked = true;
+    try {
+      const missing = (await this.backend('query', 'sync:profileMissing', { key })) as { name: boolean; picture: boolean };
+      if (!missing.name && !missing.picture) return;
+      const found = await findProfile(missing);
+      if (!found.name && !found.picture) return;
+      const storageId = found.picture ? await this.upload((await this.backend('mutation', 'sync:iconUploadUrl', { key })) as string, found.picture.bytes, found.picture.mediaType) : undefined;
+      await this.backend('mutation', 'sync:fillProfile', { key, ...(found.name ? { name: found.name } : {}), ...(storageId ? { storageId } : {}) });
+    } catch (error) {
+      this.deps.log.warn("couldn't fill in the phones' name and picture", { error: String(error) });
+    }
   }
 
   private watchUserPrefs(): void {

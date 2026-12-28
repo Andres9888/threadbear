@@ -82,7 +82,7 @@ final class AppModel {
     private(set) var connected = true
     /// The token was refused (expired or revoked): the app shows pairing again.
     private(set) var authProblem: String?
-    private(set) var lastError: String?
+    var lastError: String?
     /// Pending visitor access requests for private hosted HTML pages (API 129).
     private(set) var artifactAccessRequests: [ArtifactAccessRequest] = []
     private(set) var accessRequestsLoaded = false
@@ -115,6 +115,10 @@ final class AppModel {
         let everywhere = (apiVersion ?? 0) >= BackendCompatibility.searchEverywhereAPIVersion
         return (try? await backend.search(text, everywhere: everywhere)) ?? []
     }
+    /// Whose Threadbear it is (AvatarMenu.swift): the last heard, so the
+    /// picture's there as the app opens.
+    var profile = PhoneProfile.lastHeard()
+    var pictureChange = PictureChange.none
     /// When this phone is notified, kept on the phone and sent to the backend
     /// with each registration and change (API 3).
     private(set) var notifyMode: NotifyMode = NotifyMode(rawValue: UserDefaults.standard.string(forKey: "notifyMode") ?? "") ?? .away
@@ -327,6 +331,7 @@ final class AppModel {
     }
 
     private func clearLocalSyncedPrefs() {
+        forgetProfile()
         UserDefaults.standard.removeObject(forKey: "starredModels")
         starredModels = []
         UserDefaults.standard.removeObject(forKey: "recentSlashCommands")
@@ -1356,6 +1361,8 @@ final class AppModel {
             if args.contains("-ThreadbearPRs") { fake.showPRs() }
             // -ThreadbearCouncil <alone|measuring|attacks|chair>: and one with a council running, at that stage, "council".
             if let stage = UserDefaults.standard.string(forKey: "ThreadbearCouncil") { fake.showCouncil(stage) }
+            // -ThreadbearAvatar <https url>: that picture at the top of the Inbox, not the letter.
+            if let url = UserDefaults.standard.string(forKey: "ThreadbearAvatar").flatMap(URL.init(string:)) { fake.showPicture(url) }
             // -ThreadbearFinishSoon: the running thread's turn ends after a while, to see its row move.
             // -ThreadbearSlowAnswers: answers to cards take a few seconds to reach the "runner".
             if args.contains("-ThreadbearSlowAnswers") { fake.answerDelay = .seconds(3) }
@@ -2589,6 +2596,8 @@ final class AppModel {
             watchdog.connectionStarted(at: .now, automatic: automatic)
         } else {
             watchdog.reset()
+            profile = PhoneProfile()
+            pictureChange = .none
             starredModels = []
             recentSlashCommands = []
             lastPickerPrefs = LastPickerPrefs()
@@ -2643,6 +2652,9 @@ final class AppModel {
                     model.tucks.countsArrived(old: model.counts?.hibernating, new: counts.hibernating)
                     model.counts = counts
                 })
+            }
+            if (identity.apiVersion ?? 0) >= BackendCompatibility.profileAPIVersion || backend is FakeBackend, !Task.isCancelled, let self {
+                self.tasks.append(self.follow(backend.profile()) { $0.receiveProfile($1) })
             }
             if (identity.apiVersion ?? 0) >= BackendCompatibility.starredModelsAPIVersion, !Task.isCancelled, let self {
                 self.tasks.append(self.follow(backend.starredModels()) { model, remote in

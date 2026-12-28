@@ -1,3 +1,4 @@
+import { fileOf, fillProfile as saveFoundProfile, readMissing, readProfile } from './profile';
 import { matchesScheduleAuthority, storedScheduleAuthority } from '../runner/src/schedule-authority';
 import { keepBackupChoices } from './poolBackups';
 import { boundedReviewResult } from './reviewResult';
@@ -482,6 +483,8 @@ export async function storageInUse(ctx: QueryCtx | MutationCtx, storageId: Id<'_
   }
   // A box's save of its thread (boxes.ts boxSaved).
   if (await ctx.db.query('boxes').withIndex('by_save', (q) => q.eq('save.storageId', storageId)).first()) return true;
+  // The picture of whose Threadbear it is (profile.ts).
+  if (fileOf((await readProfile(ctx))?.picture) === storageId) return true;
   // Until limitsMigration has written commandFiles for commands made before
   // it, those are looked through the old way, up to a few MB: past that the
   // file counts as in use (it goes once they're over, by pruneFiles).
@@ -5421,6 +5424,30 @@ export const setUserPrefs = mutation({
   handler: async (ctx, { key, patch, onlyIfUnset }) => {
     await runnerAuth(ctx, key, 'setUserPrefs');
     return saveUserPrefs(ctx, patch, onlyIfUnset);
+  },
+});
+
+// Whose Threadbear it is, for the phones (API 193, convex/profile.ts): what the
+// main Mac could still look for, and what it found.
+export const profileMissing = query({
+  args: { key: v.string() },
+  returns: v.object({ name: v.boolean(), picture: v.boolean() }),
+  handler: async (ctx, { key }) => {
+    await runnerAuth(ctx, key, 'profileMissing');
+    return readMissing(ctx);
+  },
+});
+
+export const fillProfile = mutation({
+  args: { key: v.string(), name: v.optional(v.string()), storageId: v.optional(v.id('_storage')) },
+  returns: v.null(),
+  handler: async (ctx, { key, name, storageId }) => {
+    const caller = await runnerAuth(ctx, key, 'fillProfile');
+    if (storageId) await mustMayUseStorage(ctx, caller, storageId);
+    const kept = await saveFoundProfile(ctx, { name, storageId });
+    // A phone chose one while the Mac was looking.
+    if (storageId && !kept) await freeStorage(ctx, caller, storageId);
+    return null;
   },
 });
 

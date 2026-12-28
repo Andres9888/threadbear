@@ -1,8 +1,8 @@
 import SwiftUI
 import ThreadbearKit
 
-/// A page the Inbox's bar opens.
-private enum InboxPage: Hashable { case settings, tasks, livePages }
+/// A page the Inbox's bar or your picture's menu opens.
+private enum InboxPage: Hashable { case settings, runnerOrder, tasks, livePages }
 
 struct InboxView: View {
     @Environment(AppModel.self) private var model
@@ -13,7 +13,7 @@ struct InboxView: View {
     @State private var composing = false
     /// New › New task's sheet.
     @State private var newTaskShown = false
-    /// Settings, Tasks or Live pages, over the list.
+    /// Settings, Runner order, Tasks or Live pages, over the list.
     @State private var page: InboxPage?
     @State private var projectsShown = false
     @State private var projectShown: ProjectTarget?
@@ -51,7 +51,6 @@ struct InboxView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if path.isEmpty && page == nil && !searchFocused && query.isEmpty {
                 InboxActionBar(
-                    settings: { page = .settings },
                     tasks: { page = .tasks },
                     projects: { projectsShown = true },
                     livePages: { page = .livePages },
@@ -66,7 +65,12 @@ struct InboxView: View {
 
     private var inbox: some View {
         VStack(spacing: 0) {
-            InboxSearchField(query: $query, focused: $searchFocused)
+            InboxSearchField(query: $query, focused: $searchFocused) { chosen in
+                switch chosen {
+                case .settings: page = .settings
+                case .runnerOrder: page = .runnerOrder
+                }
+            }
             ScrollViewReader { proxy in
                 List {
                     if let problem = model.backendProblem {
@@ -169,12 +173,13 @@ struct InboxView: View {
                     if !Task.isCancelled { olderArchived = found }
                 }
                 .navigationDestination(for: String.self) { ThreadView(threadId: $0) }
-                // One destination for all three. With one `isPresented` each, a push
+                // One destination for them all. With one `isPresented` each, a push
                 // while the app was busy could have SwiftUI rebuild the new page
                 // for ever, on a black screen (26 Dec 2026).
                 .navigationDestination(item: $page) { page in
                     switch page {
                     case .settings: if model.opensRunnerOrderAtLaunch { RunnerOrderView() } else { SettingsView() }
+                    case .runnerOrder: RunnerOrderView()
                     case .tasks: TasksPage()
                     case .livePages: LivePagesPage()
                     }
@@ -202,6 +207,15 @@ struct InboxView: View {
                     if args.contains("-ThreadbearTasks") { page = .tasks }
                     // `-ThreadbearLivePages`: on Live pages (`-ThreadbearLivePage` opens the first).
                     if args.contains("-ThreadbearLivePages") { page = .livePages }
+                    #if DEBUG
+                    // `-ThreadbearAvatarMenu`: the menu under your picture open, for screenshots.
+                    if args.contains("-ThreadbearAvatarMenu") {
+                        Task {
+                            try? await Task.sleep(for: .seconds(1))
+                            MenuOpener.openAvatar()
+                        }
+                    }
+                    #endif
                     // `-ThreadbearNewTask`: start with New task open (`-ThreadbearNewTaskText <text>` fills it).
                     if args.contains("-ThreadbearNewTask") { newTaskShown = true }
                 }

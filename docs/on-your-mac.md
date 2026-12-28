@@ -1697,6 +1697,13 @@ output cannot renew image work. Rejected oversized output imports no images.
 - Your first name, from your Mac account's full name (`id -F`), so its
   agents know what to call you (`runner/src/user-name.ts`). It stays in
   the instructions your own threads get.
+- Your full name, the same way, and your GitHub picture, for the top of the
+  iPhone app's Inbox (`runner/src/profile-find.ts`). Only on your main Mac, when it's
+  connected to your Convex deployment, and only until each has been set: as it starts, the
+  runner asks GitHub through your `gh` for the name and picture address of the account it's
+  signed in as, downloads that picture from `avatars.githubusercontent.com` (no cookies or
+  credentials, at most 2 MB), and puts both in your deployment. Your phones get the
+  picture from there and never ask GitHub.
 - Whether it has Full Disk Access, by opening macOS's permissions database
   (`~/Library/Application Support/com.apple.TCC/TCC.db`) and closing it
   again. It never reads it. Without the access macOS refuses, with no prompt.
