@@ -106,15 +106,24 @@ final class AppModel {
     var hasReviewMarks: Bool { isFake || (apiVersion ?? 0) >= BackendCompatibility.reviewMarksAPIVersion }
     var hasLoginNotes: Bool { (apiVersion ?? 0) >= BackendCompatibility.loginNotesAPIVersion }
 
+    /// Whether there's a phone:search to ask (API 16). Not known yet counts:
+    /// `search` waits to hear.
+    var canSearchThreads: Bool { apiVersion.map { $0 >= BackendCompatibility.searchAPIVersion } ?? true }
+
     /// Archived threads past the den's newest 100 with these words in
-    /// (API 16), and from API 74 any thread with one in any message. Empty
-    /// from an older backend, or when the call fails: the search still
-    /// shows what the phone has, so a failure isn't worth a toast.
-    func searchOlderArchived(_ text: String) async -> [PhoneThread] {
-        guard let backend, (apiVersion ?? 0) >= BackendCompatibility.searchAPIVersion else { return [] }
-        let everywhere = (apiVersion ?? 0) >= BackendCompatibility.searchEverywhereAPIVersion
-        return (try? await backend.search(text, everywhere: everywhere)) ?? []
+    /// (API 16), from API 74 any thread with one in any message, and from
+    /// 185 which message.
+    func search(_ text: String) async throws -> [FoundThread] {
+        // Which arguments it takes comes just after a connection.
+        for _ in 0..<100 where apiVersion == nil { try await Task.sleep(for: .milliseconds(100)) }
+        guard let backend, apiVersion != nil else { throw TransportError.server("Not connected.") }
+        return try await backend.search(text, everywhere: isFake || (apiVersion ?? 0) >= BackendCompatibility.searchEverywhereAPIVersion,
+                                        why: isFake || (apiVersion ?? 0) >= BackendCompatibility.searchWhyAPIVersion)
     }
+
+    /// Every thread the lists here have.
+    var listedThreads: Set<String> { Set((inbox + hibernating + den).map(\.threadId)) }
+
     /// Whose Threadbear it is (AvatarMenu.swift): the last heard, so the
     /// picture's there as the app opens.
     var profile = PhoneProfile.lastHeard()
@@ -1340,13 +1349,26 @@ final class AppModel {
             // -ThreadbearNotes: and one with each kind of note pill, "notes" (-ThreadbearNotesOpen opens them).
             // -ThreadbearDiagrams: and one with a mermaid diagram and an html block.
             // -ThreadbearCode: and one with sql, ts and untagged code blocks, "code".
-            // -ThreadbearLong: and a very long thread, "long".
+            // -ThreadbearLong: and a long thread, "long" (-ThreadbearVeryLong: longer than a search reads back at once).
             // -ThreadbearSecret: and a thread waiting on a secret card, "secret".
             // -ThreadbearRunners: the Mac asleep and two more runners, for the runner picker.
             // -ThreadbearOffline: the Mac's been asleep for hours, so messages wait, and a3 has two waiting.
             let offline = args.contains("-ThreadbearOffline")
             // -ThreadbearManyThreads: and a long inbox, a few more running and starred, to scroll.
-            let fake = FakeBackend(runnerOnline: !offline, listDelay: args.contains("-ThreadbearSlowLoad") ? .seconds(6) : .zero, pictures: args.contains("-ThreadbearPictures"), long: args.contains("-ThreadbearLong"), secret: args.contains("-ThreadbearSecret"), diagrams: args.contains("-ThreadbearDiagrams"), code: args.contains("-ThreadbearCode"), runners: args.contains("-ThreadbearRunners"), queued: offline, many: args.contains("-ThreadbearManyThreads"), loginMoved: args.contains("-ThreadbearLoginNote"), notes: args.contains("-ThreadbearNotes"), tasks: args.contains("-ThreadbearTasks") || args.contains("-ThreadbearTaskWorkspace"), done: args.contains("-ThreadbearDone"))
+            let fake = FakeBackend(runnerOnline: !offline, listDelay: args.contains("-ThreadbearSlowLoad") ? .seconds(6) : .zero, pictures: args.contains("-ThreadbearPictures"), long: args.contains("-ThreadbearVeryLong") ? 600 : args.contains("-ThreadbearLong") ? 150 : 0, secret: args.contains("-ThreadbearSecret"), diagrams: args.contains("-ThreadbearDiagrams"), code: args.contains("-ThreadbearCode"), runners: args.contains("-ThreadbearRunners"), queued: offline, many: args.contains("-ThreadbearManyThreads"), loginMoved: args.contains("-ThreadbearLoginNote"), notes: args.contains("-ThreadbearNotes"), tasks: args.contains("-ThreadbearTasks") || args.contains("-ThreadbearTaskWorkspace"), done: args.contains("-ThreadbearDone"), harbour: args.contains("-ThreadbearHarbour"))
+            // -ThreadbearHarbour: and four to search in ("lighthouse", "E4017").
+            // -ThreadbearSearchWait <seconds>: phone:search takes this long; -ThreadbearSearchFails: and then it fails.
+            fake.searchDelay = .seconds(UserDefaults.standard.double(forKey: "ThreadbearSearchWait"))
+            fake.searchFails = args.contains("-ThreadbearSearchFails")
+            // -ThreadbearFoundGone: what it finds is then deleted, so the thread opens without it.
+            fake.deletesFound = args.contains("-ThreadbearFoundGone")
+            // -ThreadbearPileUp <seconds>: then a hundred messages come in at once to every thread, as when the phone's been away.
+            let pileUp = UserDefaults.standard.double(forKey: "ThreadbearPileUp")
+            if pileUp > 0 { fake.pileUp(after: .seconds(pileUp)) }
+            // -ThreadbearOlderFails: a page of older messages can't be read.
+            fake.olderFails = args.contains("-ThreadbearOlderFails")
+            // -ThreadbearCutOff: the phone has no connection.
+            fake.isCutOff = args.contains("-ThreadbearCutOff")
             // -ThreadbearSlowStart: a new thread takes a minute to start, so its Starting row stays.
             if args.contains("-ThreadbearSlowStart") { fake.startDelay = .seconds(60) }
             // -ThreadbearShortInbox: one thread in the inbox, one running, one of each put away.
@@ -1503,6 +1525,10 @@ final class AppModel {
     /// here, with the changes tapped here on top (`shown`).
     func searchable(_ list: [PhoneThread]) -> [PhoneThread] {
         list.filter { !commands[.wake($0.threadId)].holdsChange && !commands[.unarchive($0.threadId)].holdsChange }.map(shown)
+    }
+
+    func searchable(_ found: [FoundThread]) -> [FoundThread] {
+        found.compactMap { one in searchable([one.thread]).first.map { FoundThread($0, hit: one.hit) } }
     }
 
     /// A star, wake, mark read or bring back from a row, its menu or the

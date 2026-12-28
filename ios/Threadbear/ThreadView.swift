@@ -98,8 +98,28 @@ struct ThreadView: View {
     @State private var designReviewDrafts: [String: DesignReviewDraft] = [:]
     @Environment(\.pushThread) private var pushThread
     @State private var projectShown: ProjectTarget?
+    /// The message it was opened at, from a search: marked for as long as the
+    /// thread's open, and how getting there is going (nil: it's over).
+    @State private var found: FoundPlace?
+    @State private var seek: MessageSeek?
+    @State private var arrival: Arrival?
+    /// Goes up as he asks it to look on or try again.
+    @State private var tries = 0
+    /// It got there, so the newest is a tap away until it's back on screen.
+    @State private var offersLatest = false
+    /// New messages that don't go on from the ones shown, as the phone was
+    /// away: read back to them first while Mike's reading, so he keeps his place.
+    @State private var missed: MessageHistory?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let firstPage = 80
-    static let morePerPage = 200
+
+    init(threadId: String, at message: FoundMessage? = nil) {
+        self.threadId = threadId
+        guard let message else { return }
+        _found = State(initialValue: FoundPlace(message))
+        _seek = State(initialValue: MessageSeek(seq: message.seq))
+        _arrival = State(initialValue: .finding)
+    }
 
     var body: some View {
         Group {
@@ -175,6 +195,24 @@ struct ThreadView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: savedToast)
+        .overlay(alignment: .top) {
+            if let arrival, detail != nil || arrival == .failed {
+                ArrivalPill(arrival: arrival) {
+                    seek?.goOn()
+                    self.arrival = .finding
+                    tries += 1
+                } close: {
+                    self.arrival = nil
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: arrival)
+        // Again on a new connection too: one that couldn't be loaded may be there now.
+        .task(id: "\(tries):\(history.live != nil):\(model.connected):\(model.connection)") { await arrive() }
+        .task(id: "\(missed != nil):\(newest.follows):\(model.connection)") { await catchUp() }
+        .onChange(of: draft) { stopFinding() }
+        .onChange(of: shareShown || modelPickerShown || designReviewShown != nil || projectShown != nil || workLink != nil || planShown != nil) { stopFinding() }
+        .onDisappear { stopFinding() }
         .sheet(item: $projectShown) { target in
             ProjectSheet(target: target) { pushThread($0) }
         }
@@ -371,16 +409,16 @@ struct ThreadView: View {
                     let reviewAt = thread.review == nil ? nil : LabReviewText.replySeq(in: messages, cardTurn: thread.cardTurn, items: items)
                     ForEach(items) { item in
                         switch item {
-                        case let .message(message) where message.plan: PlanCard(message: message, status: Plans.status(of: message, in: messages))
+                        case let .message(message) where message.plan: PlanCard(message: message, status: Plans.status(of: message, in: messages)).foundRow(message.seq)
                         case let .message(message) where message.seq == reviewAt:
                             if let review = thread.review { ReviewRow(review: review, openThread: { pushThread($0) }) }
-                            MessageView(message: message, pinned: pins.under[message.seq] ?? [], folds: message.folds && message.seq != opening)
+                            MessageView(message: message, pinned: pins.under[message.seq] ?? [], folds: message.folds && message.seq != opening).foundRow(message.seq)
                         case let .message(message):
-                            MessageView(message: message, pinned: pins.under[message.seq] ?? [], folds: message.folds && message.seq != opening)
+                            MessageView(message: message, pinned: pins.under[message.seq] ?? [], folds: message.folds && message.seq != opening).foundRow(message.seq)
                         case let .tools(run): ToolRunView(items: run)
                         case let .worked(worked): WorkedView(worked: worked)
                         case let .gap(gap): NoteRow(gap: gap)
-                        case let .reply(message): WokenByRow(message: message, unread: Turns.replyUnread(message, in: messages))
+                        case let .reply(message): WokenByRow(message: message, unread: Turns.replyUnread(message, in: messages)).foundRow(message.seq)
                         case let .note(note):
                             let pill = NotePill(note: note)
                             NoteRow(note: note,
@@ -395,6 +433,7 @@ struct ThreadView: View {
                                     modelPickerShown = true
                                 }
                             }
+                            .foundRow(note.seq)
                         }
                     }
                     // The transcript can be tapped to put the reply keyboard away.
@@ -492,11 +531,17 @@ struct ThreadView: View {
                 // A tap opens or closes a row, which changes the height too:
                 // older rows that went in without changing it (folded into a
                 // line already there) mustn't take that for theirs.
-                .simultaneousGesture(TapGesture().onEnded { prependedUntil = nil })
+                .simultaneousGesture(TapGesture().onEnded {
+                    prependedUntil = nil
+                    stopFinding()
+                })
                 // Only when the card changes: the rest of what comes in just appears.
                 .animation(Juice.card, value: cardShowing(thread, messages: messages))
+                .coordinateSpace(.named(Transcript.space))
             }
             .defaultScrollAnchor(.bottom)
+            // Opened at a message, what comes in below doesn't move it.
+            .defaultScrollAnchor(newest.isHeld ? nil : .bottom, for: .sizeChanges)
             .scrollPosition($scrollPosition)
             #if DEBUG
             // -ThreadbearScrollTop (debug builds): the parity run's second
@@ -514,6 +559,10 @@ struct ThreadView: View {
             #endif
             .onScrollPhaseChange { _, phase in
                 scrolling = phase.isScrolling
+                if phase == .tracking || phase == .interacting {
+                    stopFinding()
+                    if newest.isHeld { newest.release() }
+                }
                 guard !scrolling else { return }
                 if followOnceStill {
                     followOnceStill = false
@@ -531,8 +580,10 @@ struct ThreadView: View {
             // Only growth: if a turn folds below in the same moment and the
             // list comes out shorter, it stays where it is rather than going up.
             .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
+                found?.scroll = new
                 var moved = newest
                 moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new))
+                if offersLatest, moved.follows { offersLatest = false }
                 // This runs for every frame of a scroll: only a change redraws.
                 if moved != newest { newest = moved }
                 let grew = new.contentSize.height - old.contentSize.height
@@ -548,9 +599,14 @@ struct ThreadView: View {
                 prependedUntil = .now + 5
             }
             .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .bottom) {
+                if offersLatest { LatestButton { goToLatest() } }
+            }
+            .animation(.easeOut(duration: 0.2), value: offersLatest)
             // Swipe left for Forward (and right for Back before iOS 26).
             .pageSwipes()
             .environment(\.threadPictures, pictures)
+            .environment(\.found, found)
             .environment(\.picturesWaitUntilSeen, true)
             .environment(\.threadLink) { url, seq in follow(url, from: seq, in: items) }
             .environment(\.buttonThreadId, threadId)
@@ -843,6 +899,11 @@ struct ThreadView: View {
     /// the list is moving, as a chunk does: a scroll made mid-flick to keep
     /// the place is ignored. The rows already shown keep up meanwhile.
     private func receive(_ value: MessagePage) {
+        if missed != nil || (!newest.follows && history.misses(value)) {
+            if missed == nil { missed = MessageHistory() }
+            missed?.takeLive(value)
+            return
+        }
         guard let shown = history.firstSeq, let first = value.messages.first?.seq, first < shown else {
             heldPage = nil
             history.takeLive(value)
@@ -860,6 +921,121 @@ struct ThreadView: View {
         heldPage = nil
         prependedUntil = .now + 5
         history.takeLive(value)
+    }
+
+    /// Reads back to the message the thread was opened at, and goes there once.
+    private func arrive() async {
+        if arrival == .failed { arrival = .finding }
+        guard arrival == .finding, let found, var seek else { return }
+        guard history.live != nil else {
+            // Its newest messages never came.
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled, arrival == .finding { arrival = .failed }
+            return
+        }
+        while arrival == .finding {
+            switch seek.next(in: history) {
+            case let .page(before):
+                guard let backend = model.backend else { return }
+                do {
+                    let notes = model.hasLoginNotes
+                    let page = try await Deadline.run(seconds: 10) { [threadId] in
+                        try await backend.olderMessages(threadId, beforeSeq: before, limit: MessageSeek.pageRows, notes: notes)
+                    }
+                    guard !Task.isCancelled else { return }
+                    seek.take(page, before: before)
+                    self.seek = seek
+                } catch {
+                    if !Task.isCancelled, arrival == .finding { arrival = .failed }
+                    return
+                }
+            case .gone: arrival = .gone
+            case .further: arrival = .further
+            case .found:
+                let there = seek.place(in: &history)
+                self.seek = seek
+                prependedUntil = nil
+                newest.hold()
+                let shown = there ? await settle(on: found) : false
+                guard !Task.isCancelled, arrival == .finding else { return }
+                guard shown else {
+                    // A message the phone doesn't draw.
+                    goToLatest(animated: false)
+                    arrival = .gone
+                    return
+                }
+                arrival = nil
+                offersLatest = found.scroll.map { !NewestFollower.Place($0).isAtBottom } ?? false
+                found.arrivals += 1
+                Task { await light(found) }
+            }
+        }
+    }
+
+    /// Scrolls to it, and again while the rows round it are still being laid
+    /// out. False if it never shows.
+    private func settle(on found: FoundPlace) async -> Bool {
+        var last: CGFloat?, still = 0
+        for _ in 0..<60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, arrival == .finding else { return false }
+            guard let y = found.target, let scroll = found.scroll else {
+                // Nothing has moved yet to say where the list is.
+                if let row = found.row { scrollPosition.scrollTo(y: max(0, row.minY)) }
+                continue
+            }
+            let there = abs(scroll.contentOffset.y + scroll.contentInsets.top - y) < 1
+            still = there && last == y ? still + 1 : 0
+            last = y
+            if still == 3 { return true }
+            if !there { scrollPosition.scrollTo(y: y) }
+        }
+        return last != nil
+    }
+
+    /// Lights it up for a moment, then leaves the bar and the marked words.
+    private func light(_ found: FoundPlace) async {
+        guard !reduceMotion else { return }
+        found.isLit = true
+        try? await Task.sleep(for: .seconds(1.8))
+        withAnimation(.easeOut(duration: 2.2)) { found.isLit = false }
+    }
+
+    /// He's done something himself: it won't move the view after that.
+    private func stopFinding() {
+        if arrival == .finding || arrival == .gone { arrival = nil }
+    }
+
+    private func goToLatest(animated: Bool = true) {
+        arrival = nil
+        offersLatest = false
+        newest.sent()
+        withAnimation(animated && !reduceMotion ? .snappy : nil) { scrollPosition.scrollTo(edge: .bottom) }
+    }
+
+    /// Reads back from the newest messages to the ones shown, then puts them
+    /// in under them. A very long gap waits until he goes to the latest.
+    private func catchUp() async {
+        var pages = 0
+        while !Task.isCancelled, let newer = missed, let live = newer.live, let backend = model.backend {
+            if newest.follows || history.meets(newer) {
+                missed = nil
+                if newest.follows { history.takeLive(live) } else { history.take(newer) }
+                return
+            }
+            guard pages < 10, let before = newer.nextBefore else { return }
+            let notes = model.hasLoginNotes
+            do {
+                let page = try await Deadline.run(seconds: 10) { [threadId] in
+                    try await backend.olderMessages(threadId, beforeSeq: before, limit: MessageSeek.pageRows, notes: notes)
+                }
+                guard !Task.isCancelled else { return }
+                missed?.takeOlder(page, before: before)
+                pages += 1
+            } catch {
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
     }
 
     /// API 37: pictures of rows read once. A picture can finish uploading
@@ -882,7 +1058,7 @@ struct ThreadView: View {
         Task {
             defer { loadingChunk = false }
             do {
-                let chunk = try await backend.olderMessages(threadId, beforeSeq: seq, limit: ThreadView.morePerPage, notes: model.hasLoginNotes)
+                let chunk = try await backend.olderMessages(threadId, beforeSeq: seq, limit: MessageSeek.pageRows, notes: model.hasLoginNotes)
                 if scrolling { heldChunk = (chunk, seq) } else { putIn(chunk: chunk, before: seq) }
             } catch {
                 model.report(error)
@@ -899,7 +1075,8 @@ struct ThreadView: View {
     /// asleep); before that, the runner pages them in.
     private func loadMore(_ thread: PhoneThread, detail: ThreadDetail, paged: Bool) {
         if paged {
-            guard heldPage == nil, heldChunk == nil, !loadingChunk, let before = history.nextBefore else { return }
+            // Finding a message reads back itself.
+            guard arrival != .finding, heldPage == nil, heldChunk == nil, !loadingChunk, let before = history.nextBefore else { return }
             loadChunk(before: before)
         } else {
             loadEarlier(thread, before: detail.messages.first?.seq)
@@ -1032,8 +1209,7 @@ struct ThreadView: View {
             askNote = ""
             nextPicks = []
             nextExplains = []
-            newest.sent()
-            scrollPosition.scrollTo(edge: .bottom)
+            goToLatest(animated: false)
             return true
         } catch is CancellationError {
             return false
@@ -1177,11 +1353,16 @@ struct MessageView: View {
     /// A schedule's or another thread's message, not the thread's opening
     /// one: one line until tapped open (FoldedMessageLine).
     var folds = false
-    @State private var open = false
+    /// Nil until it's tapped: open then if the thread was opened at it.
+    @State private var tapped: Bool?
+    @Environment(\.found) private var found
+    @Environment(\.foundWords) private var foundWords
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.threadPictures) private var pictures
     @Environment(\.prFacts) private var prFacts
+
+    private var open: Bool { tapped ?? (found?.seq == message.seq) }
 
     var body: some View {
         switch message.role {
@@ -1191,11 +1372,11 @@ struct MessageView: View {
             // (Mike, 19 Dec 2026, option A of review 8e97aa7f).
             NoteRow(scheduled: message)
         case .user where folds && !open:
-            FoldedMessageLine(message: message) { open = true }
+            FoldedMessageLine(message: message) { tapped = true }
         case .user where message.agentHeader != nil:
-            AgentMessageCard(header: message.agentHeader!, seq: message.seq, fold: folds ? { open = false } : nil)
+            AgentMessageCard(header: message.agentHeader!, seq: message.seq, fold: folds ? { tapped = false } : nil)
         case .user where message.scheduledCard != nil:
-            ScheduledMessageCard(card: message.scheduledCard!, seq: message.seq, fold: folds ? { open = false } : nil)
+            ScheduledMessageCard(card: message.scheduledCard!, seq: message.seq, fold: folds ? { tapped = false } : nil)
         case .user:
             VStack(alignment: .trailing, spacing: 4) {
                 // The photos he sent, over his words as the Mac shows them,
@@ -1208,6 +1389,7 @@ struct MessageView: View {
                 }
                 if !shownText.isEmpty {
                     userText
+                        .foundLine(foundWords?.part(of: shownText))
                         .textSelection(.enabled)
                         .onAppear { prFacts?.want(CardMentions.find(in: shownText).compactMap { $0.pr?.url }) }
                         .padding(.horizontal, 14)
@@ -1257,7 +1439,7 @@ struct MessageView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
-                        Text(line.text)
+                        Text(AttributedString(line.text).marking(foundWords))
                     }
                 }
             }
@@ -1269,7 +1451,7 @@ struct MessageView: View {
                 ForEach(Array(answers.enumerated()), id: \.offset) { _, answer in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(answer.action).font(.footnote).foregroundStyle(.secondary)
-                        Text(answer.answer)
+                        Text(AttributedString(answer.answer).marking(foundWords))
                     }
                 }
                 if !extra.isEmpty { withChips(extra) }
@@ -1284,7 +1466,7 @@ struct MessageView: View {
         PhotoChip.text(text, font: .preferredFont(forTextStyle: .body), traits: UITraitCollection { traits in
             traits.userInterfaceStyle = colorScheme == .dark ? .dark : .light
             traits.displayScale = displayScale
-        }, prs: prFacts?.known ?? [:])
+        }, prs: prFacts?.known ?? [:], found: foundWords)
     }
 
     /// Without the "[2 pictures]" line once the photos are over it.
@@ -1500,14 +1682,16 @@ private struct PhoneMark: View {
 /// into "12 tool calls" that opens to them. What they printed stays on the Mac.
 struct ToolRunView: View {
     var items: [PhoneMessage]
-    @State private var open = false
+    /// Nil until it's tapped: open then if the thread was opened at one of them.
+    @State private var open: Bool?
     @Environment(\.litStep) private var litStep
+    @Environment(\.found) private var found
 
     var body: some View {
         if items.count <= 3 {
             lines
         } else {
-            DisclosureGroup(isExpanded: $open) {
+            DisclosureGroup(isExpanded: Binding { open ?? items.contains { $0.seq == found?.seq } } set: { open = $0 }) {
                 lines.padding(.top, 4)
             } label: {
                 Text("\(items.count) tool calls")
@@ -1524,8 +1708,10 @@ struct ToolRunView: View {
     private var lines: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(items) { item in
+                let words = item.seq == found?.seq ? found?.words : nil
                 Label {
-                    Text(item.text).lineLimit(1).truncationMode(.middle)
+                    // Whole when it's what was searched for, or the words could be in the part cut out.
+                    Text(AttributedString(item.text).marking(words)).lineLimit(words == nil ? 1 : nil).truncationMode(.middle)
                 } icon: {
                     Image(systemName: Self.symbol(item.toolKind)).imageScale(.small)
                 }
@@ -1709,6 +1895,7 @@ private struct StepLine: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .foundRow(seq, folded: true)
             .id(StepID(seq: seq))
             .background {
                 // Past the text's edges, so the words don't touch the colour.

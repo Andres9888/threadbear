@@ -21,7 +21,11 @@ struct InboxView: View {
     @State private var hibernateTarget: PhoneThread?
     @State private var renameTarget: PhoneThread?
     @State private var query = ""
-    @State private var olderArchived: [PhoneThread] = []
+    /// What's been asked of phone:search, and its answer.
+    @State private var asker = ThreadAsker()
+    /// The message a thread's being opened at, from Inside threads. ThreadView
+    /// takes it as it's pushed, and any other way in clears it.
+    @State private var opening: FoundMessage?
     @FocusState private var searchFocused: Bool
     /// A thread started from the sheet that's ready before the sheet's gone,
     /// to open once it has.
@@ -59,8 +63,8 @@ struct InboxView: View {
                 )
             }
         }
-        .environment(\.pushThread) { path.append($0) }
-        .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { path.append(id) } })
+        .environment(\.pushThread) { open($0) }
+        .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { open(id) } })
     }
 
     private var inbox: some View {
@@ -141,8 +145,8 @@ struct InboxView: View {
                     }
                     let sections = model.sections
                     if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                        results(ThreadSearch(query, sections: sections, hibernating: model.searchable(model.hibernating), archived: model.searchable(model.den),
-                                            olderArchived: model.searchable(olderArchived)))
+                        let typed = SearchQuery(query)
+                        results(search(typed), typed)
                     } else if !model.loaded.contains(.inbox) {
                         LoadingRows()
                     }
@@ -161,18 +165,8 @@ struct InboxView: View {
                 // empty section would leave.
                 .listSectionSpacing(0)
                 .scrollDismissesKeyboard(.interactively)
-                // The phone has only the newest 100 archived threads, so Convex
-                // looks through the rest, once typing pauses.
-                .task(id: query) {
-                    olderArchived = []
-                    let text = query.trimmingCharacters(in: .whitespaces)
-                    guard !text.isEmpty else { return }
-                    try? await Task.sleep(for: .milliseconds(300))
-                    guard !Task.isCancelled else { return }
-                    let found = await model.searchOlderArchived(text)
-                    if !Task.isCancelled { olderArchived = found }
-                }
-                .navigationDestination(for: String.self) { ThreadView(threadId: $0) }
+                .modifier(AsksThreads(asker: asker, words: query.trimmingCharacters(in: .whitespacesAndNewlines)))
+                .navigationDestination(for: String.self) { id in ThreadView(threadId: id, at: opening?.threadId == id ? opening : nil) }
                 // One destination for them all. With one `isPresented` each, a push
                 // while the app was busy could have SwiftUI rebuild the new page
                 // for ever, on a black screen (26 Dec 2026).
@@ -192,11 +186,11 @@ struct InboxView: View {
                 }
                 .sheet(isPresented: $newTaskShown) { NewTaskSheet() }
                 .sheet(isPresented: $projectsShown) {
-                    ProjectsList { id in path.append(id) }
+                    ProjectsList { open($0) }
                 }
                 // `-ThreadbearProject <projectId>`: start with its sheet open, for screenshots.
                 .sheet(item: $projectShown) { target in
-                    ProjectSheet(target: target) { id in path.append(id) }
+                    ProjectSheet(target: target) { open($0) }
                 }
                 .onAppear {
                     let args = ProcessInfo.processInfo.arguments
@@ -226,7 +220,7 @@ struct InboxView: View {
                     // blank on the phone until you went back and in again.
                     composeDraft = nil
                     closingFor = nil
-                    if let id = afterCompose, path.isEmpty { path.append(id) }
+                    if let id = afterCompose, path.isEmpty { open(id) }
                     afterCompose = nil
                 }) {
                     if let composeDraft {
@@ -242,7 +236,7 @@ struct InboxView: View {
                     guard let started = model.justStarted else { return }
                     model.justStarted = nil
                     if started.commandId == closingFor { afterCompose = started.threadId }
-                    else if !composing, path.isEmpty { path.append(started.threadId) }
+                    else if !composing, path.isEmpty { open(started.threadId) }
                 }
                 .onChange(of: model.retryDraft != nil) {
                     guard let draft = model.retryDraft else { return }
@@ -278,6 +272,18 @@ struct InboxView: View {
                 .overlay(alignment: .top) {
                     if query.trimmingCharacters(in: .whitespaces).isEmpty { PullPeekBear(pull: pull) }
                 }
+                .environment(\.searched, query.isEmpty ? nil : SearchQuery(query))
+                .onChange(of: spoken) { _, words in
+                    if let words { UIAccessibility.post(notification: .announcement, argument: words) }
+                }
+                #if DEBUG
+                // `-ThreadbearOpenFound`: opens the first of Inside threads, as a tap does.
+                .onChange(of: asker.ask.found != nil) { _, found in
+                    guard found, path.isEmpty, ProcessInfo.processInfo.arguments.contains("-ThreadbearOpenFound") else { return }
+                    let typed = SearchQuery(query)
+                    if let first = search(typed).inside.first { open(first, typed) }
+                }
+                #endif
                 .onChange(of: query, initial: true) { _, text in
                     model.setSearching(!text.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
@@ -303,6 +309,7 @@ struct InboxView: View {
                         page = nil
                         path = []
                     } else {
+                        opening = nil
                         path = [id]
                     }
                     model.openThreadId = nil
@@ -320,6 +327,15 @@ struct InboxView: View {
                 }
             }
         }
+    }
+
+    private func open(_ threadId: String, at message: FoundMessage? = nil) {
+        opening = message
+        path.append(threadId)
+    }
+
+    private func open(_ found: FoundThread, _ typed: SearchQuery) {
+        open(found.thread.threadId, at: found.hit.map { FoundMessage(threadId: found.thread.threadId, seq: $0.seq, words: typed.words) })
     }
 
     /// Pull to refresh: the bear blinks with a light tap as the list's held open,
@@ -406,11 +422,17 @@ struct InboxView: View {
 
     /// What the search found, under the same headings as the Mac's sidebar,
     /// the put-away threads too.
-    @ViewBuilder private func results(_ search: ThreadSearch) -> some View {
-        if search.isEmpty {
-            ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+    @ViewBuilder private func results(_ search: ThreadSearch, _ typed: SearchQuery) -> some View {
+        let ask = asker.ask
+        // Only once Convex has answered and every list is in.
+        if search.isEmpty, !ask.asking, ask.found != nil || !model.canSearchThreads {
+            if model.loaded.isSuperset(of: [.inbox, .hibernating, .den]) {
+                ContentUnavailableView.search(text: typed.text)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } else {
+                LoadingRows(count: 3)
+            }
         }
         if !search.starred.isEmpty {
             Section { rows(search.starred, starred: true) } header: { SectionHeading(title: "Starred", icon: "star") }
@@ -427,6 +449,28 @@ struct InboxView: View {
         if !search.archived.isEmpty {
             Section { putAwayRows(search.archived, from: .den) } header: { SectionHeading(title: "Archived", icon: "archivebox") }
         }
+        InsideThreads(found: search.inside, ask: ask, words: typed.words) {
+            asker.change { $0.reconnected(now: .now) }
+        } open: { one in
+            open(one, typed)
+        }
+    }
+
+    private func search(_ typed: SearchQuery) -> ThreadSearch {
+        ThreadSearch(typed, sections: model.sections, hibernating: model.searchable(model.hibernating), archived: model.searchable(model.den),
+                     others: model.inbox.map(model.shown), found: model.searchable(asker.ask.found ?? []),
+                     unsettled: asker.ask.unsettled, now: model.now, wakes: model.wakes)
+    }
+
+    /// What a screen reader hears as the search comes to something.
+    private var spoken: String? {
+        guard UIAccessibility.isVoiceOverRunning, !asker.ask.text.isEmpty else { return nil }
+        if let trouble = asker.ask.trouble { return trouble.text }
+        guard asker.ask.found != nil else { return "Searching messages" }
+        let search = search(SearchQuery(query))
+        let inside = search.inside.count
+        if inside > 0 { return inside == 1 ? "1 thread found inside" : "\(inside) threads found inside" }
+        return search.isEmpty ? "No threads found" : "Nothing found inside threads"
     }
 
     /// Hibernating or archived rows: open on a tap, and swipe to bring
@@ -436,7 +480,7 @@ struct InboxView: View {
     }
 
     private func putAwayRow(_ thread: PhoneThread, from view: ThreadsView) -> some View {
-        Button { path.append(thread.threadId) } label: { ThreadRow(thread: thread) }
+        Button { open(thread.threadId) } label: { ThreadRow(thread: thread) }
             .buttonStyle(.plain)
             .listRowInsets(ThreadRow.insets)
             .listRowSeparator(.hidden)
@@ -489,7 +533,7 @@ struct InboxView: View {
         // chevron, and the status sits where it would go.
         let under: PhoneSection = running ? .running : scheduled ? .hibernating : starred ? .starred : .inbox
         let task = under == .inbox ? tasks.inboxHeld[thread.threadId] : nil
-        Button { path.append(thread.threadId) } label: {
+        Button { open(thread.threadId) } label: {
             ThreadRow(thread: thread, underRunning: running, wake: scheduled ? model.wakes[thread.threadId] : nil, asleep: asleep, held: task)
                 .reportsFrame(RowFrames.row(thread.threadId, under: under), to: model.rowFrames)
                 // Flying here from another heading: the picture stands in until it lands.
@@ -669,6 +713,8 @@ struct ThreadRow: View {
     /// The task it stands for in the Inbox, which isn't listed over the threads.
     var held: InboxTasks.Held?
 
+    @Environment(\.searched) private var searched
+
     /// Room on the left for the gutter mark; the trailing edge like the Mac's.
     static let insets = EdgeInsets(top: 6, leading: 28, bottom: 6, trailing: 16)
 
@@ -699,7 +745,7 @@ struct ThreadRow: View {
                     }
                 }
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.title(of: thread))
+                Text(AttributedString(model.title(of: thread)).marking { searched?.spans(inTitle: $0) ?? [] })
                     .font(.body.weight(emphasised ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)

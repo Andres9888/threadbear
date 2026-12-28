@@ -1227,6 +1227,10 @@ public enum BackendCompatibility {
     /// From 74 phone:search takes `everywhere`: threads in any list, matched
     /// by the librarian's search words and by any message's text too.
     public static let searchEverywhereAPIVersion = 74
+    /// From 185 it takes `why` and says which message has the words
+    /// (`SearchHit`). An older one refuses the whole question over it, and
+    /// its threads show under Inside threads without a line.
+    public static let searchWhyAPIVersion = 185
     /// From 17 phone:counts says how many threads are hibernating and
     /// archived, for the folded headings. Older backends don't have it, so
     /// those headings show no number until opened.

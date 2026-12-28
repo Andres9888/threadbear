@@ -12,6 +12,8 @@ enum Look {
     static let failed = dynamic(dark: .systemRed, light: UIColor(red: 0.78, green: 0.13, blue: 0.13, alpha: 1))
     /// Times and folder names: quieter than secondary, still about 3.3:1.
     static let faint = dynamic(dark: UIColor(white: 1, alpha: 0.36), light: UIColor(white: 0, alpha: 0.45))
+    /// What a search found, in a row or an opened thread: the website's amber.
+    static let found = Color(hue: 42 / 360, saturation: 0.947, brightness: 0.95)
     /// A project tile's fill, and the hairline under a heading.
     static let tile = Color.primary.opacity(0.08)
     /// The folder tile for a thread in no project: quieter still.
@@ -197,6 +199,8 @@ struct SectionHeading: View {
     var fold: Fold?
     /// Goes up to give the icon one small bounce (a thread tucked in).
     var bounce = 0
+    /// How many rows it has, for one that doesn't fold.
+    var count: Int?
 
     struct Fold {
         var folded: Bool
@@ -230,6 +234,11 @@ struct SectionHeading: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Look.faint)
                     .rotationEffect(.degrees(fold.folded ? -90 : 0))
+            } else if let count {
+                Text("\(count)")
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(Look.faint)
             }
         }
         .foregroundStyle(.secondary)

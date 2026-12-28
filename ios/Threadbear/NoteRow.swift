@@ -25,7 +25,9 @@ struct NoteRow: View {
     var buttons: [NoteButton] = []
     var act: (NoteButton) -> Void = { _ in }
     @Environment(\.pushThread) private var pushThread
-    @State private var open = NoteRow.startOpen
+    /// Nil until it's tapped: open then if the thread was opened at it.
+    @State private var tapped: Bool?
+    @Environment(\.found) private var found
     @State private var measured: CGFloat = 0
 
     /// `-ThreadbearNotesOpen`: every note that opens starts open, for
@@ -48,7 +50,7 @@ struct NoteRow: View {
 
     /// A note row (role `note`): its runner's card, or its sentence read.
     init(note: PhoneMessage) {
-        self.init(pill: NotePill(note: note), at: note.at)
+        self.init(pill: NotePill(note: note), at: note.at, seq: note.seq)
     }
 
     /// A note row with buttons in its box (`NoteButton.buttons`).
@@ -64,13 +66,14 @@ struct NoteRow: View {
     }
 
     var body: some View {
+        let open = tapped ?? (NoteRow.startOpen || (seq != nil && seq == found?.seq))
         let shown = pill.opens && open
         NoteFrame(pill: pill, seq: seq, time: at.map { NotePill.time($0) }, opens: pill.opens,
                   buttons: buttons, act: act,
                   open: shown, progress: shown ? 1 : 0, measured: measured,
                   measure: { if abs($0 - measured) > 0.5 { measured = $0 } },
                   press: {
-                      if let started = pill.startedThreadId { pushThread(started) } else { withAnimation(Juice.note) { open.toggle() } }
+                      if let started = pill.startedThreadId { pushThread(started) } else { withAnimation(Juice.note) { tapped = !open } }
                   })
     }
 }

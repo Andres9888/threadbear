@@ -194,7 +194,7 @@ import UniformTypeIdentifiers
         #expect(sections.inbox.map(\.threadId) == ["plain"])
         #expect(sections.running.isEmpty)
         #expect(sections.needsYouCount == 1, "asks counts; asleep doesn't, as it's hibernating")
-        #expect(ThreadSearch("asks", sections: sections, hibernating: [], archived: []).starred.map(\.threadId) == ["asks"])
+        #expect(ThreadSearch(SearchQuery("asks"), sections: sections, hibernating: [], archived: [], now: now).starred.map(\.threadId) == ["asks"])
     }
 
     @Test func foldsLeaveStarredOpen() {
@@ -261,7 +261,7 @@ import UniformTypeIdentifiers
         restart.snoozedUntilRestart = true
         let rows = InboxSections.hibernating(scheduled: sections.scheduled, snoozed: [restart, snoozed, sections.scheduled[1]], wakes: wakes)
         #expect(rows.map(\.threadId) == ["said-done-unread", "snoozed", "read", "restart"])
-        let search = ThreadSearch("e", sections: sections, hibernating: [snoozed], archived: [], wakes: wakes)
+        let search = ThreadSearch(SearchQuery("e"), sections: sections, hibernating: [snoozed], archived: [], now: now, wakes: wakes)
         #expect(search.hibernating.map(\.threadId) == ["said-done-unread", "snoozed", "read"])
         #expect(Set(sections.inbox.map(\.threadId)) == ["asked-read", "unread", "question", "failed", "no-wake", "woken", "review", "no-room"])
         #expect(sections.running.map(\.threadId) == ["running"])
@@ -345,32 +345,17 @@ import UniformTypeIdentifiers
         let asleep = thread("Old picker work", 50)
         let archived = thread("Rename the settings screen", 90)
 
-        let picker = ThreadSearch("  PICKER ", sections: sections, hibernating: [asleep], archived: [archived])
+        let picker = ThreadSearch(SearchQuery("  PICKER "), sections: sections, hibernating: [asleep], archived: [archived], now: now)
         #expect(picker.inbox.map(\.threadId) == ["Dates on small screens"])
         #expect(picker.running.map(\.threadId) == ["Busy picker"])
         #expect(picker.hibernating.map(\.threadId) == ["Old picker work"])
         #expect(picker.archived.isEmpty)
 
-        #expect(ThreadSearch("garden", sections: sections, hibernating: [], archived: []).inbox.map(\.threadId) == ["Release 1.2"])
-        #expect(ThreadSearch("séttings", sections: sections, hibernating: [], archived: [archived]).archived.count == 1)
-        #expect(ThreadSearch("nothing like it", sections: sections, hibernating: [asleep], archived: [archived]).isEmpty)
-        // What phone:search found past the den's 100 comes after the phone's
-        // own archived matches, once each, as Convex matched it (whole words).
-        let old = thread("Picker from last year", 9000)
-        let withOlder = ThreadSearch("picker", sections: sections, hibernating: [], archived: [archived, asleep], olderArchived: [asleep, old])
-        #expect(withOlder.archived.map(\.threadId) == ["Old picker work", "Picker from last year"])
-        // The librarian's search words count, and a thread the phone has
-        // that phone:search found by a word in one of its messages stays in
-        // its own section rather than going under archived.
-        var tooth = thread("Wisdom tooth meeting location", 3)
-        tooth.keywords = "dentist dental"
-        let teeth = InboxSections.build([tooth, dates], now: now)
-        #expect(ThreadSearch("dentist", sections: teeth, hibernating: [], archived: []).inbox.map(\.threadId) == ["Wisdom tooth meeting location"])
-        let said = ThreadSearch("calendar", sections: teeth, hibernating: [], archived: [], olderArchived: [dates])
-        #expect(said.inbox.map(\.threadId) == ["Dates on small screens"])
-        #expect(said.archived.isEmpty)
+        #expect(ThreadSearch(SearchQuery("garden"), sections: sections, hibernating: [], archived: [], now: now).inbox.map(\.threadId) == ["Release 1.2"])
+        #expect(ThreadSearch(SearchQuery("séttings"), sections: sections, hibernating: [], archived: [archived], now: now).archived.count == 1)
+        #expect(ThreadSearch(SearchQuery("nothing like it"), sections: sections, hibernating: [asleep], archived: [archived], now: now).isEmpty)
         // Mid-move, in the inbox and hibernating at once: shown once.
-        #expect(ThreadSearch("dates", sections: sections, hibernating: [dates], archived: []).hibernating.isEmpty)
+        #expect(ThreadSearch(SearchQuery("dates"), sections: sections, hibernating: [dates], archived: [], now: now).hibernating.isEmpty)
     }
 
     @Test func rowStatusText() {

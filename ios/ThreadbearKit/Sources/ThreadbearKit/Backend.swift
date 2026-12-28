@@ -142,8 +142,9 @@ public protocol Backend: Sendable {
     /// (backend API 16), for the search to find ones older than the den's
     /// newest 100. Once, not live: it runs again as the words change.
     /// `everywhere` (API 74): threads in any list, by their search words
-    /// or a word in any message as well.
-    func search(_ text: String, everywhere: Bool) async throws -> [PhoneThread]
+    /// or a word in any message as well. `why` (API 185): with the message
+    /// that has them.
+    func search(_ text: String, everywhere: Bool, why: Bool) async throws -> [FoundThread]
     /// Every runner's schedules whole, for a backend older than API 45.
     func schedules() -> AsyncThrowingStream<[PhoneSchedule], Error>
     /// The active schedules, for the inbox's Hibernating section: which
@@ -531,11 +532,12 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         }
     }
 
-    public func search(_ text: String, everywhere: Bool) async throws -> [PhoneThread] {
-        // Only when asked: an older backend's validator refuses the argument.
+    public func search(_ text: String, everywhere: Bool, why: Bool) async throws -> [FoundThread] {
+        // Only when asked: an older backend's validator refuses the arguments.
         var fields: [String: JSONValue] = ["text": .string(text)]
         if everywhere { fields["everywhere"] = .bool(true) }
-        return try Self.decode([PhoneThread].self, try await transport.query("phone:search", args(fields)))
+        if why { fields["why"] = .bool(true) }
+        return try Self.decode([FoundThread].self, try await transport.query("phone:search", args(fields)))
     }
 
     public func schedules() -> AsyncThrowingStream<[PhoneSchedule], Error> {

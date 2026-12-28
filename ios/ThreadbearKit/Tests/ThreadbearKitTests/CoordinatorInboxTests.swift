@@ -17,7 +17,7 @@ import Testing
         #expect(sections.running.isEmpty)
         #expect(sections.needsYouCount == 1)
         #expect(!sections.isEmpty && !sections.isInboxZero)
-        #expect(ThreadSearch("Beta coordinator", sections: sections, hibernating: [], archived: []).inbox.map(\.threadId) == ["b"])
+        #expect(ThreadSearch(SearchQuery("Beta coordinator"), sections: sections, hibernating: [], archived: [], now: now).inbox.map(\.threadId) == ["b"])
         #expect(InboxSections.hibernating(scheduled: sections.scheduled, snoozed: [asleep], wakes: [:]).map(\.threadId) == ["a", "d"])
         #expect(PhoneSection.allCases.first == .starred)
     }
