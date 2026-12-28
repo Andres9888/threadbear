@@ -648,16 +648,18 @@ repo's folder either.
 
 The Browser panel, the globe on a thread's right-hand rail, lists the pages a
 thread's agents have open through [BrowserBear](https://github.com/mikecann/browserbear):
-in the agents' own browser ([Helium](https://helium.computer), in real windows
-that open behind yours without taking the focus) or in one of your Chrome
-profiles. Each page has a still of how it looks, what the agent is doing in it,
-and Show window, which brings its real window to the front. The panel doesn't
-draw the live page or take clicks for it: you use the page in its own window.
+in the agents' own browser ([Helium](https://helium.computer), which runs with
+no window) or in one of your Chrome profiles. Each page has a still of how it
+looks and what the agent is doing in it. One with a window also has Show window,
+which brings it to the front. The panel doesn't draw the live page or take
+clicks for it: you use the page in its own window. `browserbear agent-window on`
+gives the agents' browser real windows, which open behind yours without taking
+the focus.
 An address typed at the top opens a new page in the agents' browser.
 
 When the agent needs you to do something in a page (sign in, approve, pay),
 handoff brings that page's window to the front. For a page in the agents'
-browser it also opens this thread's Browser panel, with the page first in the
+browser, when that has windows, it also opens this thread's Browser panel, with the page first in the
 list, marked with an amber dot, and a Done button, even if the panel was closed; your selected thread
 stays yours. The agent waits for Done or for the page to settle after your step.
 Normal browsing by the agent doesn't open the panel.

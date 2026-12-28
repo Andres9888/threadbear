@@ -19,12 +19,20 @@ const tabOf = (world: BrowserWorld, title: string): number => {
   return tab;
 };
 
+async function openPage(world: BrowserWorld, title: string, url: string, threadTitle: string, extra: { windowless?: boolean } = {}): Promise<void> {
+  const thread = await world.until(`a thread called "${threadTitle}"`, (d) => world.thread(d, threadTitle));
+  world.pages ??= new Map();
+  const tabId = 1000 + world.pages.size;
+  world.pages.set(title, tabId);
+  bear(world).open({ tabId, url, title, thread: thread.id, state: 'working', action: 'reading the page', openedAt: Date.now(), ...extra });
+}
+
 Given('BrowserBear has {string} at {string} open for {string}', async function (this: BrowserWorld, title: string, url: string, threadTitle: string) {
-  const thread = await this.until(`a thread called "${threadTitle}"`, (d) => this.thread(d, threadTitle));
-  this.pages ??= new Map();
-  const tabId = 1000 + this.pages.size;
-  this.pages.set(title, tabId);
-  bear(this).open({ tabId, url, title, thread: thread.id, state: 'working', action: 'reading the page', openedAt: Date.now() });
+  await openPage(this, title, url, threadTitle);
+});
+
+Given('BrowserBear has {string} at {string} open with no window for {string}', async function (this: BrowserWorld, title: string, url: string, threadTitle: string) {
+  await openPage(this, title, url, threadTitle, { windowless: true });
 });
 
 When('the agent hands {string} to me', function (this: BrowserWorld, title: string) {
@@ -60,6 +68,12 @@ const tips: Record<string, string> = {
 When('I press {string} on {string}', async function (this: ThreadbearWorld, button: string, title: string) {
   await this.until(`"${title}" with ${button} in the Browser pane`, (d) => listed(d)?.some((p) => p.title === title && p.buttons.includes(button)));
   await this.app.do({ cmd: 'click', tipPrefix: tips[button] });
+});
+
+// Looked for as a click would, in what's really drawn: the dump works its
+// buttons out for itself.
+Then('the Browser pane has no {string} to press', async function (this: ThreadbearWorld, button: string) {
+  await assert.rejects(this.app.do({ cmd: 'click', tipPrefix: tips[button] }), /no control with the tip/);
 });
 
 async function heard(world: ThreadbearWorld, what: string, check: (h: { cmd: string; args: Record<string, unknown>; thread?: string }) => boolean): Promise<void> {
