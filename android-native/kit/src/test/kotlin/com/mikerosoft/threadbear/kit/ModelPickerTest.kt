@@ -283,6 +283,43 @@ class ModelPickerTest {
     }
 
     @Test
+    fun whatsSentIsEverySettingStillWaiting() {
+        val sending = PendingCommand.Sending(0)
+        val effort = ThreadSettingsChange(effort = SettingsField.Set("high"))
+        val model = ThreadSettingsChange(model = SettingsField.Set("opus"))
+        val login = ThreadSettingsChange(accountId = "claude-backup")
+        val pool = ThreadSettingsChange(poolId = SettingsField.Set("work"), provider = "claude")
+        var waiting = WaitingSettings().add(effort, PendingCommand.Idle).add(model, sending)
+        assertEquals(ThreadSettingsChange(model = SettingsField.Set("opus"), effort = SettingsField.Set("high")), waiting.toSend)
+        assertEquals(listOf(effort, model), waiting.shown)
+        waiting = waiting.add(ThreadSettingsChange(effort = SettingsField.Set("low")), PendingCommand.Queued("c", 0))
+        val both = ThreadSettingsChange(model = SettingsField.Set("opus"), effort = SettingsField.Set("low"))
+        assertEquals(both, waiting.toSend)
+        // A login and a pool take each other's place: the runner takes the login when it gets both.
+        waiting = waiting.add(login, sending).add(pool, sending)
+        assertEquals(both.copy(poolId = SettingsField.Set("work"), provider = "claude"), waiting.toSend)
+        waiting = waiting.add(login, sending)
+        assertEquals(both.copy(accountId = "claude-backup"), waiting.toSend)
+        // Done is still shown but isn't sent again; said to have failed is neither.
+        waiting = waiting.add(model, PendingCommand.Done("c", null))
+        assertEquals(model, waiting.toSend)
+        assertEquals(7, waiting.shown.size)
+        assertEquals(WaitingSettings(listOf(effort), effort), waiting.add(effort, PendingCommand.TimedOut(null, false)))
+    }
+
+    @Test
+    fun autoKeepsTheProviderOfALoginPickedAMomentAgo() {
+        val f = fixture(utc(2026, 11, 29, 10))
+        val ctx = ModelPickerContext(
+            pools = f.pools, accounts = f.accounts, defaults = null,
+            accountId = "codex-main", provider = "codex", poolId = null,
+            model = null, modelInUse = null, effort = null, effortInUse = null, isNew = false,
+        )
+        val auto = assertNotNull(ctx.changeForLogin(null, "main"))
+        assertEquals(ThreadSettingsChange(poolId = SettingsField.Set("main"), provider = "codex"), ThreadSettingsChange(accountId = "codex-main").then(auto))
+    }
+
+    @Test
     fun starredModelsFilterByPoolAndResolveInitialTab() {
         val f = fixture(utc(2026, 11, 29, 10))
         var starred = emptyList<String>()

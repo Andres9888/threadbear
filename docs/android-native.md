@@ -293,6 +293,9 @@ fails for good: it's never handed to a client without one, as that says it
 failed, keeps it and sends it later (`PhoneBackend.write`). What the app sends
 by itself (registering for notifications, which thread is open, letting go of a
 photo that wasn't sent) still may go later, as it should.
+A model, effort, pool or login tapped while another is on its way goes with it,
+the latest of each (`WaitingSettings`): the picker stays open after
+an effort or a login.
 
 ## Slices
 

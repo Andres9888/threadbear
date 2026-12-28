@@ -918,7 +918,8 @@ data class ModelPickerContext(
             return ThreadSettingsChange(accountId = targetAccountId)
         }
         if (!usesPools || pool?.id == column || pool(column) == null) return null
-        return ThreadSettingsChange(poolId = SettingsField.Set(column))
+        // The provider too: a login of another one may have been picked a moment ago, and not have gone yet.
+        return ThreadSettingsChange(poolId = SettingsField.Set(column), provider = provider.ifEmpty { null })
     }
 
     fun applyingOptimistic(change: ThreadSettingsChange, thread: PhoneThread, now: Instant = Instant.now()): PhoneThread {
