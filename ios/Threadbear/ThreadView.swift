@@ -621,7 +621,11 @@ struct ThreadView: View {
                 var moved = newest
                 let mover = moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new), byApp: rows.isAsked(), scrolling: scrolling)
                 if mover == .him { acted() }
-                if mover == .unsure { Task { await seeIfItStays() } }
+                rows.sawChange(unsure: mover == .unsure, isAtEnd: moved.isAtEnd) {
+                    guard newest.follows, !newest.isAtEnd, !scrolling else { return }
+                    newest.leaveEnd()
+                    acted()
+                }
                 // This runs for every frame of a scroll: only a change redraws.
                 if moved != newest { newest = moved }
                 let grew = new.contentSize.height - old.contentSize.height
@@ -785,6 +789,7 @@ struct ThreadView: View {
                 let left = waiting.filter { old in !list.contains { $0.id == old.id } && !cancelling.contains(old.id) }
                 // Kept in place while settle() finds out which, so it doesn't blink out.
                 gone += left.map { var s = $0; s.state = .taken; return s }
+                newest.contentCame()
                 waiting = list
                 for send in left { Task { await settle(send) } }
             }
@@ -905,6 +910,7 @@ struct ThreadView: View {
             while !Task.isCancelled {
                 for try await value in backend.thread(threadId) {
                     if value == nil, detail == nil, waited < 15 { continue }
+                    newest.contentCame()
                     keepingPlace { detail = value }
                     loaded = true
                     if markSeenGate.shouldSend(for: value?.thread) {
@@ -939,7 +945,7 @@ struct ThreadView: View {
     /// the list is moving, as a chunk does: a scroll made mid-flick to keep
     /// the place is ignored. The rows already shown keep up meanwhile.
     private func receive(_ value: MessagePage) {
-        newest.messagesCame()
+        newest.contentCame()
         if missed != nil {
             missed?.takeLive(value)
             return
@@ -969,6 +975,8 @@ struct ThreadView: View {
     /// Puts older rows in above, and has the view move down by them (`prependedUntil`),
     /// or stay at the end if that's where it is. `change` says if any went in.
     private func prepends(_ change: () -> Bool) {
+        // Tapping Load earlier opens nothing.
+        newest.contentCame()
         guard change() else { return }
         if newest.follows { scrollPosition.scrollTo(edge: .bottom) } else { prependedUntil = .now + 5 }
     }
@@ -1023,7 +1031,7 @@ struct ThreadView: View {
                     return
                 }
                 arrival?.ended(nil)
-                newest.cameToRest()
+                newest.arrived()
                 found.arrivals += 1
                 Task { await light(found) }
             }
@@ -1077,17 +1085,9 @@ struct ThreadView: View {
         if now != arrival { arrival = now }
     }
 
-    /// The list left the end with nothing scrolling it: him, if it doesn't come back.
-    private func seeIfItStays() async {
-        try? await Task.sleep(for: .milliseconds(100))
-        guard newest.follows, !newest.isAtEnd, !scrolling else { return }
-        newest.leaveEnd()
-        acted()
-    }
-
     /// The app's own scrolling, all but to the end.
     private func scroll(to y: CGFloat) {
-        rows.asked = y
+        rows.asked.ask(y)
         scrollPosition.scrollTo(y: y)
     }
 
@@ -1150,14 +1150,17 @@ struct ThreadView: View {
         let isGoing = arrival?.isFinding == true && rows.move != nil
         guard !newest.follows, !scrolling, !isGoing, !isPrepending else { return change() }
         rows.notePlace()
+        let draws = rows.draws
         change()
         guard rows.place.isKnown, !isPrepending else { return }
         rows.start {
             var still = 0
-            for _ in 0..<20 {
+            for tick in 0..<20 {
                 try? await Task.sleep(for: .milliseconds(16))
                 guard !Task.isCancelled else { return false }
-                guard let y = rows.target else { continue }
+                // Until it's been drawn, the rows are where they were. A change
+                // to nothing that shows never is.
+                guard rows.draws > draws || tick >= 5, let y = rows.target else { continue }
                 if abs(rows.from - y) >= 1 { still = 0; scroll(to: y) } else { still += 1 }
                 if still == 2 { return true }
             }

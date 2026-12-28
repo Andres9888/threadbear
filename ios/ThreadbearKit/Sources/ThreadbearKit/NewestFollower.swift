@@ -35,14 +35,17 @@ public struct NewestFollower: Equatable, Sendable {
     static let nearBottom = 40.0
 
     /// What comes in is scrolled to. Starts when he scrolls to the end, asks
-    /// for the latest, sends, or opens the thread at a message with the end
-    /// on screen; never because what's above the end got shorter.
+    /// for the latest, sends, puts the keyboard away and so sees the end, or
+    /// opens the thread at a message with the end on screen; never because
+    /// what's above the end got shorter.
     public private(set) var follows = true
     /// The end is on screen: Go to latest shows without it.
     public private(set) var isAtEnd = true
-    /// The last thing to happen was his tap in the thread, so a change of size
-    /// is something he opened.
-    private var hasTapped = false
+    /// He's just tapped in the thread, so what's in it changing height is
+    /// something he opened. Forgotten after the first such change, or half a second.
+    private var tappedAt: Date?
+    /// The last move was off the end, with nothing scrolling (`Mover.unsure`).
+    private var isUnsure = false
 
     public init() {}
 
@@ -54,14 +57,23 @@ public struct NewestFollower: Equatable, Sendable {
     /// as a status bar tap and a screen reader's scroll have no finger to go by.
     /// Unsure: off the end with nothing scrolling, while it follows. A page
     /// that comes as the screen slides in throws the list up and straight
-    /// back, so it's him only if it stays there.
+    /// back, so it's him only if it stays there, or moves on: a status bar tap
+    /// does every frame, and iOS doesn't call it scrolling.
     @discardableResult
-    public mutating func moved(from old: Place, to new: Place, byApp: Bool = false, scrolling: Bool = true) -> Mover {
+    public mutating func moved(from old: Place, to new: Place, byApp: Bool = false, scrolling: Bool = true, at now: Date = .now) -> Mover {
         isAtEnd = new.isAtBottom
-        guard old.contentHeight == new.contentHeight, old.visibleHeight == new.visibleHeight else {
-            // A message coming in or the keyboard leaves the end further off
-            // for a moment, and it's scrolled to. What he opened isn't.
-            if hasTapped, !isAtEnd { follows = false }
+        if isAtEnd { isUnsure = false }
+        if old.visibleHeight != new.visibleHeight {
+            // The keyboard went, say, and there's the end. As it comes, the
+            // end's off for a moment, and it's scrolled to.
+            if old.contentHeight == new.contentHeight, new.visibleHeight > old.visibleHeight, isAtEnd { follows = true }
+            return .app
+        }
+        if old.contentHeight != new.contentHeight {
+            // A message coming in leaves the end further off for a moment, and
+            // it's scrolled to. What he opened isn't.
+            if let tappedAt, now.timeIntervalSince(tappedAt) < 0.5, !isAtEnd { follows = false }
+            tappedAt = nil
             return .app
         }
         let by = new.visibleBottom - old.visibleBottom
@@ -69,27 +81,38 @@ public struct NewestFollower: Equatable, Sendable {
         // still on screen is it settling. Up from past the end is what's in it
         // having got shorter.
         guard !byApp, abs(by) >= 1, !(follows && (by > 0 || isAtEnd)), !(by < 0 && old.fromBottom <= -1 && isAtEnd) else { return .app }
-        if follows, !scrolling { return .unsure }
-        hasTapped = false
+        if follows, !scrolling, !isUnsure {
+            isUnsure = true
+            return .unsure
+        }
+        isUnsure = false
+        tappedAt = nil
         follows = isAtEnd
         return .him
     }
 
-    public mutating func tapped() { hasTapped = true }
+    public mutating func tapped(at now: Date = .now) { tappedAt = now }
 
-    /// New messages are about to go in.
-    public mutating func messagesCame() { hasTapped = false }
+    /// Messages, or a change to its cards, are about to go in.
+    public mutating func contentCame() { tappedAt = nil }
 
     /// It's going to a message found in a search, or it was him: what comes in
     /// doesn't pull it off.
-    public mutating func leaveEnd() { follows = false }
+    public mutating func leaveEnd() {
+        follows = false
+        isUnsure = false
+    }
 
-    /// It's at that message, or his own scroll is over.
+    /// It's at that message.
+    public mutating func arrived() { follows = isAtEnd }
+
+    /// His own scroll is over.
     public mutating func cameToRest() { if isAtEnd { follows = true } }
 
     /// He sent a message or went to the latest, so he wants to see what comes.
     public mutating func goToEnd() {
         follows = true
-        hasTapped = false
+        tappedAt = nil
+        isUnsure = false
     }
 }
