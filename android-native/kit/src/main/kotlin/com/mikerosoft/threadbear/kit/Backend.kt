@@ -366,11 +366,16 @@ class PhoneBackend(
     /**
      * Archived threads past the den's newest 100 with these words in (backend
      * API 16). `everywhere` (API 74): threads in any list, and by a word said
-     * in any of their messages. Asked only when it's true, as an older backend
-     * refuses the argument.
+     * in any of their messages. `why` (API 185, with `everywhere`): which
+     * message that was ([PhoneThread.hit]). Each is asked only when it's true,
+     * as an older backend refuses the argument.
      */
-    suspend fun search(text: String, everywhere: Boolean = false): List<PhoneThread> {
-        val fields = listOfNotNull("text" to JsonPrimitive(text), if (everywhere) "everywhere" to JsonPrimitive(true) else null)
+    suspend fun search(text: String, everywhere: Boolean = false, why: Boolean = false): List<PhoneThread> {
+        val fields = listOfNotNull(
+            "text" to JsonPrimitive(text),
+            if (everywhere) "everywhere" to JsonPrimitive(true) else null,
+            if (why) "why" to JsonPrimitive(true) else null,
+        )
         return parseJson(transport.query("phone:search", args(*fields.toTypedArray()))).lossyList(PhoneThread::read)
     }
 

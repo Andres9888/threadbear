@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 
 class MessageHistoryTest {
     private fun m(seq: Int, text: String = "m$seq", role: Role = if (seq % 2 == 0) Role.ASSISTANT else Role.USER) = PhoneMessage(seq, role, text, at = T0)
@@ -40,6 +41,26 @@ class MessageHistoryTest {
         h.takeLive(page(26..105, hasMore = true))
         assertEquals(emptyList(), h.older)
         assertEquals(26, h.nextBefore)
+    }
+
+    /**
+     * Back from being away while more than a whole page came: someone reading
+     * further up keeps the rows they're on, with nothing missing between.
+     */
+    @Test fun aPageThatLeavesAGapIsJoinedToWhatIsHeld() = runTest {
+        val h = MessageHistory()
+        h.takeLive(page(921..1000, hasMore = true))
+        h.takeOlder(page(721..920, hasMore = true), before = 921)
+        val new = page(1421..1500, hasMore = true)
+        assertTrue(h.leavesGap(new))
+        val asked = mutableListOf<Int>()
+        val joined = h.joined(new) { before -> asked += before; page((before - 200)..(before - 1), hasMore = true) }
+        assertEquals(listOf(1421, 1221, 1021), asked)
+        h.takeLive(joined!!)
+        assertEquals((721..1500).toList(), h.messages.map { it.seq })
+        // Too far, or nothing there: it starts again from the newest.
+        assertNull(h.joined(page(9921..10_000, hasMore = true)) { before -> page((before - 200)..(before - 1), hasMore = true) })
+        assertNull(h.joined(page(1921..2000, hasMore = true)) { page(IntRange.EMPTY, hasMore = false) })
     }
 
     /** Going back is never cut off by the cap: what you load is room on top of it. */

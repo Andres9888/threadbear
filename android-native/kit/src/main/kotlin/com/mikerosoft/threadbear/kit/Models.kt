@@ -253,6 +253,8 @@ data class PhoneThread(
     val effortInUse: String? = null,
     /** When the turn under way started (backend API 170). */
     val turnStartedAt: Instant? = null,
+    /** Where phone:search found the words in it (backend API 185). Only on that answer's rows. */
+    val hit: SearchHit? = null,
 ) {
     val id get() = threadId
     val isBusy get() = status == ThreadStatus.RUNNING || status == ThreadStatus.STARTING
@@ -370,6 +372,7 @@ data class PhoneThread(
             effort = o.str("effort"),
             effortInUse = o.str("effortInUse"),
             turnStartedAt = o.date("turnStartedAt"),
+            hit = o.obj("hit")?.let(SearchHit::read),
         )
     }
 }
@@ -709,6 +712,8 @@ object BackendApi {
     const val SEARCH = 16
     /** From 74 phone:search takes `everywhere`: threads in any list, and by a word said in a message. */
     const val SEARCH_EVERYWHERE = 74
+    /** From 185 phone:search takes `why`, and says which message had the words in. */
+    const val SEARCH_WHY = 185
     /** From 56 runners have an order (phone:setRunnerOrder). */
     const val RUNNER_ORDER = 56
     /** A message or new thread can carry photos (phone:imageUploadUrl). */

@@ -113,12 +113,11 @@ class MessageHistory private constructor(
         val old = live
         val first = page.messages.firstOrNull()?.seq
         if (old != null && first != null) {
-            val last = old.messages.lastOrNull()?.seq
-            if (last != null && last < first) {
+            if (leavesGap(page)) {
                 // Nothing in common with the page before (the phone was away
                 // while a whole page of new messages came): what's between
                 // them is unknown, so start again from the newest rather
-                // than show a hole.
+                // than show a hole ([joined] reads it first for a reader).
                 reset()
             } else {
                 // Its top can also move back up (big rows above the byte cap
@@ -133,6 +132,30 @@ class MessageHistory private constructor(
         }
         live = page
         if (first != null) lowest = minOf(lowest ?: first, first)
+    }
+
+    /** Whether [page] starts after everything held, with who knows what between them. */
+    fun leavesGap(page: MessagePage): Boolean {
+        val last = live?.messages?.lastOrNull()?.seq ?: return false
+        return last < (page.messages.firstOrNull()?.seq ?: return false)
+    }
+
+    /**
+     * [page] with what came before it read back ([older], the rows before a
+     * seq) to the rows held, so that taking it in leaves someone reading
+     * further up where they are. Null when it's too far to read.
+     */
+    suspend fun joined(page: MessagePage, older: suspend (before: Int) -> MessagePage): MessagePage? {
+        var whole = page
+        for (n in 0..JOIN_PAGES) {
+            if (!leavesGap(whole)) return whole
+            if (n == JOIN_PAGES || !whole.hasMore) return null
+            val before = whole.messages.first().seq
+            val chunk = older(before)
+            val rows = chunk.messages.filter { it.seq < before }.ifEmpty { return null }
+            whole = MessagePage(rows + whole.messages, chunk.hasMore, unseen(chunk.images, whole.images) + whole.images)
+        }
+        return null
     }
 
     /**
@@ -247,6 +270,9 @@ class MessageHistory private constructor(
         const val OLDER_MAX_PICTURES = 2000
         const val OLDER_MAX_BYTES = 8 * 1024 * 1024
         const val LOADED_MAX = 10
+
+        /** The most pages [joined] reads. */
+        private const val JOIN_PAGES = 10
 
         /** About how much a row holds: its text and the other words on it, plus a little for the rest. */
         internal fun bytes(m: PhoneMessage): Int {
