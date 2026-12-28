@@ -69,6 +69,37 @@ Feature: What a thread's row says in the sidebar
     Then the row "Rebuild the three landing pages" says "3 sub-agents" on the right
 
   @sidebar.row.status
+  Scenario Outline: A thread with a job left running says what it's doing
+    Given "Rebuild the three landing pages" has left these jobs running:
+      | job            | doing   | minutes   |
+      | Run the checks | <doing> | <minutes> |
+    Then the row "Rebuild the three landing pages" says "<words>" on the right
+    And hovering those words on "Rebuild the three landing pages" says "Run the checks · <tip>"
+
+    Examples:
+      | doing   | minutes | words          | tip            |
+      | queued  | 57      | In line 57m    | in line 57m    |
+      | working | 9       | Working 9m     | working 9m     |
+      | quiet   | 34      | Gone quiet 34m | gone quiet 34m |
+
+  @sidebar.row.status
+  Scenario: Several jobs left running are counted, with the longest one's time
+    Given "Rebuild the three landing pages" has left these jobs running:
+      | job            | doing   | minutes |
+      | Run the checks | working | 20      |
+      | Build the site | working | 9       |
+      | Land the pages | queued  | 57      |
+    Then the row "Rebuild the three landing pages" says "2 working 20m" on the right
+    And hovering those words on "Rebuild the three landing pages" says "Land the pages · in line 57m"
+
+  @sidebar.row.status
+  Scenario: A job nobody can tell about is only counted
+    Given "Rebuild the three landing pages" has left these jobs running:
+      | job            | doing | minutes |
+      | Run the checks |       |         |
+    Then the row "Rebuild the three landing pages" says "1 job" on the right
+
+  @sidebar.row.status
   Scenario: A failed turn says Failed
     Then the row "Make a poster for the meetup" says "Failed" on the right
 

@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::tips::Tip as _;
-use threadbear_core::inbox::{iso_time, GroupSpan, InboxGroup, InboxOrder, ThreadSummary};
+use threadbear_core::inbox::{iso_time, GroupSpan, InboxGroup, InboxOrder, JobIs, ThreadSummary};
 use threadbear_core::juice;
 use threadbear_core::nested;
 use threadbear_core::sidebar::{self as rows, RowAction, RowLook, RowMode, Tile, TrailingKind};
@@ -806,6 +806,8 @@ pub(crate) struct Palette {
     /// (`style::status_failed`), safe for a red-green colour-blind eye.
     pub(crate) failed: Hsla,
     pub(crate) progress: Hsla,
+    /// The dot of a job that's gone quiet: a note's warning amber.
+    pub(crate) quiet_job: Hsla,
     pub(crate) hover: Hsla,
     pub(crate) selected: Hsla,
     pub(crate) tile: Hsla,
@@ -830,6 +832,7 @@ pub(crate) fn palette(cx: &App) -> Palette {
         accent: style::accent(cx),
         failed: style::status_failed(cx),
         progress: style::status_progress(cx),
+        quiet_job: style::note_tint(threadbear_core::reducer::NoteKind::Other, true, cx),
         hover: style::sidebar_hover(cx),
         selected: style::sidebar_selected(cx),
         tile: style::primary_opacity(cx, 0.08),
@@ -4709,6 +4712,7 @@ impl Threadbear {
                 "bold": plain.emphasised,
                 "mark": mark,
                 "trailing": tail.text,
+                "trailingTip": tail.tip,
                 "tile": tile,
                 "hoverButtons": hovered.then(|| mode.actions().iter().map(|a| self.row_action_tip(*a, t)).collect::<Vec<_>>()),
                 "runner": t.runner_id.as_deref().map(|id| self.runner_place_of(id)),
@@ -5147,7 +5151,7 @@ fn render_trailing(trailing: &rows::Trailing, id: String, p: &Palette, reduce: b
     let mut frame = div().relative();
     if matches!(
         trailing.kind,
-        TrailingKind::Working | TrailingKind::Background
+        TrailingKind::Working | TrailingKind::Background | TrailingKind::Jobs(_)
     ) {
         frame = frame.flex_none();
     } else {
@@ -5223,6 +5227,20 @@ fn trailing_words(trailing: &rows::Trailing, id: String, p: &Palette) -> AnyElem
             .child(crate::spinner::TurningArc::new(12., p.secondary).layered())
             .child(text)
             .into_any_element(),
+        TrailingKind::Jobs(is) => h_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.))
+            .text_size(meta)
+            .line_height(px(15.))
+            .text_color(p.secondary)
+            .child(div().flex_none().size(px(7.)).rounded_full().bg(match is {
+                JobIs::Working => p.progress,
+                JobIs::Queued => p.secondary,
+                JobIs::Quiet => p.quiet_job,
+            }))
+            .child(text)
+            .into_any_element(),
         TrailingKind::Failed => gives_way(div())
             .text_size(meta)
             .line_height(px(15.))
@@ -5250,7 +5268,7 @@ fn trailing_words(trailing: &rows::Trailing, id: String, p: &Palette) -> AnyElem
     // "18s") on a row whose folder filled the line.
     let keeps_width = matches!(
         trailing.kind,
-        TrailingKind::Working | TrailingKind::Background
+        TrailingKind::Working | TrailingKind::Background | TrailingKind::Jobs(_)
     );
     match tip {
         Some(tip) if keeps_width => div()

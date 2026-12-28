@@ -809,6 +809,33 @@ the agent to stop any that are stuck and to ask Mike if it can't tell.
 Jobs it has been told about are kept in `stuck-jobs.json` in the data
 dir for a day, so a runner restart doesn't tell it again.
 
+### What a background job is doing
+
+A row under Running that said "1 job" read the same for a job at work,
+one queueing for a build machine and one that had hung. So every 30
+seconds the runner looks at the jobs of each thread whose turn is over
+(`job-state.ts`, with the same look at the Mac as stuck jobs above) and
+sets each `BackgroundTask`'s `state`:
+
+- `queued`: the newest thing it wrote is one of the lines our scripts
+  print while they wait (`heavy`, `remote.sh` and its locks, `tb land`), or
+  the landing queue says its landing hasn't had its turn. A line that
+  should have been repeated by now is over, as some scripts say nothing
+  when their turn comes. `since` is when it joined the line.
+- `working`: it has written output or used the CPU. `since` is when it
+  started, or got its turn.
+- `quiet`: 30 minutes of neither, where the runner could have seen
+  either. `since` is when it was last seen doing something. Never said
+  of output that goes through a pipe, which can be held back, a landing,
+  a monitor or a wait for Mike in BrowserBear.
+
+Anything else has no `state` and clients say "1 job", as before: a guess
+here would send someone to stop a job that's fine. Codex and Windows
+have none. The thread's update goes out only when a state changes, and
+clients count the minutes. What a job wrote and its command stay on the
+runner. This only tells; the message to the agent about a stuck job is the
+section above.
+
 ### Background wait loops
 
 A thread can't be hibernated while its CLI runs background jobs without

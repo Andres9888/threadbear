@@ -7,7 +7,7 @@
 // Times that depend on the calendar take a `DateTime` in the time zone to use
 // (the Mac's own in the app, a fixed one in the tests), as the Swift functions
 // take a `Calendar`.
-use crate::inbox::{parse_ms, BackgroundTask, ThreadSummary};
+use crate::inbox::{parse_ms, BackgroundTask, JobIs, ThreadSummary};
 use chrono::{DateTime, Datelike, Duration, TimeZone, Timelike};
 use serde::Deserialize;
 
@@ -479,8 +479,60 @@ pub fn background_short(tasks: &[BackgroundTask]) -> String {
     }
 }
 
-/// The descriptions, one per line, for the tooltip (`BackgroundWork.detail`).
-pub fn background_detail(tasks: &[BackgroundTask]) -> String {
+/// What a row's jobs are doing between them: "In line 57m", "Working 9m",
+/// "Gone quiet 34m", or "6 working 20m" with several, the longest one's time.
+/// One at work speaks for the row, then one in line: a thread isn't stuck
+/// while either goes on. It's called quiet only when every job is known to be
+/// (one that isn't may be busy). None when the runner couldn't tell, and the
+/// row keeps `background_short`'s words.
+pub fn jobs_doing(tasks: &[BackgroundTask], now_ms: i64) -> Option<(JobIs, String)> {
+    let running: Vec<&BackgroundTask> = tasks.iter().filter(|t| !t.finished).collect();
+    let states: Vec<_> = running.iter().filter_map(|t| t.state.as_ref()).collect();
+    let is = [JobIs::Working, JobIs::Queued, JobIs::Quiet]
+        .into_iter()
+        .find(|is| states.iter().any(|s| s.is == *is))?;
+    if is == JobIs::Quiet && states.len() < running.len() {
+        return None;
+    }
+    let those: Vec<_> = states.iter().filter(|s| s.is == is).collect();
+    let since = those.iter().filter_map(|s| s.since_ms()).min();
+    let words = doing_words(is, since, now_ms);
+    Some((
+        is,
+        if running.len() == 1 {
+            capitalized(&words)
+        } else {
+            format!("{} {words}", those.len())
+        },
+    ))
+}
+
+/// "in line 57m". Under a minute it's the word alone, as the list only
+/// redraws every 20 seconds for these.
+fn doing_words(is: JobIs, since_ms: Option<i64>, now_ms: i64) -> String {
+    let word = match is {
+        JobIs::Queued => "in line",
+        JobIs::Working => "working",
+        JobIs::Quiet => "gone quiet",
+    };
+    match since_ms {
+        Some(since) if now_ms - since >= 60_000 => {
+            format!("{word} {}", working_label(since, now_ms))
+        }
+        _ => word.to_owned(),
+    }
+}
+
+fn capitalized(words: &str) -> String {
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The descriptions, one per line, for the tooltip, each with what it's
+/// doing when that's known (`BackgroundWork.detail`).
+pub fn background_detail(tasks: &[BackgroundTask], now_ms: i64) -> String {
     tasks
         .iter()
         .map(|t| {
@@ -491,6 +543,9 @@ pub fn background_detail(tasks: &[BackgroundTask]) -> String {
             };
             if t.finished {
                 format!("{name} (finished)")
+            } else if let Some(state) = &t.state {
+                let words = doing_words(state.is, state.since_ms(), now_ms);
+                format!("{name} \u{b7} {words}")
             } else {
                 name
             }
@@ -740,6 +795,9 @@ pub enum TrailingKind {
     Working,
     /// The grey spinner and what's running.
     Background,
+    /// A dot and what the jobs left running are doing: blue at work, grey in
+    /// line, amber gone quiet.
+    Jobs(JobIs),
     /// Red.
     Failed,
     /// Secondary.
@@ -894,10 +952,18 @@ pub fn trailing<Tz: TimeZone>(
         }
         RowStatus::Background => {
             let tasks = t.background_tasks();
-            Trailing {
-                text: background_short(&tasks),
-                kind: TrailingKind::Background,
-                tip: Some(background_detail(&tasks)),
+            let tip = Some(background_detail(&tasks, now_ms));
+            match jobs_doing(&tasks, now_ms) {
+                Some((is, text)) => Trailing {
+                    text,
+                    kind: TrailingKind::Jobs(is),
+                    tip,
+                },
+                None => Trailing {
+                    text: background_short(&tasks),
+                    kind: TrailingKind::Background,
+                    tip,
+                },
             }
         }
         RowStatus::NeedsYou => Trailing {
@@ -1684,8 +1750,8 @@ mod tests {
             list.iter()
                 .map(|(kind, finished)| BackgroundTask {
                     kind: kind.to_string(),
-                    description: String::new(),
                     finished: *finished,
+                    ..BackgroundTask::default()
                 })
                 .collect::<Vec<_>>()
         };
@@ -1703,6 +1769,87 @@ mod tests {
             "2 jobs"
         );
         assert_eq!(background_short(&tasks(&[("agent", true)])), "Finishing");
+    }
+
+    #[test]
+    fn a_row_says_what_its_jobs_are_doing() {
+        let now = at("2026-12-28T06:00:00Z");
+        let job =
+            |state: Value| json!({ "kind": "shell", "description": "npm test", "state": state });
+        let state = |is: &str, since: &str| job(json!({ "is": is, "since": since }));
+        let row = |jobs: Vec<Value>| {
+            let t = thread(json!({ "background": jobs }));
+            let look = RowLook::of(&t, Some("running"));
+            let said = trailing(&t, &look, RowMode::Inbox, &now, None);
+            (said.text, said.kind, said.tip.unwrap_or_default())
+        };
+        let queued = || state("queued", "2026-12-28T05:03:00Z");
+        let working = || state("working", "2026-12-28T05:51:00Z");
+        let quiet = || state("quiet", "2026-12-28T05:26:00Z");
+        let says = |jobs: Vec<Value>, text: &str, kind: TrailingKind| {
+            let said = row(jobs);
+            assert_eq!((said.0.as_str(), said.1), (text, kind));
+        };
+        says(
+            vec![queued()],
+            "In line 57m",
+            TrailingKind::Jobs(JobIs::Queued),
+        );
+        says(
+            vec![working()],
+            "Working 9m",
+            TrailingKind::Jobs(JobIs::Working),
+        );
+        says(
+            vec![quiet()],
+            "Gone quiet 34m",
+            TrailingKind::Jobs(JobIs::Quiet),
+        );
+        let just_now = state("working", "2026-12-28T05:59:30Z");
+        says(
+            vec![just_now],
+            "Working",
+            TrailingKind::Jobs(JobIs::Working),
+        );
+
+        // Several: the ones at work, then in line, with the longest's time.
+        let earlier = state("working", "2026-12-28T05:40:00Z");
+        says(
+            vec![working(), earlier, queued(), quiet()],
+            "2 working 20m",
+            TrailingKind::Jobs(JobIs::Working),
+        );
+        says(
+            vec![queued(), quiet()],
+            "1 in line 57m",
+            TrailingKind::Jobs(JobIs::Queued),
+        );
+
+        // Not told, or in words this app doesn't know: as before.
+        let unknown = || json!({ "kind": "shell", "description": "npm test" });
+        says(vec![unknown()], "1 job", TrailingKind::Background);
+        says(
+            vec![state("paused", "2026-12-28T05:03:00Z")],
+            "1 job",
+            TrailingKind::Background,
+        );
+        says(
+            vec![job(json!("queued"))],
+            "1 job",
+            TrailingKind::Background,
+        );
+        says(vec![quiet(), unknown()], "2 jobs", TrailingKind::Background);
+
+        // The tip says each one's.
+        assert_eq!(
+            row(vec![queued(), unknown()]).2,
+            "npm test \u{b7} in line 57m\nnpm test"
+        );
+        // Stopping them still counts them.
+        let t = thread(json!({ "background": [queued()] }));
+        assert!(busy_prompt(&t, true)
+            .1
+            .contains("still has 1 job in the background"));
     }
 
     #[test]

@@ -3962,13 +3962,14 @@ async function dispatch(client, method, p) {
     case 'mock.background': {
       // What a thread's CLI is running in the background, as the real
       // runner reports it between turns: `tasks` is the summary's
-      // `background` list ([{ kind, description, finished? }]); empty or
+      // `background` list ([{ kind, description, finished?, state? }]); empty or
       // missing clears it.
       const t = need(p.threadId);
       const tasks = Array.isArray(p.tasks) ? p.tasks.filter((b) => b && typeof b === 'object').map((b) => ({
         kind: ['agent', 'shell', 'monitor', 'other'].includes(b.kind) ? b.kind : 'other',
         description: String(b.description ?? ''),
         ...(b.finished ? { finished: true } : {}),
+        ...(b.state ? { state: { is: String(b.state.is), since: String(b.state.since) } } : {}),
       })) : [];
       if (tasks.length) t.summary.background = tasks;
       else delete t.summary.background;

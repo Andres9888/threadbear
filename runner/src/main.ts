@@ -47,6 +47,7 @@ import { handoverResumes, Restarter, restartMethods } from './restart.ts';
 import { AppRestarts, type AppBuild } from './app-restarts.ts';
 import { askAboutLateCards, findTour, type LateCards, type ReleaseTour } from './whats-new-tour.ts';
 import { Scheduler, scheduleMethods } from './schedules.ts';
+import { JobStates } from './job-state.ts';
 import { StuckJobs } from './stuck-jobs.ts';
 import { SpareRoom, useSpareRoom } from './spare-room.ts';
 import { FrozenClis } from './frozen-cli.ts';
@@ -1103,6 +1104,8 @@ async function main(): Promise<void> {
   });
   // Background jobs that look stuck get their thread a message.
   const stuckJobs = new StuckJobs({ host: runner, clock: realClock, log, home: cfg.home });
+  // What each of them is doing, for the Running list's words.
+  const jobStates = new JobStates({ host: runner, clock: realClock, log });
   // A CLI frozen on something only a person can answer says so in its thread.
   const frozenClis = new FrozenClis({ host: runner, clock: realClock, log, machine: cfg.sync.name ?? defaultRunnerName() });
   // Keeps the Mac out of idle sleep while threads work, unless Settings
@@ -3035,6 +3038,7 @@ async function main(): Promise<void> {
     if (cfg.tokenTally !== false) tally.start();
     if (!copyOfReal) librarian.start();
     stuckJobs.start();
+    jobStates.start();
     frozenClis.start();
     keepAwake.start();
     macScreen?.start();
@@ -3169,6 +3173,7 @@ async function main(): Promise<void> {
     memorySync.stop();
     vaultRules?.stop();
     stuckJobs.stop();
+    jobStates.stop();
     frozenClis.stop();
     macScreen?.stop();
     keepAwake.stop();
@@ -3274,7 +3279,7 @@ async function main(): Promise<void> {
       moves.close();
       // And polls sign-in status (THREADBEAR-23).
       signIn.stop();
-      // stuckJobs goes on: background work can hold a thread here for hours,
+      // stuckJobs and jobStates go on: background work can hold a thread here for hours,
       // and a wait that can never end should still be noticed. It only looks
       // at this runner's threads, so the primary's check doesn't cover them.
       frozenClis.stop();

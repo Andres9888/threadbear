@@ -761,6 +761,14 @@ export type BackgroundTask = {
   kind: BackgroundKind;
   description: string;
   finished?: boolean;
+  state?: BackgroundState;
+};
+
+// What a job left running is really doing (job-state.ts works it out). Left
+// off when it can't be told, and a client then says "1 job" as before.
+export type BackgroundState = {
+  is: 'queued' | 'working' | 'quiet';
+  since: string;
 };
 
 // Agents are still working for this thread: sub-agents, or a workflow's

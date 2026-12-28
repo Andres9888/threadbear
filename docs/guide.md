@@ -207,6 +207,13 @@ At the right of the row:
   off.
 - A grey spinner with something like "2 sub-agents": the turn has ended
   but helpers or jobs it started are still going.
+- A small dot with "In line 57m", "Working 9m" or "Gone quiet 34m": the turn
+  has ended, and that's what the job it left running is doing. In line (grey)
+  means waiting for its turn on a shared build machine or to land. Working
+  (blue) means it's writing output or using the computer. Gone quiet (amber)
+  means neither for half an hour, so it may have hung. With several jobs it
+  counts them, "6 working 20m", with the longest one's time. Hover it to see
+  each job. When Threadbear can't tell, it says "1 job".
 - The blue dot, with an approval card at the end of the thread and no
   grey line: a sub-agent is waiting on your answer. It waits as long as it
   takes, whatever the agent does in the meantime, and carries on when you

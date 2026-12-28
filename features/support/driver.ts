@@ -55,6 +55,8 @@ export type Thread = {
   bold?: boolean;
   mark?: string | null;
   trailing?: string;
+  /** What hovering those words says. */
+  trailingTip?: string | null;
   tile?: string;
   origin?: string | null;
   hovered?: boolean;
