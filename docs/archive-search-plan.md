@@ -3451,26 +3451,39 @@ the line.
   the phone hasn't loaded that matches by name goes in its own state's
   section, after the others there. They all went under Archived before.
 - **Opening one.** `MessageSeek` reads back 200 messages at a time, three pages
-  before it asks, and they go into the thread together once the message is
-  there, so the view moves once. Getting there (`Arrival`) and the mark
-  (`FoundPlace`, FoundMessage.swift) are separate: the first ends for good on
-  arriving or on a scroll, a tap, typing, a message sent or a sheet opening,
-  and the mark never moves the view. One that failed is tried again by itself
-  on a new connection, but only until you do anything: then it waits for Try
-  again. A folded turn or run of tool calls that holds the message starts open.
-- **The end on screen** (`NewestFollower.isAtEnd`) is one rule for two things:
-  new messages are followed while it is, as in any thread, and Go to latest
-  shows while it isn't.
+  before it asks. A go's pages go into the thread together, once the message is
+  there or the go is over, so each go costs only its own. Getting there
+  (`Arrival`) and the mark (`FoundPlace`, FoundMessage.swift) are separate: the
+  first ends for good on arriving or on anything you do, and the mark never
+  moves the view. One that failed is tried again by itself on a new connection,
+  but only until you do anything: then it waits for Try again. A folded turn or
+  run of tool calls that holds the message starts open.
+- **The app's own scrolling is one job** (`RowPlaces.move`): going to the found
+  message, or putting the row you're reading back. A new one, anything you do,
+  or going to the end cancels it. A move that isn't the app's or a change of
+  size is yours, whether by finger, status bar or screen reader.
+  One catch: when the first page comes as the screen slides in, iOS throws the
+  list up 265 points and straight back. So while it follows, a move with no
+  scroll behind it counts as yours only if it's still there 100 ms later.
+- **Following** (`NewestFollower`) starts only when you scroll to the end, press
+  Go to latest, send, or arrive with the end on screen. Never because a turn
+  folded and brought the end into view. Opening something that pushes the end
+  off the screen stops it.
+- **Keeping your place** (`ReadingPlace`) is one rule: when anything above the
+  row you're reading changes, that row goes back to where it was, or the line it
+  folded into does. Not in the middle of a drag.
 - **Coming back after a long time away.** When a whole page of messages came
   meanwhile, the thread used to start again from the newest. While you're
   reading further up it now reads what's between (`CatchUp`), and only what's
-  newer than the last message shown goes in, so nothing moves. If the row
-  you're on folds into "Worked for…", the view goes to that line. A page that
-  fails is tried three more times, waiting longer each time, and again on a new
-  connection. Past three pages it doesn't start: you keep your place, and Go to
-  latest takes the newest page, as reaching the end or sending does.
-- **Why three pages** (`MessageSeek.pagesPerGo`; Android has ten). On
-  Tinker Desk's simulator (an M2, optimised build) one update that puts in
-  2,000 messages (1,248 rows of long sample replies) holds the app still for
-  5.7 s; one page of 200, 0.47 s. Nearly all of it is SwiftUI making the rows.
-  Not measured on a phone.
+  newer than the last message shown goes in. A page that fails is tried three
+  more times, waiting longer each time, and again on a new connection. After
+  three pages it stops: you keep your place, and Go to latest takes the newest
+  page, as reaching the end or sending does. Only pages count: message numbers
+  are event numbers, with gaps, so they don't say how many messages there are.
+- **Why three pages** (`MessageSeek.pagesPerGo`; Android has ten). Putting
+  messages in holds the app still while SwiftUI makes the rows. On Tinker Desk's
+  simulator (an M2, optimised build, long sample replies), 2,000 messages at
+  once took 5.7 s. Nine pages in three goes took 1.2, 1.6 and 2.1 s, as
+  the rows already there cost a little too. With all 1,150 rows in, a new
+  message takes 0.2 to 0.5 s, of which working out the rows is 4 ms. Not measured
+  on a phone.
