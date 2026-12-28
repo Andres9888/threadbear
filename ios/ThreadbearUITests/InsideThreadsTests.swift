@@ -67,14 +67,66 @@ final class InsideThreadsTests: XCTestCase {
         XCTAssertTrue(button("Go to latest").exists)
     }
 
-    /// Reading back through a turn at work as it finishes, with more than a
-    /// page after it: the view goes to the line it folded into.
-    @MainActor func testATurnFoldingAwayLeavesHimAtItsLine() {
-        open("-ThreadbearLong", "-ThreadbearLongAtWork", "-ThreadbearOpen", "long", "-ThreadbearPileUp", "12")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Fitting runner 40.'")).firstMatch.waitForExistence(timeout: 8))
-        drag(from: 0.3, to: 0.8)
-        drag(from: 0.3, to: 0.8)
+    /// The status bar's scroll to the top, which has no finger on the list.
+    @MainActor func testAStatusBarTapStopsItLooking() {
+        open("-ThreadbearVeryLong", "-ThreadbearSearch", "step 20 how", "-ThreadbearOpenFound")
+        XCTAssertTrue(text("Finding the message").waitForExistence(timeout: 20))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.02)).tap()
+        XCTAssertTrue(text("Finding the message").waitForNonExistence(timeout: 2))
+        XCTAssertFalse(text("This is further back").waitForExistence(timeout: 12))
+    }
+
+    /// What each go read goes in above: at the end it stays there, and further
+    /// up what's on screen doesn't move.
+    @MainActor func testKeepLookingDoesntMoveWhatsOnScreen() {
+        open("-ThreadbearVeryLong", "-ThreadbearSearch", "step 20 how", "-ThreadbearOpenFound")
+        let further = text("This is further back")
+        XCTAssertTrue(further.waitForExistence(timeout: 40))
+        XCTAssertFalse(button("Go to latest").exists)
+        XCTAssertTrue(button("Archive").isHittable, "Still at the end")
+        drag(from: 0.4, to: 0.7)
+        drag(from: 0.4, to: 0.7)
+        XCTAssertTrue(button("Go to latest").waitForExistence(timeout: 5))
+        let step = text("Step 599: how does this look?"), was = step.frame
+        button("Keep looking").tap()
+        XCTAssertTrue(further.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(further.waitForExistence(timeout: 40))
+        XCTAssertEqual(step.frame.minY, was.minY, accuracy: 1)
+    }
+
+    @MainActor private func openAtWork() {
+        open("-ThreadbearLong", "-ThreadbearLongAtWork", "-ThreadbearOpen", "long", "-ThreadbearPileUp", "30")
+        XCTAssertTrue(line("Check 30:").waitForExistence(timeout: 20))
+    }
+
+    @MainActor private func line(_ start: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+    }
+
+    /// The turn's steps fold away above the reply he's reading, then more than
+    /// a page comes in below it.
+    @MainActor func testATurnFoldingAboveDoesntMoveIt() {
+        openAtWork()
+        drag(from: 0.3, to: 0.6)
+        let reading = line("Check 20:"), was = reading.frame
+        XCTAssertTrue(reading.isHittable)
+        XCTAssertTrue(line("Fitting runner 40.").waitForNonExistence(timeout: 40))
+        Thread.sleep(forTimeInterval: 0.7)
+        XCTAssertEqual(reading.frame.minY, was.minY, accuracy: 1)
         XCTAssertTrue(text("New message 1").waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(reading.frame.minY, was.minY, accuracy: 1)
+    }
+
+    /// Reading the steps themselves as the turn finishes: the view goes to the
+    /// line they folded into, and not to the end, which is on screen for a
+    /// moment before the next page comes.
+    @MainActor func testATurnFoldingAwayLeavesHimAtItsLine() {
+        openAtWork()
+        let step = line("Fitting runner 30.")
+        for _ in 0..<8 where !step.isHittable { drag(from: 0.3, to: 0.8) }
+        XCTAssertTrue(step.isHittable)
+        XCTAssertTrue(text("New message 1").waitForExistence(timeout: 40))
         Thread.sleep(forTimeInterval: 1)
         let lines = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Worked'"))
         XCTAssertTrue(lines.allElementsBoundByIndex.contains { $0.isHittable })
