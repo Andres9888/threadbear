@@ -4,7 +4,7 @@ name: Stop programs that use up a Mac's memory
 title: Stops a program an agent started once it uses more memory than the Mac has, and tells its thread
 added: 2026-12-28
 on: false
-reminder: 00000000
+reminder: a02555b1
 ---
 
 ## What it does

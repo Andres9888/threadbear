@@ -1,7 +1,8 @@
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
+import { placeOf, type PlaceFields } from './place.ts';
 
 // Programs that run away with a Mac's memory (docs/protocol/updates.md,
 // "Runaway memory"): the runawayMemory experiment.
@@ -18,12 +19,12 @@ export interface MemoryProbe {
   processes(): Promise<Proc[]>;
   // What each has asked for in bytes, squeezed and swapped memory included.
   footprints(pids: number[]): Promise<Map<number, number>>;
-  kill(pid: number): void;
+  kill(proc: Proc): void;
 }
 
 type Host = {
-  threads: ReadonlyMap<string, { rec: { archivedAt?: string } }>;
-  send(threadId: string, text: string, images: never[], opts: { origin: 'runner'; wakeReason: string }): unknown;
+  threads: ReadonlyMap<string, { rec: PlaceFields & { status: string } }>;
+  send(threadId: string, text: string, images: never[], opts: { origin: 'runner'; queue: boolean; wakeReason: string }): unknown;
 };
 
 type Deps = {
@@ -41,6 +42,7 @@ export class RunawayMemory {
   private probe: MemoryProbe;
   private limit: number;
   private timer?: TimerHandle;
+  private stopped = false;
 
   constructor(deps: Deps) {
     this.deps = deps;
@@ -53,7 +55,9 @@ export class RunawayMemory {
     if (process.platform === 'darwin') this.arm();
   }
 
+  // A look under way stops nothing after this: its thread couldn't be told.
   stop(): void {
+    this.stopped = true;
     this.timer?.cancel();
     this.timer = undefined;
   }
@@ -78,8 +82,9 @@ export class RunawayMemory {
     const used = await this.probe.footprints([...big.keys()]);
     const over = [...big].filter(([pid]) => (used.get(pid) ?? 0) > this.limit);
     if (!over.length) return;
-    // Measuring takes seconds: what has ended or changed hands since is left alone.
-    const now = await this.under((p) => big.get(p.pid)?.proc.started === p.started);
+    // Measuring takes seconds: what has ended, let go of its memory or
+    // changed hands since is left alone.
+    const now = await this.under((p) => p.rss >= WORTH_MEASURING && big.get(p.pid)?.proc.started === p.started);
     for (const [pid, { proc }] of over) {
       const threadId = now.get(pid)?.threadId;
       if (threadId) this.end(proc, threadId, used.get(pid)!);
@@ -105,10 +110,11 @@ export class RunawayMemory {
 
   private roots(): { pid: number; threadId: string }[] {
     const { on, host, clis } = this.deps;
-    if (!on()) return [];
+    if (this.stopped || !on()) return [];
     return clis().flatMap(({ pid, threadId }) => {
       const thread = threadId ? host.threads.get(threadId) : undefined;
-      return thread && !thread.rec.archivedAt ? [{ pid, threadId: threadId! }] : [];
+      // A hibernated thread's CLI is closing, and a message would wake it.
+      return thread && placeOf(thread.rec).kind === 'inbox' ? [{ pid, threadId: threadId! }] : [];
     });
   }
 
@@ -116,9 +122,11 @@ export class RunawayMemory {
     const { host, log } = this.deps;
     const what = { threadId, pid: proc.pid, gb: gb(bytes) };
     try {
-      this.probe.kill(proc.pid);
+      this.probe.kill(proc);
       log.warn('stopped a program that ran away with memory', what);
-      host.send(threadId, message(proc, bytes, this.limit), [], { origin: 'runner', wakeReason: 'A program used too much memory' });
+      // Behind a card waiting on the user: some agents drop it for a message.
+      const queue = host.threads.get(threadId)?.rec.status === 'waiting';
+      host.send(threadId, message(proc, bytes, this.limit), [], { origin: 'runner', queue, wakeReason: 'A program used too much memory' });
     } catch (e) {
       log.warn('could not stop a program that ran away with memory, or tell its thread', { ...what, error: (e as Error).message });
     }
@@ -154,14 +162,20 @@ export function realProbe(): MemoryProbe {
     async footprints(pids) {
       return parseTop(await run('/usr/bin/top', ['-l', '1', ...pids.flatMap((p) => ['-pid', String(p)]), '-stats', 'pid,mem']));
     },
-    kill(pid) {
+    // Looked at once more, straight before the signal: a runner held up since
+    // it listed them could find the pid gone to someone else's program.
+    kill({ pid, started }) {
+      const now = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { env: plainEnv(), encoding: 'utf8', timeout: 5_000 }).trim();
+      if (now !== started) throw new Error('no longer the program that was measured');
       process.kill(pid, 'SIGKILL');
     },
   };
 }
 
+const plainEnv = (): NodeJS.ProcessEnv => ({ ...process.env, LC_ALL: 'C' });
+
 function run(cmd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 32 * 1024 * 1024, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+    execFile(cmd, args, { env: plainEnv(), maxBuffer: 32 * 1024 * 1024, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
   });
 }

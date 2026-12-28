@@ -26,7 +26,7 @@ class FakeProbe implements MemoryProbe {
     this.duringMeasuring();
     return this.used;
   }
-  kill(pid: number) {
+  kill({ pid }: Proc) {
     if (this.refuse.has(pid)) throw new Error('kill ESRCH');
     this.killed.push(pid);
   }
@@ -122,6 +122,11 @@ for (const [what, change] of [
   ["the thread's CLI ended", (s: ReturnType<typeof setUp>) => void s.clis.pop()],
   ['the experiment was switched off', (s: ReturnType<typeof setUp>) => (s.experiment.on = false)],
   ['the thread was archived', (s: ReturnType<typeof setUp>) => s.h.runner.update({ threadId: s.thread.id, archived: true })],
+  // Its CLI is on its way out, and a message would wake it.
+  ['the thread was hibernated', (s: ReturnType<typeof setUp>) => s.h.runner.update({ threadId: s.thread.id, snoozedUntil: new Date(s.h.clock.now() + 3_600_000).toISOString() })],
+  // Ended and not yet reaped, or it let the memory go.
+  ['it let go of its memory', (s: ReturnType<typeof setUp>) => (s.probe.procs = s.probe.procs.map((p) => (p.pid === 102 ? { ...p, rss: 0 } : p)))],
+  ['the runner was stopping', (s: ReturnType<typeof setUp>) => s.check.stop()],
 ] as const) {
   test(`nothing is stopped when ${what} while it was measured`, async () => {
     const s = setUp();
@@ -133,6 +138,17 @@ for (const [what, change] of [
     assert.deepEqual(s.told(), []);
   });
 }
+
+test('told while a card waits on the user, the message goes after the turn, so the card stays', async () => {
+  const { h, thread, probe, check, told } = setUp();
+  probe.used = new Map([[102, 187 * GB]]);
+  const { rec } = h.runner.threads.get(thread.id)!;
+  rec.status = 'waiting';
+  await check.sweep();
+  assert.deepEqual(probe.killed, [102]);
+  assert.deepEqual(told(), []);
+  assert.deepEqual(rec.queue.map((q) => q.wakeReason), ['A program used too much memory']);
+});
 
 test("a CLI the runner uses for itself, not a thread's, is not looked under", async () => {
   const { clis, probe, check } = setUp();
@@ -179,7 +195,10 @@ test('on a real Mac a program is listed with its parent and without its argument
     const used = (await probe.footprints([child.pid!])).get(child.pid!)!;
     assert.ok(used > 200 * 1024 ** 2 && used < 1024 ** 3, `footprint ${used}`);
     const gone = once(child, 'exit');
-    probe.kill(child.pid!);
+    // Not when its number has gone to a program started at another time.
+    assert.throws(() => probe.kill({ ...row!, started: 'Mon Jan  1 00:00:00 2024' }), /no longer/);
+    assert.equal(child.exitCode ?? child.signalCode, null);
+    probe.kill(row!);
     assert.equal((await gone)[1], 'SIGKILL');
   } finally {
     child.kill('SIGKILL');

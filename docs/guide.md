@@ -4078,7 +4078,8 @@ The runner also keeps a fingerprint of the scripts and the decisions, and takes 
   started, usually a test, can grow without end. The experiment "Stop programs
   that use up a Mac's memory" (Settings > Advanced > Experiments, off by default)
   force quits one that uses more memory than your Mac has, leaves everything else
-  running, and tells the thread what it stopped.
+  running, and tells the thread what it stopped. It can miss one whose own parent
+  has ended.
 - **A thread called "... needs someone at its screen".** Threadbear starts one
   when a macOS dialog has been waiting on a Mac for 5 minutes, or when a Mac
   without the Threadbear app doesn't have Full Disk Access yet. Open Screen

@@ -1022,8 +1022,11 @@ memory too. One using more than the Mac's whole memory is ended (SIGKILL), only
 that process, and its thread gets a message with its name (not its arguments,
 which can hold a secret), how much it used and the usual cause. Measuring takes
 seconds, so it's ended only if the experiment is still on and it's still the same
-program (by start time) under the CLI of a thread that isn't archived. The CLI
-itself is never ended. Not found: a program whose own parent has exited, and one
+program (by start time), still with 1 GB or more in RAM, under the CLI of a thread
+that's neither archived nor hibernating. While a card waits on the user, the
+message goes after the turn. The CLI itself is never ended, unless a wrapper script
+that stays running starts it (`claudePath`), as then the wrapper is the one the
+runner knows. Not found: a program whose own parent has exited, and one
 macOS has squeezed below 1 GB in RAM. The switch is read at each look, so it
 needs no restart.
 
