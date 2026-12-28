@@ -25,6 +25,8 @@ const UP_WITHIN_MS = 3 * 60_000;
 const LOOK_EVERY_MS = 250;
 /** What one gets to end by itself before it's made to. */
 const GRACE_MS = 3_000;
+/** How long one that was made to end is waited for: one stuck on a disk may never go. */
+const KILLED_MS = 5_000;
 /**
  * Where a checkout's port comes from: its own each time, so a link to a page
  * in it still works tomorrow. Up here, as lower down are the ones other
@@ -253,8 +255,13 @@ export class PluginServers {
 
   private async endGroup(pgid: number): Promise<void> {
     if (!killGroup(pgid, 'SIGTERM')) return;
-    for (const until = Date.now() + (this.deps.graceMs ?? GRACE_MS); groupAlive(pgid) && Date.now() < until; ) await wait(50);
-    if (groupAlive(pgid)) killGroup(pgid, 'SIGKILL');
+    const goneWithin = async (ms: number) => {
+      for (const until = Date.now() + ms; groupAlive(pgid) && Date.now() < until; ) await wait(50);
+      return !groupAlive(pgid);
+    };
+    if (await goneWithin(this.deps.graceMs ?? GRACE_MS)) return;
+    // Killed isn't gone yet: on Linux it counts until it's been reaped, and its port may still be taken.
+    if (killGroup(pgid, 'SIGKILL') && !(await goneWithin(KILLED_MS))) this.deps.log.warn('a plugin server is still there after being killed', { pgid });
   }
 
   // The one we know of, unless it has gone without our seeing it: one from

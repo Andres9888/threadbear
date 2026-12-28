@@ -195,7 +195,8 @@ test('one that ends by itself takes its panel with it', { skip }, async () => {
   await until(() => t.changed.includes(a.cwd));
   await until(() => !there(Number(fs.readFileSync(path.join(a.cwd, 'kid'), 'utf8'))));
   assert.equal(t.servers.port(a, WORDS), undefined);
-  assert.deepEqual(t.kept(), []);
+  // Its record goes once all of it is seen to have gone.
+  await until(() => t.kept().length === 0);
 });
 
 test('two that would pick the same port at once each get their own', { skip }, async () => {
