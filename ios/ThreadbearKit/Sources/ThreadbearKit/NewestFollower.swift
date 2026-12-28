@@ -39,6 +39,12 @@ public struct NewestFollower: Equatable, Sendable {
     /// The end of the thread is on screen: what following starts from, and
     /// what Go to latest shows without.
     public private(set) var isAtEnd = true
+    /// There's more after the last row that isn't in yet (CatchUp). Then the
+    /// bottom is only the end once he scrolls down to it: a turn folding, or
+    /// the app's own move, can leave the bottom on screen under what he's reading.
+    public var hasMoreBelow = false {
+        didSet { if hasMoreBelow { isAtEnd = false } }
+    }
 
     public init() {}
 
@@ -62,11 +68,12 @@ public struct NewestFollower: Equatable, Sendable {
     /// a move up with nothing resized is somebody scrolling away: a message
     /// coming in or the keyboard opening leaves the bottom further off too.
     public mutating func moved(from old: Place, to new: Place) {
-        isAtEnd = new.isAtBottom
+        let resized = old.contentHeight != new.contentHeight || old.visibleHeight != new.visibleHeight
+        isAtEnd = new.isAtBottom && !(hasMoreBelow && (resized || isHeld || new.visibleBottom <= old.visibleBottom))
         guard !isHeld else { return }
         if isAtEnd {
             follows = true
-        } else if old.contentHeight == new.contentHeight, old.visibleHeight == new.visibleHeight, new.visibleBottom < old.visibleBottom {
+        } else if !resized, new.visibleBottom < old.visibleBottom {
             follows = false
         }
     }

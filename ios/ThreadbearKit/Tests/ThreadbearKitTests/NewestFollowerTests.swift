@@ -97,4 +97,22 @@ import Testing
         f.release()
         #expect(!f.follows)
     }
+
+    /// Reading a turn as it folds, with more than a page after it still being
+    /// read: what's left is short enough to show its bottom, and following
+    /// that took the newest page and lost his place.
+    @Test func theBottomIsNotTheEndWhileMoreIsComingUnderIt() {
+        var f = NewestFollower()
+        f.moved(from: place(5000), to: place(4000))
+        f.hasMoreBelow = true
+        f.moved(from: place(4000), to: place(3000, of: 3000))
+        #expect(!f.follows && !f.isAtEnd)
+        f.hold()
+        f.moved(from: place(3000, of: 3000), to: place(2980, of: 3000))
+        f.release()
+        #expect(!f.follows && !f.isAtEnd)
+        // Down to the bottom himself.
+        f.moved(from: place(2980, of: 3000), to: place(3000, of: 3000))
+        #expect(f.follows && f.isAtEnd)
+    }
 }
