@@ -145,6 +145,13 @@ test("text that runs in a fork names none of Mike's machines or addresses", () =
   assert.deepEqual(found, []);
 });
 
+test('desktop spec instructions work on a fork’s own test Mac', () => {
+  const script = fs.readFileSync(path.join(REPO, 'desktop/scripts/spec.sh'), 'utf8');
+  for (const line of script.split(/\r?\n/)) {
+    if (!/^\s*#/.test(line)) assert.doesNotMatch(line, MIKES_OWN);
+  }
+});
+
 // The repo is public and forked, so a real address of Mike's in it is in
 // every copy for good. 21 Nov 2026: two docs named his real tailnet (the
 // `tail…` part of bruce's and the Pixel's MagicDNS names). Write
