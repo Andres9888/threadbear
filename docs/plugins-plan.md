@@ -425,10 +425,12 @@ about four months, some by outside authors, so a directory grows slowly.
    - Most of it was the wrong thing to move. After a month Mike had opened three
      project panels (YouTube, Storybook, Bruce) and pressed no project button, so on
      28 Dec 2026 he kept YouTube, Lint and Storybook and had the rest deleted, their
-     patches too, this repo's two among them. A plugin earns its place by working
-     with nobody looking (a check), being where the work is done (comments,
-     Storybook), or showing up only when something's wrong. Don't offer to bring a
-     dashboard or a set of links back.
+     patches too, this repo's two among them. Lint went the same day, once he'd seen
+     what it did: "just letting the model do its thing is better than trying to second
+     guess it". It had caught something about once in 40 turns. A plugin earns its place
+     by being where the work is done (comments, Storybook) or showing up only when
+     something's wrong. Don't offer to bring back a dashboard, a set of links, or a
+     check on the agent's work.
 4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
    listing, updates from it, reports and the block list. Under way:
    - Mike picked how you find one, 24 Dec 2026: the page asks "What would you like
