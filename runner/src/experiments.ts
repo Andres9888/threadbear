@@ -99,9 +99,7 @@ export function experimentOn(home: string, id: ExperimentId, list: readonly Expe
 // `experiments` for them: listed as on for everyone, so updating the runner
 // before the app doesn't take the feature away. Take one out once those
 // apps have updated (a few days).
-export const STANDARD_NOW: readonly ExperimentId[] = [
-  'svgPreviews', // 23 Dec 2026
-];
+export const STANDARD_NOW: readonly ExperimentId[] = [];
 
 // Experiments taken out with their feature. An app from before may still
 // send its switch and runner.json may still hold its key: neither is an
