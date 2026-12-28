@@ -73,6 +73,9 @@ pub fn timeout_for(method: &str, params: &Value) -> Duration {
         "github.prAct" => Duration::from_secs(4 * 60),
         // The PR is read, then a model writes for up to 90 s (pr-draft.ts).
         "github.prDraft" => Duration::from_secs(150),
+        // The runner gives this one 1.5 s, and the sidebar says "Searching
+        // messages" until it's answered.
+        "threads.said" => Duration::from_secs(5),
         _ => Duration::from_secs(120),
     }
 }
@@ -1198,6 +1201,10 @@ mod tests {
         assert_eq!(
             timeout_for("actions.run", &json!({ "actionId": "checks.quick" })),
             Duration::from_secs(11 * 60)
+        );
+        assert_eq!(
+            timeout_for("threads.said", &json!({})),
+            Duration::from_secs(5)
         );
         assert_eq!(
             timeout_for("threads.hibernateWhen", &json!({})),

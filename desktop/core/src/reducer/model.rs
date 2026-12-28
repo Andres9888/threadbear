@@ -3153,6 +3153,12 @@ impl TranscriptModel {
         (self.is_work(first) && folds).then(|| self.group_id(start))
     }
 
+    /// Whether the event at `seq` is among those held, and no edit has cut it.
+    pub fn holds(&self, seq: i64) -> bool {
+        self.events.binary_search_by_key(&seq, |e| e.seq).is_ok()
+            && !self.hidden.iter().any(|cut| cut.contains(&seq))
+    }
+
     /// Where the event at `seq` is, for opening a thread at it: the row that
     /// has it, or the last one before it that shows (an event with nothing
     /// drawn for it, or one an edit replaced), and the group row it's folded

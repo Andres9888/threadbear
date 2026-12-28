@@ -2135,6 +2135,19 @@ fn an_event_is_found_in_its_row_and_the_group_it_is_folded_into() {
     assert!(model.row("g:t:c1").is_some());
 }
 
+/// A message a search found that an edit has cut since isn't there to go to.
+#[test]
+fn an_event_an_edit_cut_is_not_held() {
+    let model = from_events(vec![
+        user(1, "Where do the shelves go"),
+        text(2, "a1", "On the left wall"),
+        event(3, "thread.rewound", json!({"fromSeq": 1, "toSeq": 2})),
+        user(4, "Where does the lamp go"),
+    ]);
+    let held: Vec<i64> = (0..6).filter(|seq| model.holds(*seq)).collect();
+    assert_eq!(held, [3, 4]);
+}
+
 /// `row_at`'s group for every event is a row, and opening it shows the event's.
 fn every_event_is_reached(events: Vec<Event>) {
     let seqs: Vec<i64> = events.iter().map(|e| e.seq).collect();

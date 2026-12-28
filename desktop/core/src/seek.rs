@@ -26,8 +26,12 @@ pub enum Next {
 /// from the pages it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stopped {
+    /// Further back than it reads for by itself.
     Further,
+    /// The older pages wouldn't come.
     Failed,
+    /// An edit took it back, or it isn't in the thread any more.
+    Gone,
 }
 
 impl Stopped {
@@ -35,6 +39,25 @@ impl Stopped {
         match self {
             Stopped::Further => "further",
             Stopped::Failed => "failed",
+            Stopped::Gone => "gone",
+        }
+    }
+
+    /// What the thread says over its transcript.
+    pub fn line(self) -> &'static str {
+        match self {
+            Stopped::Further => "The message is further back",
+            Stopped::Failed => "Couldn't load the older messages",
+            Stopped::Gone => "That message isn't here any more",
+        }
+    }
+
+    /// The button that goes on from there, if anything can.
+    pub fn go_on(self) -> Option<&'static str> {
+        match self {
+            Stopped::Further => Some("Keep looking"),
+            Stopped::Failed => Some("Try again"),
+            Stopped::Gone => None,
         }
     }
 }
