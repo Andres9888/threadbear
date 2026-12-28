@@ -1101,6 +1101,7 @@ fn step(
             // With the cursor in the box, for the keys that follow.
             if cmd["focus"].as_bool() == Some(true) {
                 search.update(cx, |s, cx| s.focus(window, cx));
+                crate::web_panels::keyboard_to_app(window);
             }
             Ok(json!("ok"))
         }
