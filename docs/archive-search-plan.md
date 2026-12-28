@@ -3424,10 +3424,11 @@ computer's threads only, and asks Convex nothing.
   keep looking. A message edited away says so. A folded turn, a tool's output
   or a thought is opened to show it. The words are marked in replies, your own
   messages, thoughts, commands and what tools printed; a file change or a
-  tool's other fields get the bar alone. The app remembers the message by its
-  event, so it's found again when the rows round it are read afresh. The mark goes when the thread is
-  left. Another page or tab over the thread drops a message it was still on
-  its way to.
+  tool's other fields get the bar alone. The mark goes when the thread is
+  left. Getting to the message and marking it are two separate things: the
+  first happens once, and stops at once when the view is scrolled, a message
+  is sent, Find is opened, or another page or tab covers the thread; the
+  second never moves the view.
 - **In the index**: the last word typed, when it's common only as the start of
   other words, is still looked for as it stands if the first pass runs out of
   time.

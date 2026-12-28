@@ -1,13 +1,15 @@
-// A thread opened at a message a search found (inside_threads.rs): the older
-// pages come in until its row is there ("Finding the message"), then the row
-// is put a third of the way down the view, opened if it folds, with an amber
-// wash that fades, a thin amber bar that stays and the words searched for
-// marked. What stops it short is said in the same place. The bar goes when
-// the thread does; Go to latest is there while the thread's end is out of
-// view. The website's is web/src/found-message.tsx.
+// A thread opened at a message a search found (inside_threads.rs), as two
+// things kept apart. `Arrival` gets there, once: older pages are read until
+// the message's row is there ("Finding the message"), the text round it is
+// parsed, and the row goes a third of the way down the view, or on to the
+// words if they're further down. It alone moves the view, and ends there or
+// as soon as anything else moves it. `Highlight` shows where the message is
+// until the thread is left: a wash that fades, a bar that stays, the words
+// marked and Go to latest. It moves nothing. The website's is
+// web/src/found-message.tsx.
 use super::ThreadPane;
+use crate::rows::message_key;
 use crate::rows::metrics::{user_bottom, user_top, GROUP_INDENT};
-use crate::rows::{message_key, Place};
 use crate::style::{self, px, MAX_CONTENT_WIDTH, SIDE_INSET};
 use crate::tips::Tip as _;
 use gpui_kit::base::{RangeHighlight, RenderedText, TextViewState};
@@ -15,7 +17,9 @@ use gpui_kit::component::{h_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{BuildHasher as _, BuildHasherDefault};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,73 +32,59 @@ use threadbear_core::seek::{Next, Seek, Stopped};
 const WASH: Duration = Duration::from_secs(4);
 const WASH_HOLDS: f32 = 0.45;
 
-/// A message to go to, and the words that found it.
-#[derive(Clone, Debug)]
-pub(crate) struct Sought {
+/// The longest it waits for the text round a message to be parsed.
+const SETTLES: Duration = Duration::from_secs(3);
+
+/// On its way to a message.
+pub(crate) struct Arrival {
     pub(crate) seek: Seek,
-    pub(crate) words: Option<String>,
-}
-
-impl Sought {
-    pub(crate) fn started_over(self) -> Self {
-        Sought {
-            seek: Seek::new(self.seek.seq),
-            words: self.words,
-        }
-    }
-}
-
-/// Where opening a thread at a message ended up. On its way, it's
-/// `RowsState::pending_place`.
-pub(crate) enum OpenedAt {
-    Stopped { sought: Sought, why: Stopped },
-    Found(Found),
-}
-
-pub(crate) struct Found {
-    seq: i64,
-    row_id: String,
     words: Option<String>,
+    phase: Phase,
+    /// `TranscriptList::moves` as this left it: more, and something else has
+    /// moved the view.
+    moves: (u64, u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Its row isn't here yet.
+    Seeking,
+    /// At the top of the view, which is held still, while text is parsed.
+    Settling,
+    /// At the top still, with everything over it measured a frame from now.
+    AtTop,
+    /// A third of the way down.
+    Lowered,
+    /// The user has the view. All that fits in it while text is parsed can't
+    /// follow the end as it grows: held till it's `true`, parsed and drawn.
+    Left(bool),
+}
+
+/// The message it got to.
+pub(crate) struct Highlight {
+    seq: i64,
+    words: Option<FoundWords>,
     since: Instant,
     /// Which opening it is, so the same message opened again washes again.
     serial: u64,
-    marked: Option<Marked>,
-    reveal: Reveal,
-    tool: FoundWords,
+    /// The page the words are marked in, its text then, and what draws the
+    /// thread again as that changes.
+    page: Option<(Entity<TextViewState>, RenderedText, Subscription)>,
 }
 
-/// The page the words are marked in, its text when they were, and the watch
-/// that marks them again when that changes. A page made afresh isn't this
-/// one, so it's marked and watched in turn.
-struct Marked {
-    doc: Entity<TextViewState>,
-    text: RenderedText,
-    watch: Subscription,
-}
-
-/// Bringing the first marked words into view.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reveal {
-    /// The row is still being put in its place.
-    Placing,
-    /// It's there, and its text isn't: a long reply is parsed off the main
-    /// thread.
-    Parsing,
-    Done,
-}
-
-/// The words to mark in a tool's output.
-#[derive(Clone)]
+/// The words to mark, and what's drawn of them in a tool's output.
+#[derive(Clone, Default)]
 pub(crate) struct FoundWords {
     words: String,
     /// Where the first line with them was drawn.
     line: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Where they are in each text looked at, as it's drawn every frame.
-    seen: Rc<RefCell<HashMap<String, Vec<Range<usize>>>>>,
+    /// Where they are in each text drawn, by its hash, as an output's lines
+    /// are drawn every frame.
+    seen: Rc<RefCell<HashMap<u64, Vec<Range<usize>>>>>,
 }
 
-/// Texts of an output kept in `FoundWords::seen`; more than it has lines
-/// drawn, so only one still being printed goes over.
+/// Texts kept in `FoundWords::seen`; more than an output has lines drawn, so
+/// only one still being printed goes over.
 const SEEN_KEPT: usize = 1000;
 
 fn amber() -> Hsla {
@@ -110,25 +100,15 @@ fn highlighted(ranges: Vec<Range<usize>>, cx: &App) -> Vec<(Range<usize>, Highli
 }
 
 impl FoundWords {
-    fn new(words: String) -> Self {
-        FoundWords {
-            words,
-            line: Rc::default(),
-            seen: Rc::default(),
-        }
-    }
-
     fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(text);
         let mut seen = self.seen.borrow_mut();
-        if let Some(ranges) = seen.get(text) {
-            return ranges.clone();
-        }
         if seen.len() >= SEEN_KEPT {
             seen.clear();
         }
-        let ranges = said::marks(text, &self.words);
-        seen.insert(text.to_owned(), ranges.clone());
-        ranges
+        let ranges = seen.entry(key);
+        let ranges = ranges.or_insert_with(|| said::marks(text, &self.words));
+        ranges.clone()
     }
 
     pub(crate) fn marks(&self, text: &str, cx: &App) -> Vec<(Range<usize>, HighlightStyle)> {
@@ -159,52 +139,70 @@ impl FoundWords {
 }
 
 impl ThreadPane {
-    /// Goes to the event at `seq`, which a search for `words` found. One from
-    /// before what the pane has waits for the older pages to bring it in, and
-    /// one asked for as the thread opens for its first page. One it doesn't
-    /// get to leaves the view where it is and says why; asked again, it goes
-    /// on. An event with no row of its own is the row before it
-    /// (`TranscriptModel::row_at`).
-    pub(crate) fn open_at(&mut self, seq: i64, words: Option<String>, cx: &mut Context<Self>) {
-        let words = words.filter(|w| !w.trim().is_empty());
-        self.go_to_event(
-            Sought {
-                seek: Seek::new(seq),
-                words,
-            },
-            cx,
-        );
-    }
+    // ---- Getting there
 
-    pub(super) fn go_to_event(&mut self, sought: Sought, cx: &mut Context<Self>) {
-        self.unmark_found(cx);
-        let seek = sought.seek;
-        self.rows.pending_place = Some(Place::Event(sought.clone()));
+    /// Goes to the event at `seq`, which a search for `words` found, once the
+    /// thread's been read and its older pages have it. One it doesn't get to
+    /// leaves the view where it is and says why. An event with no row of its
+    /// own is the row before it (`TranscriptModel::row_at`).
+    pub(crate) fn open_at(&mut self, seq: i64, words: Option<String>, cx: &mut Context<Self>) {
+        self.leave_found(cx);
+        self.rows.pending_place = None;
+        self.rows.arrival = Some(Arrival {
+            seek: Seek::new(seq),
+            words: words.filter(|w| !w.trim().is_empty()),
+            phase: Phase::Seeking,
+            moves: Default::default(),
+        });
+        self.seek_on(cx);
         // Its pill, in a thread that's open already too.
         cx.notify();
-        // Not in rows that are about to be replaced: the read that replaces
-        // them goes on from here (`load`), or its failing does.
+    }
+
+    /// Looks for the row, or the next page. While the thread is being read,
+    /// that's left to `load_ended`.
+    pub(super) fn seek_on(&mut self, cx: &mut Context<Self>) {
+        self.note_moves(Phase::Seeking, cx);
+        let Some(seek) = self.rows.arrival.as_ref().map(|a| a.seek) else {
+            return;
+        };
         if !self.load.is_shown() || self.load.rereading() {
             return;
         }
         match seek.next(self.feed.model().first_seq(), self.has_more_above()) {
             Next::Page => self.load_older(cx),
             Next::Stop => self.stop_seeking(Stopped::Further, cx),
-            Next::Show if self.feed.model().holds(seek.seq) => {
-                self.rows.pending_place = None;
-                self.show_found(sought, cx);
-            }
+            Next::Show if self.feed.model().holds(seek.seq) => self.arrive(cx),
             Next::Show => self.stop_seeking(Stopped::Gone, cx),
         }
     }
 
-    fn show_found(&mut self, sought: Sought, cx: &mut Context<Self>) {
-        let Some((row_id, group)) = self.feed.model().row_at(sought.seek.seq) else {
-            self.rows.opened_at = Some(OpenedAt::Stopped {
-                sought,
-                why: Stopped::Gone,
-            });
+    pub(super) fn seeking(&self) -> bool {
+        let arrival = self.rows.arrival.as_ref();
+        arrival.is_some_and(|a| a.phase == Phase::Seeking)
+    }
+
+    /// The only place a read of the newest page ends, worked or failed: the
+    /// message being gone to is looked for afresh, and one it got to is let
+    /// go if it isn't in what the pane has now.
+    pub(super) fn load_ended(&mut self, cx: &mut Context<Self>) {
+        if self.load.is_shown() && self.highlighted_row().is_none() {
+            self.drop_highlight(cx);
+        }
+        if let Some(arrival) = &mut self.rows.arrival {
+            arrival.seek = Seek::new(arrival.seek.seq);
+            self.seek_on(cx);
+        }
+    }
+
+    /// Its row is here: opened, marked and put at the top of the view.
+    fn arrive(&mut self, cx: &mut Context<Self>) {
+        let Some(arrival) = &self.rows.arrival else {
             return;
+        };
+        let (seq, words) = (arrival.seek.seq, arrival.words.clone());
+        let Some((row_id, group)) = self.feed.model().row_at(seq) else {
+            return self.stop_seeking(Stopped::Gone, cx);
         };
         self.open_group(group, cx);
         // What the words are in is open to read them.
@@ -218,46 +216,154 @@ impl ThreadPane {
                 self.set_open(&row, true, cx);
             }
         }
+        self.drop_highlight(cx);
         self.rows.lit_serial += 1;
-        self.rows.opened_at = Some(OpenedAt::Found(Found {
-            seq: sought.seek.seq,
-            row_id: row_id.clone(),
-            reveal: match sought.words {
-                Some(_) => Reveal::Placing,
-                None => Reveal::Done,
-            },
-            tool: FoundWords::new(sought.words.clone().unwrap_or_default()),
-            words: sought.words,
+        self.rows.highlight = Some(Highlight {
+            seq,
+            words: words.map(|words| FoundWords {
+                words,
+                ..Default::default()
+            }),
             since: Instant::now(),
             serial: self.rows.lit_serial,
-            marked: None,
-        }));
-        self.scroller.update(cx, |s, _| s.hold());
-        self.scroll_to_step(&row_id, cx);
+            page: None,
+        });
+        let index = self.feed.model().index_of(&row_id).unwrap_or_default();
+        self.scroller.update(cx, |s, cx| {
+            s.hold();
+            s.scroll_to_row(index, px(0.), cx);
+        });
+        self.note_moves(Phase::Settling, cx);
         cx.notify();
     }
 
-    /// Gives up the place it was paging back to, saying why if it's a message.
-    pub(super) fn stop_seeking(&mut self, why: Stopped, cx: &mut Context<Self>) {
-        if let Some(Place::Event(sought)) = self.rows.pending_place.take() {
-            self.rows.opened_at = Some(OpenedAt::Stopped { sought, why });
+    /// Each frame drawn on the way, once the row is here, asks for the step
+    /// after it: what was just put somewhere has its place by then.
+    pub(super) fn arrival_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let phase = self.rows.arrival.as_ref().map(|a| a.phase);
+        if let Some(phase) = phase.filter(|p| *p != Phase::Seeking) {
+            let pane = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                pane.update(cx, |this, cx| this.arrival_step(phase, cx))
+                    .ok();
+            });
+        }
+    }
+
+    fn arrival_step(&mut self, phase: Phase, cx: &mut Context<Self>) {
+        self.end_if_moved(cx);
+        if self.rows.arrival.as_ref().is_none_or(|a| a.phase != phase) {
+            return;
+        }
+        let row_id = self.highlighted_row();
+        let Some(index) = row_id.and_then(|id| self.feed.model().index_of(&id)) else {
+            return self.end_arrival(cx);
+        };
+        // A long page is parsed off the main thread: no height till then.
+        let mut pages = self.rows.documents.values();
+        let since = self.highlight().map(|h| h.since.elapsed());
+        let parsing = since.is_some_and(|since| since < SETTLES)
+            && pages.any(|doc| doc.read(cx).rendered_text().source().is_empty());
+        let next = match phase {
+            Phase::Seeking => return,
+            Phase::Settling if parsing => Phase::Settling,
+            Phase::Left(false) => Phase::Left(!parsing),
+            Phase::Left(true) => return self.end_arrival(cx),
+            Phase::Settling => {
+                self.scroller.update(cx, |s, cx| {
+                    // The rows over it, for the third of the view they fill.
+                    s.remeasure_items(index.saturating_sub(20)..index, cx);
+                    s.scroll_to_row(index, px(0.), cx);
+                });
+                Phase::AtTop
+            }
+            Phase::AtTop => {
+                self.scroller.update(cx, |s, cx| {
+                    // Near the end it can't go to the very top.
+                    let view = s.viewport();
+                    let down = s.item_bounds(index).map(|row| row.top() - view.top());
+                    let short = view.size.height / 3. - down.unwrap_or_default();
+                    if short > px(0.) {
+                        s.back_up(short, cx);
+                    }
+                });
+                Phase::Lowered
+            }
+            Phase::Lowered => {
+                self.reveal_words(cx);
+                return self.end_arrival(cx);
+            }
+        };
+        self.note_moves(next, cx);
+        cx.notify();
+    }
+
+    /// Brings the first marked words into view, when the message is so long
+    /// that they aren't with its top a third of the way down.
+    fn reveal_words(&mut self, cx: &mut Context<Self>) {
+        let Some(found) = self.highlight() else {
+            return;
+        };
+        let words = found.words.clone().unwrap_or_default();
+        if let Some((doc, text, _)) = &found.page {
+            if let Some(first) = words.ranges(text.as_str()).into_iter().next() {
+                let _ = doc.clone().update(cx, |s, cx| s.reveal_range(first, cx));
+            }
+        } else if let Some(line) = words.line.get() {
+            self.scroller.update(cx, |s, cx| {
+                let view = s.viewport();
+                if line.bottom() > view.bottom() - px(40.) {
+                    s.back_up(view.top() + view.size.height / 3. - line.top(), cx);
+                }
+            });
+        }
+    }
+
+    /// This has just moved the view, or is about to look for the row.
+    fn note_moves(&mut self, phase: Phase, cx: &App) {
+        if let Some(arrival) = &mut self.rows.arrival {
+            arrival.phase = phase;
+            arrival.moves = self.scroller.read(cx).moves();
+        }
+    }
+
+    /// Something else moved the view (a scroll, Go to latest, a message
+    /// sent): it stays where that put it, and nothing here moves it again.
+    pub(super) fn end_if_moved(&mut self, cx: &mut Context<Self>) {
+        let scroller = self.scroller.read(cx);
+        let (moves, following) = (scroller.moves(), scroller.following());
+        let arrival = self.rows.arrival.as_ref();
+        if arrival.is_none_or(|a| a.moves == moves) {
+            return;
+        }
+        if following || self.seeking() {
+            return self.end_arrival(cx);
+        }
+        self.note_moves(Phase::Left(false), cx);
+        cx.notify();
+    }
+
+    /// There, or given up: the list has the view again.
+    pub(super) fn end_arrival(&mut self, cx: &mut Context<Self>) {
+        if self.rows.arrival.take().is_some() {
+            self.scroller.update(cx, |s, cx| s.let_go(cx));
             cx.notify();
         }
     }
 
-    /// Lets go of a message it's still on its way to: something else is in
-    /// front of the thread now, and got to there it would move a thread
-    /// opened again to read its end.
+    /// Gives up a message it hasn't got to, saying why.
+    pub(super) fn stop_seeking(&mut self, why: Stopped, cx: &mut Context<Self>) {
+        if let Some(arrival) = self.rows.arrival.as_ref().filter(|_| self.seeking()) {
+            self.rows.stopped = Some((arrival.seek.seq, arrival.words.clone(), why));
+            self.end_arrival(cx);
+        }
+    }
+
+    /// Something else is in front of the thread now: got to there, a message
+    /// would move a thread opened again to read its end.
     pub(crate) fn drop_seek(&mut self, cx: &mut Context<Self>) {
-        let seeking = matches!(self.rows.pending_place, Some(Place::Event(_)));
-        if seeking {
-            self.rows.pending_place = None;
-        }
-        let stopped = matches!(self.rows.opened_at, Some(OpenedAt::Stopped { .. }));
-        if stopped {
-            self.rows.opened_at = None;
-        }
-        if seeking || stopped {
+        self.end_arrival(cx);
+        if self.rows.stopped.take().is_some() {
             cx.notify();
         }
     }
@@ -265,155 +371,107 @@ impl ThreadPane {
     /// The thread is left: it's to open the usual way next time.
     pub(super) fn leave_found(&mut self, cx: &mut Context<Self>) {
         self.drop_seek(cx);
-        self.unmark_found(cx);
-        self.rows.latest_shown = false;
+        self.drop_highlight(cx);
     }
 
-    /// The thread was deleted: a message it's still on its way to won't come.
-    pub(crate) fn thread_gone(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.rows.pending_place, Some(Place::Event(_))) {
+    /// The thread was deleted, or `moved` to another runner: no older page
+    /// will come from here.
+    pub(crate) fn thread_gone(&mut self, moved: bool, cx: &mut Context<Self>) {
+        self.older.trimmed();
+        self.rows.older_retry = None;
+        if !moved {
             self.stop_seeking(Stopped::Gone, cx);
         }
+        self.end_arrival(cx);
     }
 
-    fn unmark_found(&mut self, cx: &mut Context<Self>) {
-        let Some(OpenedAt::Found(found)) = self.rows.opened_at.take() else {
+    /// "finding" the message, or why it stopped short of it, if either.
+    pub(crate) fn seek_state(&self) -> Option<&'static str> {
+        let stopped = || self.stopped().map(Stopped::name);
+        self.seeking().then_some("finding").or_else(stopped)
+    }
+
+    /// Why it stopped short, until the message is here after all, with an
+    /// older page scrolled up to.
+    fn stopped(&self) -> Option<Stopped> {
+        let (seq, _, why) = self.rows.stopped.as_ref()?;
+        (!self.feed.model().holds(*seq)).then_some(*why)
+    }
+
+    // ---- The message
+
+    fn highlight(&self) -> Option<&Highlight> {
+        self.rows.highlight.as_ref()
+    }
+
+    /// The row it's in, unless an edit has cut it.
+    fn highlighted_row(&self) -> Option<String> {
+        let (seq, model) = (self.highlight()?.seq, self.feed.model());
+        model.holds(seq).then(|| model.row_at(seq))?.map(|r| r.0)
+    }
+
+    /// The highlight, if it's `row`'s.
+    fn highlight_on(&self, row_id: &str) -> Option<&Highlight> {
+        self.highlight()
+            .filter(|_| self.highlighted_row().as_deref() == Some(row_id))
+    }
+
+    fn drop_highlight(&mut self, cx: &mut Context<Self>) {
+        let Some(highlight) = self.rows.highlight.take() else {
             return;
         };
-        self.scroller.update(cx, |s, cx| s.let_go(cx));
-        if let Some(marked) = found.marked.filter(|_| self.find.is_none()) {
-            marked.doc.update(cx, |s, cx| s.clear_range_highlights(cx));
-        }
-    }
-
-    /// The rows held changed: read again, or older ones came in. One it
-    /// stopped short of may be here now. One it found is looked up afresh,
-    /// and let go if an edit has cut it since; while it's further back than
-    /// the rows go, it waits for them.
-    pub(super) fn found_rows_changed(&mut self, cx: &mut Context<Self>) {
-        let model = self.feed.model();
-        match &mut self.rows.opened_at {
-            Some(OpenedAt::Stopped { sought, .. }) if model.holds(sought.seek.seq) => {
-                self.rows.opened_at = None;
-            }
-            Some(OpenedAt::Found(found)) if found.seq >= model.first_seq() => {
-                let row = model
-                    .holds(found.seq)
-                    .then(|| model.row_at(found.seq))
-                    .flatten();
-                match row {
-                    Some((row_id, _)) => found.row_id = row_id,
-                    None => self.leave_found(cx),
-                }
-            }
-            _ => return,
+        if let Some((doc, _, _)) = highlight.page.filter(|_| self.find.is_none()) {
+            doc.update(cx, |s, cx| s.clear_range_highlights(cx));
         }
         cx.notify();
     }
 
-    /// Where opening it at a message has got to: "finding" it, or why it
-    /// stopped short. None once it's there, or when it wasn't asked.
-    pub(crate) fn seek_state(&self) -> Option<&'static str> {
-        match (&self.rows.pending_place, &self.rows.opened_at) {
-            (Some(Place::Event(_)), _) => Some("finding"),
-            (_, Some(OpenedAt::Stopped { why, .. })) => Some(why.name()),
-            _ => None,
-        }
-    }
-
-    fn found(&self) -> Option<&Found> {
-        match &self.rows.opened_at {
-            Some(OpenedAt::Found(found)) => Some(found),
-            _ => None,
-        }
-    }
-
-    fn found_mut(&mut self) -> Option<&mut Found> {
-        match &mut self.rows.opened_at {
-            Some(OpenedAt::Found(found)) => Some(found),
-            _ => None,
-        }
-    }
-
-    // ---- The words
-
-    /// The key of the page a message's words are drawn in, when they're
-    /// Markdown. A plain message has none under its key.
-    fn found_document_key(&self, row_id: &str) -> Option<String> {
-        match &self.feed.model().row(row_id)?.content {
-            RowContent::Assistant(item) => Some(item.item_id.clone()),
-            RowContent::User(_) => Some(message_key(row_id)),
-            _ => None,
-        }
-    }
-
-    /// Marks the words in the found message's page. Called as any page is
-    /// drawn and as the found one's text changes, so it does nothing when
-    /// it's another's or already marked.
+    /// Marks the words in the message's page, if `key`'s is its. Called as
+    /// each page is drawn, so it does nothing when they're marked already.
     pub(crate) fn mark_found_words(
         &mut self,
         key: &str,
         doc: &Entity<TextViewState>,
         cx: &mut Context<Self>,
     ) {
-        let Some(found) = self.found() else {
+        let Some(words) = self.highlight().and_then(|h| h.words.clone()) else {
             return;
         };
-        let Some(words) = found.words.clone() else {
+        let row_id = self.highlighted_row();
+        let row = row_id.and_then(|id| self.feed.model().row(&id));
+        let its = row.is_some_and(|row| match &row.content {
+            RowContent::Assistant(item) => item.item_id == key,
+            // `message_key`'s, or a review note's.
+            RowContent::User(_) => key.ends_with(&row.id),
+            _ => false,
+        });
+        let Some(highlight) = self.rows.highlight.as_mut().filter(|_| its) else {
             return;
         };
-        if self.found_document_key(&found.row_id).as_deref() != Some(key) {
-            return;
-        }
         let text = doc.read(cx).rendered_text();
-        let same = found.marked.as_ref().filter(|m| m.doc == *doc);
-        if same.is_some_and(|m| m.text == text) {
-            return;
-        }
-        let watching = same.is_some();
-        let kept = self
-            .found_mut()
-            .and_then(|f| f.marked.take())
-            .filter(|_| watching);
-        let watch = kept.map(|m| m.watch).unwrap_or_else(|| {
-            let key = key.to_owned();
-            cx.observe(doc, move |this: &mut ThreadPane, doc, cx| {
-                if this.find.is_none() {
-                    this.mark_found_words(&key, &doc, cx);
-                }
-            })
-        });
-        let colour = crate::archive_search::mark_colour(cx);
-        let marks: Vec<RangeHighlight> = said::marks(text.as_str(), &words)
-            .into_iter()
-            .map(|r| RangeHighlight::new(r, colour))
-            .collect();
-        let any = !marks.is_empty();
-        if let Some(found) = self.found_mut() {
-            found.marked = Some(Marked {
-                doc: doc.clone(),
-                text,
-                watch,
-            });
-        }
-        doc.update(cx, |s, cx| {
-            if any {
-                let _ = s.set_range_highlights(marks, cx);
-            } else {
-                s.clear_range_highlights(cx);
+        let watch = match highlight.page.take() {
+            Some(page) if page.0 == *doc && page.1 == text => {
+                highlight.page = Some(page);
+                return;
             }
+            Some((was, _, watch)) if was == *doc => watch,
+            _ => cx.observe(doc, |_, _, cx| cx.notify()),
+        };
+        let colour = crate::archive_search::mark_colour(cx);
+        let marks = said::marks(text.as_str(), &words.words)
+            .into_iter()
+            .map(|r| RangeHighlight::new(r, colour));
+        doc.update(cx, |s, cx| {
+            let _ = s.set_range_highlights(marks, cx);
         });
-        if self.found().is_some_and(|f| f.reveal == Reveal::Parsing) {
-            self.reveal_found_words(cx);
-        }
+        highlight.page = Some((doc.clone(), text, watch));
     }
 
     /// The find bar's marks took the place of these: they go back on when
-    /// the row's next drawn. Where the view is, is the find bar's say now.
+    /// the row's next drawn.
     pub(super) fn found_words_unmarked(&mut self) {
-        if let Some(found) = self.found_mut() {
-            found.marked = None;
-            found.reveal = Reveal::Done;
+        if let Some(highlight) = &mut self.rows.highlight {
+            highlight.page = None;
         }
     }
 
@@ -424,63 +482,14 @@ impl ThreadPane {
         text: &str,
         cx: &App,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        self.found()
-            .filter(|f| f.row_id == row_id)
-            .and_then(|f| f.words.as_deref())
-            .map(|words| highlighted(said::marks(text, words), cx))
+        self.found_in_tool(row_id)
+            .map(|words| words.marks(text, cx))
             .unwrap_or_default()
     }
 
     /// The words to mark in a found tool's output.
     pub(crate) fn found_in_tool(&self, row_id: &str) -> Option<FoundWords> {
-        let found = self.found().filter(|f| f.row_id == row_id)?;
-        found.words.as_ref()?;
-        Some(found.tool.clone())
-    }
-
-    /// Brings the first marked words into view, when the message is so long
-    /// that they aren't with its top a third of the way down. Once it's been
-    /// drawn there, so everything has its place, and again as its text comes
-    /// in if it wasn't there yet.
-    pub(super) fn reveal_found_words(&mut self, cx: &mut Context<Self>) {
-        let Some(found) = self.found().filter(|f| f.reveal != Reveal::Done) else {
-            return;
-        };
-        let words = found.words.clone().unwrap_or_default();
-        let doc = self
-            .found_document_key(&found.row_id)
-            .and_then(|key| self.rows.documents.get(&key).cloned());
-        let line = found.tool.line.get();
-        let parsing = doc
-            .as_ref()
-            .is_some_and(|doc| doc.read(cx).rendered_text().as_str().is_empty());
-        if let Some(found) = self.found_mut() {
-            found.reveal = if parsing {
-                Reveal::Parsing
-            } else {
-                Reveal::Done
-            };
-        }
-        if parsing {
-            return;
-        }
-        if let Some(doc) = doc {
-            let first = said::marks(doc.read(cx).rendered_text().as_str(), &words)
-                .into_iter()
-                .next();
-            if let Some(first) = first {
-                doc.update(cx, |s, cx| {
-                    let _ = s.reveal_range(first, cx);
-                });
-            }
-        } else if let Some(line) = line {
-            self.scroller.update(cx, |s, cx| {
-                let view = s.viewport();
-                if line.bottom() > view.bottom() - px(40.) {
-                    s.back_up(view.top() + view.size.height / 3. - line.top(), cx);
-                }
-            });
-        }
+        self.highlight_on(row_id)?.words.clone()
     }
 
     // ---- Drawing
@@ -488,7 +497,7 @@ impl ThreadPane {
     /// Over the message: the bar down its left that stays, and the wash that
     /// fades (none under Reduce Motion).
     pub(crate) fn found_mark(&self, row: &Row, cx: &App) -> Option<Div> {
-        let found = self.found().filter(|f| f.row_id == row.id)?;
+        let found = self.highlight_on(&row.id)?;
         // A message of the user's has a lot of room over and under it.
         let (top, bottom) = match &row.content {
             RowContent::User(_) => (user_top() - 2., user_bottom() - 2.),
@@ -552,9 +561,10 @@ impl ThreadPane {
         if self.load.is_shown() {
             out.extend(self.found_pill(cx));
         }
-        if self.found().is_some() {
-            out.push(self.latest_watch(cx));
-            if self.rows.latest_shown {
+        if self.highlighted_row().is_some() {
+            let away = !self.scroller.read(cx).at_bottom();
+            out.push(self.latest_watch(away, cx));
+            if away {
                 out.push(self.latest_pill(cx));
             }
         }
@@ -562,11 +572,8 @@ impl ThreadPane {
     }
 
     fn found_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let stopped = match (&self.rows.pending_place, &self.rows.opened_at) {
-            (Some(Place::Event(_)), _) => None,
-            (_, Some(OpenedAt::Stopped { why, .. })) => Some(*why),
-            _ => return None,
-        };
+        self.seek_state()?;
+        let stopped = self.stopped();
         let (label, quiet) = (style::label_text(cx), style::quiet_text(cx));
         let hover = style::hover_fill(cx);
         let line = stopped.map_or("Finding the message", Stopped::line);
@@ -592,7 +599,7 @@ impl ThreadPane {
                         .cursor_pointer()
                         .text_color(label)
                         .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.seek_on(cx)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.keep_looking(cx)))
                         .child(go_on),
                 )
             })
@@ -620,9 +627,9 @@ impl ThreadPane {
     }
 
     /// Keep looking, or Try again: on from the pages it has.
-    fn seek_on(&mut self, cx: &mut Context<Self>) {
-        if let Some(OpenedAt::Stopped { sought, .. }) = self.rows.opened_at.take() {
-            self.go_to_event(sought.started_over(), cx);
+    fn keep_looking(&mut self, cx: &mut Context<Self>) {
+        if let Some((seq, words, _)) = self.rows.stopped.take() {
+            self.open_at(seq, words, cx);
         }
     }
 
@@ -653,26 +660,18 @@ impl ThreadPane {
         centred(pill).bottom(px(10.)).into_any_element()
     }
 
-    /// Whether the end is out of view, looked at once the list is laid out,
-    /// as it's only known then.
-    fn latest_watch(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Draws it again when the end has come into view or gone out of it since
+    /// `away` was looked at: that's only known once the list is laid out.
+    fn latest_watch(&self, away: bool, cx: &mut Context<Self>) -> AnyElement {
         let pane = cx.weak_entity();
         canvas(
             move |_, window, cx| {
-                let Some(pane) = pane.upgrade() else {
-                    return;
-                };
-                let away = !pane.read(cx).scroller.read(cx).at_bottom();
-                if away != pane.read(cx).rows.latest_shown {
+                let now = pane
+                    .upgrade()
+                    .map(|p| !p.read(cx).scroller.read(cx).at_bottom());
+                if now.is_some_and(|now| now != away) {
                     window.defer(cx, move |_, cx| {
-                        pane.update(cx, |p, cx| {
-                            p.rows.latest_shown = away;
-                            // Back at the end, so with what comes next too.
-                            if !away && p.found().is_some() {
-                                p.scroller.update(cx, |s, cx| s.let_go(cx));
-                            }
-                            cx.notify();
-                        });
+                        pane.update(cx, |_, cx| cx.notify()).ok();
                     });
                 }
             },
@@ -686,30 +685,30 @@ impl ThreadPane {
     /// The found message for `dump`: its row, the words marked in it, how many
     /// pages the thread has for messages like it, and whether Go to latest is
     /// up.
-    pub(super) fn found_dump(&self) -> serde_json::Value {
-        let Some(found) = self.found() else {
+    pub(super) fn found_dump(&self, cx: &App) -> serde_json::Value {
+        let row = self
+            .highlighted_row()
+            .and_then(|id| self.feed.model().row(&id));
+        let (Some(found), Some(row)) = (self.highlight(), row) else {
             return serde_json::Value::Null;
         };
-        let words = found.words.as_deref().unwrap_or_default();
-        let text = match self.feed.model().row(&found.row_id).map(|r| &r.content) {
-            Some(RowContent::Tool(tool)) => tool
+        let text = match (&row.content, &found.page) {
+            // As marked, not as they would be.
+            (_, Some((_, text, _))) => text.as_str().to_owned(),
+            (RowContent::Tool(tool), _) => tool
                 .result
                 .as_ref()
                 .map(|r| r.text.clone())
                 .unwrap_or_default(),
-            Some(RowContent::User(message)) if found.marked.is_none() => message.text.clone(),
-            // As marked, not as they would be.
-            _ => found
-                .marked
-                .as_ref()
-                .map(|m| m.text.as_str().to_owned())
-                .unwrap_or_default(),
+            (RowContent::User(message), _) => message.text.clone(),
+            _ => String::new(),
         };
+        let words = found.words.as_ref().map_or("", |w| w.words.as_str());
         serde_json::json!({
-            "row": found.row_id,
+            "row": row.id,
             "marked": said::marks(&text, words).into_iter().map(|r| text[r].to_owned()).collect::<Vec<_>>(),
             "messagePages": self.rows.documents.keys().filter(|k| k.starts_with(&message_key(""))).count(),
-            "latest": self.rows.latest_shown,
+            "latest": !self.scroller.read(cx).at_bottom(),
         })
     }
 }

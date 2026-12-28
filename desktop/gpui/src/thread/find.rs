@@ -126,6 +126,8 @@ impl ThreadPane {
                 );
             let query = last_query();
             input.update(cx, |s, cx| s.set_value(query, window, cx));
+            // The view is the find bar's to move from here.
+            self.end_arrival(cx);
             self.find = Some(ThreadFind {
                 input,
                 finder: ThreadFinder::default(),

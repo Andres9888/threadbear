@@ -133,3 +133,31 @@ Feature: Searching inside threads from the sidebar
     Then the thread says it's finding the message
     When the open thread is deleted elsewhere
     Then the thread says the message isn't there any more
+
+  @sidebar.search.inside @said @slow-pages
+  Scenario: The thread's read failing on the way to a message doesn't stop it
+    When I open the thread "Make uploads resume after a crash"
+    And reading the open thread fails once, after the runner restarts
+    And I go to "chunk" in it while it's being read
+    Then the thread is open at a message with "chunk" marked in it
+
+  @sidebar.search.inside @said
+  Scenario: Scrolling away before a long reply is ready leaves the view there
+    When I search the threads for "hinges"
+    And I click "Count the stock" inside threads and scroll to the top straight away
+    Then the view is still at the top once the reply is ready
+
+  @sidebar.search.inside @said
+  Scenario: What comes after a message found at the end is followed
+    When I open "Morning brief" at the end of what was said
+    And its agent goes on for a while
+    Then the view follows it to the end
+
+  @sidebar.search.inside @long-thread
+  Scenario: Reading the thread again lets go of a message it hasn't any more
+    When the thread "A very long thread" is opened at the result of call "c100"
+    Then the work around call "c100" is open and it's marked and on screen
+    And Go to latest takes me to the end of the thread
+    When the runner restarts
+    Then the app is connected again
+    And the thread is at its newest rows, with nothing marked

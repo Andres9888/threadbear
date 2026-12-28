@@ -91,12 +91,14 @@ pub(crate) struct RowsState {
     pub(crate) lifted: HashSet<String>,
     /// Where to go once older pages have brought its row in: the pane is new
     /// each time a thread opens, with only the newest page.
-    pub(crate) pending_place: Option<Place>,
-    /// The message a search opened the thread at, or why it isn't at it
-    /// (thread/found.rs).
-    pub(crate) opened_at: Option<crate::thread::found::OpenedAt>,
-    /// Go to latest is up: the end is out of view of a message opened so.
-    pub(crate) latest_shown: bool,
+    pub(crate) pending_place: Option<ScrollMemory>,
+    /// The next try for an older page that failed.
+    pub(crate) older_retry: Option<Task<()>>,
+    /// The message a search is opening the thread at, the one it got to, and
+    /// one it stopped short of: its seq, the words, and why (thread/found.rs).
+    pub(crate) arrival: Option<crate::thread::found::Arrival>,
+    pub(crate) highlight: Option<crate::thread::found::Highlight>,
+    pub(crate) stopped: Option<(i64, Option<String>, threadbear_core::seek::Stopped)>,
     /// The row just put at the top of the view is to sit a third of the way
     /// down it, a frame from now (`ThreadPane::show_step`).
     pub(crate) lower_top_row: bool,
@@ -121,26 +123,6 @@ pub struct ScrollMemory {
 /// row's id, as where the row is changes when older ones come in.
 pub(crate) fn message_key(row_id: &str) -> String {
     format!("agent-{row_id}")
-}
-
-/// A place in a thread that may be in an older page than the pane has.
-#[derive(Clone, Debug)]
-pub(crate) enum Place {
-    /// Where it was being read.
-    Read(ScrollMemory),
-    /// A message a search found (`ThreadPane::open_at`).
-    Event(crate::thread::found::Sought),
-}
-
-impl Place {
-    /// For a transcript read again, whose older pages all have to come again:
-    /// an event's page count starts over.
-    pub(crate) fn started_over(self) -> Self {
-        match self {
-            Place::Event(sought) => Place::Event(sought.started_over()),
-            read @ Place::Read(_) => read,
-        }
-    }
 }
 
 static SCROLL_MEMORY: LazyLock<Mutex<HashMap<String, ScrollMemory>>> =

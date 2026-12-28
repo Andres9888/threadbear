@@ -1158,7 +1158,6 @@ impl Threadbear {
                         .filter_map(|e| e.as_str().map(str::to_owned))
                         .collect();
                     self.archive_hello();
-                    self.inside_threads_hello(cx);
                     // The runner may have a model to ask now.
                     self.anything_ask_off = false;
                     self.runner_version = hello["runnerVersion"].as_str().unwrap_or("").to_owned();
@@ -1215,6 +1214,8 @@ impl Threadbear {
                     self.load_projects(cx);
                     self.runner_settings_state
                         .on_connected("The runner disconnected before your change was saved.");
+                    // Not with what the connection before said is on.
+                    self.inside_threads_hello(cx);
                     self.load_project_tasks(cx);
                     self.load_runner_settings(cx);
                     self.load_starred_models(cx);
@@ -1543,7 +1544,7 @@ impl Threadbear {
         crate::open_motion::forget_titles(|t| t != id);
         self.kept.forget(id, cx);
         if let Some(pane) = self.pane_for(id, cx) {
-            pane.update(cx, |p, cx| p.thread_gone(cx));
+            pane.update(cx, |p, cx| p.thread_gone(false, cx));
         }
         // Its panel of its own goes with it (`forget`).
         self.close_thread_panel(id, cx);

@@ -131,3 +131,61 @@ When('the open thread is deleted elsewhere', async function (this: ThreadbearWor
   const id = (await this.app.dump()).selection?.id;
   await this.app.do({ cmd: 'mock', method: 'deleteThread', params: { threadId: id } });
 });
+
+const readAt = new WeakMap<object, { id: string; at: number }>();
+
+When('reading the open thread fails once, after the runner restarts', async function (this: ThreadbearWorld) {
+  const d = await this.app.dump();
+  const id = d.selection?.id ?? '';
+  const at = d.transcript.rows.find((r) => r.kind === 'assistant' && r.text?.includes('chunk'))?.seq;
+  assert.ok(id && at, 'a message about chunks');
+  readAt.set(this, { id, at });
+  await this.app.do({ cmd: 'mock', method: 'failEvents', params: { threadId: id, times: 1 } });
+  await this.app.do({ cmd: 'mock', method: 'restart', params: {} });
+  await this.until('the connection to drop', (dump) => dump.connection !== 'connected');
+  await this.until('the app connected again', (dump) => dump.connection === 'connected', 30_000);
+});
+
+When('I go to {string} in it while it\'s being read', async function (this: ThreadbearWorld, words: string) {
+  await this.app.do({ cmd: 'open', ...readAt.get(this), words });
+});
+
+When('I click {string} inside threads and scroll to the top straight away', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" inside threads`, (d) => hit(d, title), 10_000);
+  await this.app.do({ cmd: 'click', title });
+  // Its row is there, and the text in it isn't yet.
+  const deadline = Date.now() + 10_000;
+  while (!(await this.app.dump()).transcript.found) assert.ok(Date.now() < deadline, 'the message never came');
+  await this.app.do({ cmd: 'scroll', to: 'top' });
+});
+
+Then('the view is still at the top once the reply is ready', async function (this: ThreadbearWorld) {
+  await this.until('the words marked', (d) => Boolean(d.transcript.found?.marked.length));
+  await new Promise((done) => setTimeout(done, 1500));
+  const { rows } = (await this.app.dump()).transcript;
+  assert.equal(rows[0]?.onScreen, true, 'the first row on screen');
+});
+
+When('I open {string} at the end of what was said', async function (this: ThreadbearWorld, title: string) {
+  const { id } = await this.open(title);
+  const last = await this.until('its last row', (d) => d.transcript.rows.at(-1));
+  await this.app.do({ cmd: 'open', id, at: last.seq });
+  await this.until('it found', (d) => d.transcript.found?.row === last.id);
+  await new Promise((done) => setTimeout(done, 500));
+  assert.equal((await this.app.dump()).transcript.atBottom, true);
+});
+
+When('its agent goes on for a while', async function (this: ThreadbearWorld) {
+  const { selection, transcript } = await this.app.dump();
+  const text = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of what came next.`).join('\n\n');
+  await this.app.do({ cmd: 'mock', method: 'stream', params: { threadId: selection?.id, text, hz: 120 } });
+  await this.until('the turn to end', (d) => d.transcript.rows.length > transcript.rows.length && d.transcript.rows.at(-1)?.kind === 'footer', 30_000);
+});
+
+Then('the view follows it to the end', async function (this: ThreadbearWorld) {
+  await this.until('the end, with the message out of view', (d) => d.transcript.atBottom && !d.transcript.rows.find((r) => r.id === d.transcript.found?.row)?.onScreen);
+});
+
+Then('the thread is at its newest rows, with nothing marked', async function (this: ThreadbearWorld) {
+  await this.until('nothing marked, at the end', (d) => d.transcript.state === 'loaded' && !d.transcript.found && d.transcript.atBottom);
+});
