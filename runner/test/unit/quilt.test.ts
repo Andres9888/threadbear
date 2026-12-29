@@ -167,7 +167,7 @@ test("quilt: runner.json's old switch still turns it off, and only a plain false
   assert.equal(quiltSwitchedOff(home), true);
 });
 
-test('quilt: off, as on a cloud box, it answers only that and records nothing', async () => {
+test('quilt: when switched off, it answers only that and records nothing', async () => {
   const s = setup({ on: false, threads: many(100, local(3)), idle: 9e9 });
   assert.deepEqual(s.m['quilt.get']!({ threads: 5000 }), { on: false });
   assert.deepEqual(s.m['quilt.shown']!({ ids: [T('threads-100')] }), { on: false });
@@ -396,9 +396,9 @@ test('quilt: something going wrong in it never reaches the runner', async () => 
 
 const SECOND = ['council', 'schedules-100', 'two-computers', 'moved', 'shared', 'tasks-100', 'long-turn', 'at-once-10', 'messages-100', 'merged', 'dawn', 'day-off', 'revived', 'year', 'lab-review', 'threads-25000'];
 const said = (text = 'x', more: object = {}) => ({ type: 'user.message', text, images: [], ...more });
-const elsewhere = (createdAt: number, more: object = {}, box?: object) => ({
+const elsewhere = (createdAt: number, more: object = {}) => ({
   method: 'remoteThreads.updated',
-  params: { runners: [{ id: 'r', name: 'Bruce', online: true, lastSeenAt: '', ...(box ? { box } : {}) }], threads: [{ threadId: 'far', runnerId: 'r', createdAt: new Date(createdAt).toISOString(), ...more }] },
+  params: { runners: [{ id: 'r', name: 'Bruce', online: true, lastSeenAt: '' }], threads: [{ threadId: 'far', runnerId: 'r', createdAt: new Date(createdAt).toISOString(), ...more }] },
 });
 
 test('quilt: the second one starts empty, whatever the history already covers', () => {
@@ -534,7 +534,6 @@ test('quilt: threads started on two computers in a day', () => {
   };
   assert.equal(look(elsewhere(NOW - 1000)), false, 'before it opened');
   assert.equal(look(elsewhere(NOW + 1000, { startedBy: { kind: 'schedule', label: 'x' } })), false);
-  assert.equal(look(elsewhere(NOW + 1000, {}, { state: 'started' })), false, 'a cloud box');
   assert.equal(look(elsewhere(NOW + 1000)), true);
   const away = setup();
   away.get();

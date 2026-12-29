@@ -10,7 +10,7 @@
 //     are earned here as they happen.
 // There are two quilts of 16. The second counts from the day it's first worked
 // out (Ledger.second), so it starts empty however long the history is.
-// Everything is a no-op where it's off (a cloud box), and nothing here may
+// Everything is a no-op where it is switched off, and nothing here may
 // throw into the runner: it's called from the middle of its work.
 import fs from 'node:fs';
 import type { Clock, TimerHandle } from './clock.ts';
@@ -218,7 +218,7 @@ export type QuiltDeps = {
   file: string;
   clock: Clock;
   log: Logger;
-  // False on a cloud box, which has no one at it, and where it's switched off.
+  // False when disabled in runner.json.
   on: boolean;
   threads: () => readonly QuiltThread[];
   eventsFile: (threadId: string) => string;
@@ -399,8 +399,7 @@ export class Quilt {
     if (changed) this.tell(answer);
   }
 
-  // Threads the user started today on another of their computers, which a
-  // cloud box isn't.
+  // Threads the user started today on another of their computers.
   private lookElsewhere(remote: RemoteThreads): void {
     const second = this.ledger?.second;
     const now = this.deps.clock.now();
@@ -408,8 +407,7 @@ export class Quilt {
     if (!second || this.elsewhere === today || !this.isLive()) return;
     const midnight = new Date(new Date(now).setHours(0, 0, 0, 0)).toISOString();
     const from = midnight > second.since ? midnight : second.since;
-    const boxes = new Set(remote.runners.filter((r) => r.box).map((r) => r.id));
-    if (!remote.threads.some((t) => t.createdAt >= from && !t.startedBy && !boxes.has(t.runnerId))) return;
+    if (!remote.threads.some((t) => t.createdAt >= from && !t.startedBy)) return;
     this.elsewhere = today;
     this.noteActive();
     this.workSoon();
