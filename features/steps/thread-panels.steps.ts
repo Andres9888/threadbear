@@ -14,10 +14,17 @@ Then('the Threads panel is showing', async function (this: ThreadbearWorld) {
   await this.until('the Threads panel on screen', (d) => d.threadsShowing === true);
 });
 
-When('I turn on Hide the left bar until hover', async function (this: ThreadbearWorld) {
+When('I enable left-edge Threads hover in Settings', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'settings', tab: 'appearance' });
+  await this.app.do({ cmd: 'settings', search: 'Reveal Threads on hover' });
+  await this.app.do({ cmd: 'click', settings: true, tip: 'Temporarily show the hidden Threads panel when you hover at the left edge' });
+  await this.app.do({ cmd: 'settings', close: true });
+});
+
+When(/^I (?:hide the left bar until hover in Settings|turn on Hide the left bar until hover)$/, async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'settings', tab: 'appearance' });
   await this.app.do({ cmd: 'settings', search: 'Hide the left bar until hover' });
-  await this.app.do({ cmd: 'click', settings: true, tip: "Hide the bar of icons on the left until the pointer is at the window's left edge" });
+  await this.app.do({ cmd: 'click', settings: true, tip: 'Hide the left bar of icons until you hover at the left edge' });
   await this.app.do({ cmd: 'settings', close: true });
 });
 
@@ -29,10 +36,14 @@ Then(/^the left bar is (showing|hidden)$/, async function (this: ThreadbearWorld
   await this.until(`the left bar ${state}`, (d) => d.leftBarShowing === (state === 'showing'));
 });
 
-Then('the left bar stays out', async function (this: ThreadbearWorld) {
+Then(/^the left bar stays (?:out|showing)$/, async function (this: ThreadbearWorld) {
   // Long enough for the last move to have put it away.
   await sleep(500);
   assert.equal((await this.app.dump()).leftBarShowing, true);
+});
+
+Then('the Threads hover preview is {word}', async function (this: ThreadbearWorld, state: string) {
+  await this.until(`Threads hover preview ${state}`, (d) => d.threadsHoverShowing === (state === 'showing'));
 });
 
 async function threadId(world: ThreadbearWorld, title: string): Promise<string> {

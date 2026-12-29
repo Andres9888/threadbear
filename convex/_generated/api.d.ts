@@ -31,7 +31,6 @@ import type * as commandStates from "../commandStates.js";
 import type * as crons from "../crons.js";
 import type * as devices from "../devices.js";
 import type * as drawPreview from "../drawPreview.js";
-import type * as githubApp from "../githubApp.js";
 import type * as http from "../http.js";
 import type * as httpJson from "../httpJson.js";
 import type * as lib from "../lib.js";
@@ -107,7 +106,6 @@ declare const fullApi: ApiFromModules<{
   crons: typeof crons;
   devices: typeof devices;
   drawPreview: typeof drawPreview;
-  githubApp: typeof githubApp;
   http: typeof http;
   httpJson: typeof httpJson;
   lib: typeof lib;
