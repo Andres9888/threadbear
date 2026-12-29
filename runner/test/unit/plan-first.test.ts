@@ -118,7 +118,7 @@ test('a plan approval refused by a held message keeps its card up', async () => 
   const session = s as unknown as { unstarted?: () => string[] };
   session.unstarted = () => [turn.turnId];
   const req = h.events(id).find((e) => e.type === 'approval.requested');
-  assert.throws(() => h.runner.respondApproval({ threadId: id, approvalId: req.approvalId, decision: 'allow' }), /hasn't read a message/);
+  assert.throws(() => h.runner.respondApproval({ threadId: id, approvalId: req.approvalId, decision: 'allow' }), /hasn't started on a message/);
   assert.ok(st.rt.approvals.has(req.approvalId), 'the card is still pending');
   assert.ok(!h.events(id).some((e) => e.type === 'approval.resolved'));
   assert.equal(h.runner.get(id).permissionMode, 'plan');

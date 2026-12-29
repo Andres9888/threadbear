@@ -2020,28 +2020,24 @@ impl Composer {
                     }),
                 )
             }
-            None => self
-                .card
-                .source_seq
-                .filter(|_| self.can_carry_on(cx))
-                .map(|source| {
-                    let (this, text) = (this.clone(), text.to_owned());
-                    follow_up_button(
-                        "thread",
-                        index,
-                        "square.and.pencil",
-                        "Start it in a new thread",
-                        false,
-                        cx,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        this.update(cx, |c, cx| {
-                            c.carry_on_follow_up(index, text.clone(), source, cx)
-                        })
-                        .ok();
+            None => self.card.source_seq.map(|source| {
+                let (this, text) = (this.clone(), text.to_owned());
+                follow_up_button(
+                    "thread",
+                    index,
+                    "square.and.pencil",
+                    "Start it in a new thread",
+                    false,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    this.update(cx, |c, cx| {
+                        c.carry_on_follow_up(index, text.clone(), source, cx)
                     })
-                }),
+                    .ok();
+                })
+            }),
         };
         let task = save.map(|(app, thread_id)| {
             let text = text.to_owned();
