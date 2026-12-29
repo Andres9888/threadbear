@@ -812,6 +812,34 @@ pub struct BackgroundTask {
     pub description: String,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub finished: bool,
+    /// Absent when the runner can't tell, or says something this app doesn't
+    /// know.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub state: Option<BackgroundState>,
+}
+
+/// What a job left running is really doing, and since when
+/// (docs/protocol/types.md, `BackgroundState`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BackgroundState {
+    pub is: JobIs,
+    since: String,
+}
+
+impl BackgroundState {
+    pub fn since_ms(&self) -> Option<i64> {
+        parse_ms(&self.since)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum JobIs {
+    /// In line for a machine, or to land.
+    Queued,
+    Working,
+    /// Half an hour with no output and nothing computed.
+    Quiet,
 }
 
 /// How the Inbox section is ordered, from the sort menu on its heading

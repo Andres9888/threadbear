@@ -278,6 +278,12 @@ public struct MarkSeenGate: Sendable, Equatable {
     private var sentNeedsYou = false
     public init() {}
 
+    /// One that didn't go for want of a connection goes again with the next
+    /// snapshot. One refused doesn't, or it would be sent over and over.
+    public mutating func failed(_ error: any Error) {
+        if case TransportError.network = error { self = MarkSeenGate() }
+    }
+
     public mutating func shouldSend(for thread: PhoneThread?) -> Bool {
         guard let thread, !InboxSections.needsAnswer(thread), thread.wait != .card else {
             sentUnread = false
@@ -310,7 +316,8 @@ public struct MarkSeenGate: Sendable, Equatable {
 
 /// The search at the top of the inbox, as the Mac sidebar's
 /// (ThreadSections.matching): every thread, the put-away ones too, each
-/// section cut down to the matches in its usual order.
+/// section cut down to the matches by name in its usual order, then the
+/// threads found by what was said in them (`inside`).
 public struct ThreadSearch: Sendable, Equatable {
     public var starred: [PhoneThread] = []
     public var inbox: [PhoneThread] = []
@@ -319,39 +326,68 @@ public struct ThreadSearch: Sendable, Equatable {
     /// has them (`InboxSections.hibernating`).
     public var hibernating: [PhoneThread] = []
     public var archived: [PhoneThread] = []
+    /// "Inside threads", the last section: what phone:search found that
+    /// doesn't match by name.
+    public var inside: [FoundThread] = []
 
-    /// `olderArchived` is what phone:search found: matched by Convex on
-    /// whole words, so kept as it comes. One the phone has stays in its own
-    /// section, as a word said in one of its messages (backend API 74)
-    /// finds it there too; the rest go after the archived threads the phone
-    /// has, as ones past the den's newest 100.
-    public init(_ query: String, sections: InboxSections, hibernating: [PhoneThread], archived: [PhoneThread],
-                olderArchived: [PhoneThread] = [], wakes: [String: PhoneSchedule] = [:]) {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let found = Set(olderArchived.map(\.threadId))
+    /// `found` is what phone:search answered, best first. A thread in it that
+    /// no list here has goes after the others of its own section if it
+    /// matches by name, so nothing in that section moves; `unsettled` ones
+    /// (`ThreadAsk.unsettled`) wait for a fresh answer. The rest are `inside`.
+    /// `others`: rows the phone has that no section shows, such as one on its
+    /// way to the archive, which keeps its place there.
+    public init(_ query: SearchQuery, sections: InboxSections, hibernating: [PhoneThread], archived: [PhoneThread], others: [PhoneThread] = [],
+                found: [FoundThread] = [], unsettled: Set<String> = [], now: Date, wakes: [String: PhoneSchedule] = [:]) {
+        // The lists' own rows, which are newer than the answer's.
+        var rows: [String: PhoneThread] = [:]
         // A thread can sit in two lists for a moment while the runner moves
         // it (snoozed but not yet out of the inbox view): show it once.
-        var seen = Set<String>()
         let keep: ([PhoneThread]) -> [PhoneThread] = { threads in
-            threads.filter { (Self.matches($0, query) || found.contains($0.threadId)) && seen.insert($0.threadId).inserted }
+            threads.filter {
+                guard rows[$0.threadId] == nil else { return false }
+                rows[$0.threadId] = $0
+                return query.matches($0)
+            }
         }
         starred = keep(sections.starred)
         inbox = keep(sections.inbox)
         running = keep(sections.running)
         self.hibernating = InboxSections.hibernating(scheduled: keep(sections.scheduled), snoozed: keep(hibernating), wakes: wakes)
-        self.archived = keep(archived) + olderArchived.filter { seen.insert($0.threadId).inserted }
+        self.archived = keep(archived)
+        _ = keep(others)
+        for thread in found.map(\.thread) where rows[thread.threadId] == nil && !unsettled.contains(thread.threadId) {
+            rows[thread.threadId] = thread
+            guard query.matches(thread) else { continue }
+            switch InboxSections.section(thread, now: now, wakes: wakes) {
+            case .starred: starred.append(thread)
+            case .inbox: inbox.append(thread)
+            case .running: running.append(thread)
+            case .hibernating: self.hibernating.append(thread)
+            case .archived: self.archived.append(thread)
+            }
+        }
+        inside = Self.inside(found.compactMap { hit in rows[hit.thread.threadId].map { FoundThread($0, hit: hit.hit) } }, query)
     }
 
-    /// Part of the title or the last reply, as on the Mac, the librarian's
-    /// search words ("dentist" for a wisdom tooth appointment), or the
-    /// project or folder, which on the phone's narrow rows is often all you
-    /// can remember a thread by.
-    public static func matches(_ thread: PhoneThread, _ query: String) -> Bool {
-        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-        return [thread.title, thread.preview, thread.placeText, thread.keywords ?? ""].contains { $0.range(of: query, options: options) != nil }
+    /// First the threads whose line has every word searched for, as the
+    /// search also finds a message with only one of them and can put it
+    /// higher; then the other lines. Ones with no line go last: the search
+    /// doesn't say why it found them (an older backend, or a name with only
+    /// some of the words). With several words and a line that has them all,
+    /// those are left out: they crowd out the ones he means. Within each the
+    /// answer's order is kept, whatever happens in the threads.
+    private static func inside(_ found: [FoundThread], _ query: SearchQuery) -> [FoundThread] {
+        var every: [FoundThread] = [], some: [FoundThread] = [], unsaid: [FoundThread] = []
+        for one in found where !query.matches(one.thread) {
+            guard let hit = one.hit else { unsaid.append(one); continue }
+            if query.words.areIn(hit.line) { every.append(one) } else { some.append(one) }
+        }
+        return every + some + (!every.isEmpty && query.words.words.count > 1 ? [] : unsaid)
     }
 
-    public var isEmpty: Bool { starred.isEmpty && inbox.isEmpty && running.isEmpty && hibernating.isEmpty && archived.isEmpty }
+    public var isEmpty: Bool {
+        starred.isEmpty && inbox.isEmpty && running.isEmpty && hibernating.isEmpty && archived.isEmpty && inside.isEmpty
+    }
 }
 
 /// What a row says at its right: the status while it means something, else

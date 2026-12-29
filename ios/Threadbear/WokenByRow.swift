@@ -11,6 +11,7 @@ struct WokenByRow: View {
     /// Its agent (Codex) only starts on it once Mike writes.
     let unread: Bool
     @Environment(\.threadLink) private var threadLink
+    @Environment(\.foundWords) private var found
 
     var body: some View {
         if let by = WokenBy(message.reply) {
@@ -23,8 +24,8 @@ struct WokenByRow: View {
                             Text(NotePill.time(WokenBy.time(message.reply?.at) ?? message.at)).font(.caption).foregroundStyle(.secondary)
                         }
                         // Verbatim: a stranger's words are never Markdown.
-                        if let subject = by.subject { Text(verbatim: subject).fontWeight(.semibold) }
-                        if let text = by.text { Text(verbatim: text) }
+                        if let subject = by.subject { Text(subject, marking: found).fontWeight(.semibold) }
+                        if let text = by.text { Text(text, marking: found).foundLine(found?.part(of: text)) }
                         if by.subject == nil, by.text == nil { Text(WokenBy.noWords).foregroundStyle(.secondary) }
                     }
                     .textSelection(.enabled)

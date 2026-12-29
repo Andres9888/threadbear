@@ -105,7 +105,8 @@ class ThreadExtras(private val model: AppModel, @Suppress("UNUSED_PARAMETER") co
             try {
                 val command = b.slashCommands(threadId)
                 val status = withTimeoutOrNull(20_000) {
-                    b.command(command).first { it == null || it.state == CommandState.DONE || it.state == CommandState.FAILED }
+                    // The connection can have been made afresh while it was sent.
+                    (backend() ?: b).command(command).first { it == null || it.state == CommandState.DONE || it.state == CommandState.FAILED }
                 }
                 when {
                     status?.state == CommandState.FAILED -> slashProblem.update { it + (threadId to "Couldn't get its commands: ${status.note ?: "the runner couldn't list them."}") }

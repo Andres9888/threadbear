@@ -184,7 +184,7 @@ test('one that never answers as it starts is ended soon, so another can start', 
   index.send = async (ask, ms) => {
     if (hung) return send(ask, ms);
     hung = true;
-    void send(ask, ms);
+    send(ask, ms).catch(() => {}); // given up on with the hang, when the machine is too slow to answer it first
     return send({ kind: 'hang' }, 50);
   };
   try {

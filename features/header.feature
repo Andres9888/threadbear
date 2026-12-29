@@ -77,6 +77,17 @@ Feature: The thread's bar, banners and notes
     And I make a share link for the open thread
     Then the share popover says the thread is shared with a link
 
+  @header.share
+  Scenario: Sharing a thread without its pictures
+    When I open the thread "Morning brief"
+    And I click the share button
+    And I click "Anyone with the link" in the share popover
+    Then the share popover says its pictures are included
+    When I click "Leave this thread's pictures off the page and the link's preview" in the share popover
+    Then the share popover says its pictures are left out
+    When I click "Put this thread's pictures on the page and the link's preview" in the share popover
+    Then the share popover says its pictures are included
+
   # The relay answers Share for another Mac's thread, and its reply names no
   # runner: stored as it came, the thread turned into one of this Mac's
   # ("Thread not found" on every send), and that Mac's next list, which says
@@ -206,6 +217,28 @@ Feature: The thread's bar, banners and notes
     And I press ⌘Z
     Then the "Inbox" section lists "Morning brief"
     And the open thread is "Morning brief"
+
+  # A hibernating thread has no row to open next, so archiving it leaves the
+  # new thread page, and the key still has to reach the archive.
+  @toast.archived @linux-pending @windows-pending
+  Scenario: ⌘Z brings back a hibernating thread archived while it was open
+    When I hibernate the thread "Morning brief" for 2 hours
+    And I open the thread "Morning brief"
+    And I archive the open thread
+    Then the "Archived" section lists "Morning brief"
+    When I press ⌘Z
+    Then the "Hibernating" section lists "Morning brief"
+    And the open thread is "Morning brief"
+
+  @toast.archived @linux-pending @windows-pending
+  Scenario: ⌘Z brings it back with a new thread half written too
+    When I start a new thread
+    And I type "half a thought" in the composer, replacing what's there
+    And I hibernate the thread "Morning brief" for 2 hours
+    And I open the thread "Morning brief"
+    And I archive the open thread
+    And I press ⌘Z
+    Then the "Hibernating" section lists "Morning brief"
 
   @toast.archived @linux-pending @windows-pending
   Scenario: ⌘Z brings archived threads back newest first

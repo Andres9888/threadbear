@@ -17,6 +17,7 @@ import { ErrorCode, RpcError } from './protocol.ts';
 import { LIVE_MIN_MS, PLUGIN_NAMESPACE, PLUGIN_SCHEMA_V1, SCRIPT_RE, afterWhat, commandsOf, namesOwnFile, needsProject, newReach, parsePluginUi, portIsRead, shownLine, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
 import { listingUrl, type Listing } from './plugin-listing.ts';
 import { readPluginPage, type PluginPage } from './plugin-page.ts';
+import { pluginRepo, type PluginRepo } from './plugin-repo.ts';
 import { mainProject, projectHas } from './plugin-projects.ts';
 import { readSuggestions, type Suggestion } from './plugin-suggestions.ts';
 
@@ -154,6 +155,8 @@ export type SuggestedPlugin = {
   /** As in PluginView: it can't be on everywhere. */
   needsProject?: true;
   page?: PluginPage;
+  /** Where its folder was cloned from (plugin-repo.ts). Never what it says of itself. */
+  repoAt?: PluginRepo;
   digest?: string;
   problem?: string;
 };
@@ -188,6 +191,8 @@ export type PluginView = {
   fullWhy?: string[];
   adds?: PluginAdds[];
   page?: PluginPage;
+  /** As in SuggestedPlugin. */
+  repoAt?: PluginRepo;
   uiProblem?: string;
   reach?: PluginReach[];
   more?: PluginReach[];
@@ -881,7 +886,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
           uiFrom.push([rel, 'bytes' in file ? crypto.createHash('sha256').update(file.bytes).digest('hex') : 'unread']);
           return file;
         });
-  const { page, problems: pageProblems } = readPluginPage(section, ui, (rel) => readPluginFile(rootReal, rel));
+  const { page, problems: pageProblems } = readPluginPage(section, ui, (rel) => readPluginFile(rootReal, rel), (rel) => (isPluginPath(rel) ? path.join(rootReal, ...rel.split('/')) : undefined));
   // Whether or not anything in them can be used: a server left out today (its
   // program isn't installed) could start tomorrow.
   const has = (name: string) => lookAt(path.join(rootReal, name)) !== 'none';
@@ -1207,8 +1212,9 @@ function readBounded(real: string, max: number): Buffer {
 // capitals), as which script runs is looked up by name among the files that
 // were hashed (uiRun).
 const PLUGIN_FILE_MAX = 1024 * 1024;
+const isPluginPath = (rel: string): boolean => !path.isAbsolute(rel) && !rel.includes('\\') && !rel.includes('\0') && !rel.split('/').some((p) => !p || p === '.' || p === '..' || skipped(p));
 export function readPluginFile(rootReal: string, rel: string): { bytes: Buffer } | { error: string } {
-  if (path.isAbsolute(rel) || rel.includes('\\') || rel.includes('\0') || rel.split('/').some((p) => !p || p === '.' || p === '..' || skipped(p))) return { error: "isn't a path in the plugin" };
+  if (!isPluginPath(rel)) return { error: "isn't a path in the plugin" };
   const real = resolveContained(rootReal, rel, true);
   if (!real) return { error: "isn't in the plugin" };
   try {
@@ -1380,6 +1386,8 @@ export class AgentPluginsStore {
   private uiRuns = new Map<string, { run: LoadedPlugin; scripts: Map<string, string> }>();
   private readonly still = new Map<string, { digest?: string; at: number }>();
   private lookedAt = -Infinity;
+  // The ones whose folder isn't there now.
+  private readonly away = new Set<string>();
   private suggestedCache?: { at: number; list: SuggestedPlugin[] };
   private readonly readProblems = new Map<string, string>();
 
@@ -1629,6 +1637,7 @@ export class AgentPluginsStore {
     const waits = !broken && (unseen || (mine && !held && (half || (differs && (!loaded.uiOnly || mine.full || !this.fits(mine, loaded))))));
     const readProblem = this.readProblems.get(entry.id);
     const version = loaded.version ? { version: loaded.version } : {};
+    const repoAt = entry.from ? undefined : pluginRepo(entry.dir);
     const from = entry.from && { listing: entry.from.listing, by: entry.from.repo.split('/')[0]!, url: listingUrl(entry.from), ...this.deps.directory?.standing(entry.from) };
     const blocked = this.blocked(entry);
     // A folder that can't be read now says nothing of the version you have.
@@ -1639,6 +1648,7 @@ export class AgentPluginsStore {
       ...(limited ? {} : { fullWhy: fullWhy(loaded) }),
       adds: ui ? addsOf(ui) : [],
       ...(loaded.page ? { page: loaded.page } : {}),
+      ...(repoAt ? { repoAt } : {}),
       ...(uiProblem ? { uiProblem } : {}),
       reach: ui?.reach ?? [],
       ...(more.length ? { more } : {}),
@@ -1699,6 +1709,7 @@ export class AgentPluginsStore {
   describe(s: Suggestion, shared = false): SuggestedPlugin {
     const loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true });
     const ui = loaded.ui;
+    const repoAt = shared ? undefined : pluginRepo(s.dir);
     const everywhere = s.everywhere && ui && needsProject(ui) ? `${EACH_PROJECT} Name the projects it's for.` : undefined;
     const problem = loaded.errors[0] ?? loaded.trustError ?? ui?.problem ?? this.ownFileProblem(loaded, s.dir, shared) ?? everywhere ?? (shared ? notShareable(loaded) : undefined);
     return {
@@ -1713,6 +1724,7 @@ export class AgentPluginsStore {
       reach: ui?.reach ?? [],
       ...(ui && needsProject(ui) ? { needsProject: true as const } : {}),
       ...(loaded.page ? { page: loaded.page } : {}),
+      ...(repoAt ? { repoAt } : {}),
       ...(loaded.digest ? { digest: loaded.digest } : {}),
       ...(problem ? { problem } : {}),
     };
@@ -1758,14 +1770,15 @@ export class AgentPluginsStore {
 
   /**
    * Every plugin that may show things now: turned on, at the version you
-   * allowed (never the folder), within what you allowed.
+   * allowed (never the folder), within what you allowed, while its folder is
+   * still there.
    */
   activeUi(): ActivePluginUi[] {
     if (!this.uiOn()) return [];
     this.look();
     const out: ActivePluginUi[] = [];
     for (const entry of this.stored) {
-      if (!entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry)) continue;
+      if (!entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry) || !this.folderThere(entry)) continue;
       const kept = this.uiRun(entry);
       if (!kept?.run.ui || !this.fits(entry.ui, kept.run)) continue;
       out.push({ id: entry.id, name: kept.run.name ?? entry.id, dir: entry.dir, digest: entry.trustedDigest, root: this.snapshotDir(entry.trustedDigest), ...(entry.from ? { shared: true as const, kept: this.kept } : { kept: [this.snapshotDir(entry.trustedDigest)] }), ui: kept.run.ui, scripts: kept.scripts, projects: entry.ui.projects, everywhere: entry.ui.everywhere ?? false });
@@ -1773,10 +1786,18 @@ export class AgentPluginsStore {
     return out;
   }
 
+  // A plugin whose folder was deleted, or whose repo took it out, stops: the
+  // copy kept is what runs, not a reason to run. It's as you left it if the
+  // folder comes back (a branch from before the repo had it). By its
+  // plugin.json, as git leaves a folder that has a file it never knew.
+  private folderThere(entry: StoredPlugin): boolean {
+    return fs.existsSync(path.join(entry.dir, 'plugin.json'));
+  }
+
   /** Whether `id` is still on at `digest`, for the moment before something of it runs. `picked`: in a project you picked, not only by being on everywhere. */
   stillOn(id: string, digest: string, cwd: string, picked = false): boolean {
     const entry = this.stored.find((p) => p.id === id);
-    return Boolean(this.uiOn() && entry?.enabled && entry.ui && entry.trustedDigest === digest && !this.blocked(entry) && ((entry.ui.everywhere && !picked) || projectHas(entry.ui.projects, cwd)));
+    return Boolean(this.uiOn() && entry?.enabled && entry.ui && entry.trustedDigest === digest && !this.blocked(entry) && this.folderThere(entry) && ((entry.ui.everywhere && !picked) || projectHas(entry.ui.projects, cwd)));
   }
 
   // Lets a Limited plugin's newer version in by itself, when it reaches
@@ -1787,7 +1808,14 @@ export class AgentPluginsStore {
     this.lookedAt = now;
     let changed = false;
     let went = false;
+    let moved = false;
     for (const entry of this.stored) {
+      const there = this.folderThere(entry);
+      if (there === this.away.has(entry.id)) {
+        if (there) this.away.delete(entry.id);
+        else this.away.add(entry.id);
+        moved ||= entry.enabled && entry.ui !== undefined;
+      }
       // A Full access one never goes in by itself, and can be big: it's read
       // when a session starts or you reload, as ever.
       if (!entry.ui || !entry.enabled || entry.ui.full) continue;
@@ -1828,6 +1856,8 @@ export class AgentPluginsStore {
         this.deps.log.warn("agent-plugins: couldn't save that a newer version went in, so it didn't", { error: (e as Error).message });
       }
     } else if (changed) this.deps.publish?.(this.list());
+    // Threads hear of one that's gone or back, with nothing else to tell them.
+    if (moved && !went) this.deps.uiChanged?.();
   }
 
   private goTo(entry: StoredPlugin, digest: string, version: string | undefined, how: StoredVersion['how'], files: string | undefined): void {
@@ -2406,6 +2436,7 @@ function whatItDoes(c: PluginContribution): string {
   if (c.kind === 'afterTurn') return c.run ? `runs ${afterWhat(c)}` : '';
   const often = c.read?.live ? `at most every ${every(Math.max(LIVE_MIN_MS, c.read.cacheMs))}` : undefined;
   let does = '';
+  if (c.server) return 'shows a page from this computer, with a button that starts and stops it';
   if (c.url !== undefined && portIsRead(c.url)) return `shows a page from this computer, and looks for it ${often ?? 'as it opens'}`;
   if (c.url !== undefined) does = `${c.kind === 'panel' ? 'shows' : 'opens'} ${new URL(c.url).host}`;
   else if (c.prompt !== undefined) does = 'sends a message';

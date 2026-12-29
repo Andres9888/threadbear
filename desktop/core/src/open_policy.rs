@@ -2070,14 +2070,13 @@ fn open_without_waiting(real: &Path) -> std::io::Result<std::fs::File> {
     options.open(real)
 }
 
-/// What the error bar says for a link `link_kind` refused. One with a
-/// character that shows as nothing reads as a plain path or address, so the
-/// refusal says why and shows where it sits (`[U+200C]`); the link is still
-/// never cleaned and opened.
+/// What the error bar says for a link `link_kind` refused. One with a hidden
+/// character reads as a plain path or address, so it's marked where it sits
+/// (`[U+200C]`). It's never cleaned and opened.
 pub fn link_refusal(url: &str, limit: usize) -> String {
-    if hides_text(url) {
+    if hides_in_name(url) {
         format!(
-            "Threadbear didn't open that link: it has a hidden character in it. {}",
+            "Threadbear didn't open that link, as it has a hidden character in it: {}",
             shown(&visible(url), limit)
         )
     } else {
@@ -2111,6 +2110,45 @@ pub fn link_question(url: &str, app: &str) -> Question {
     }
 }
 
+/// A link clicked in a local page shown in the app, if it may be asked about:
+/// a web address its question can show whole, as a link that asks is held to
+/// (`MAX_ASK_LINK`, printable ASCII, which is how Chromium gives one). A page's
+/// script may write a link as it's clicked, so what it says is never taken as
+/// what it opens, and one with a user in it (`https://netflix.com@evil.example`)
+/// is refused: it reads as another site's.
+pub fn page_link(url: &str) -> Option<String> {
+    if url.len() > MAX_ASK_LINK || !url.bytes().all(|b| (b'!'..=b'~').contains(&b)) {
+        return None;
+    }
+    let LinkKind::Web(web) = link_kind(url) else {
+        return None;
+    };
+    let authority = page_link_authority(&web);
+    (!authority.is_empty() && !authority.contains(['@', '\\'])).then_some(web)
+}
+
+/// `https://a.b:8443/x` is on `a.b:8443`. A browser ends it at a backslash and
+/// the Mac doesn't, so `page_link` refuses one with a backslash in it rather
+/// than name a site one of them wouldn't open.
+fn page_link_authority(web: &str) -> &str {
+    web.split_once("://")
+        .map_or("", |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+}
+
+/// Asked before a link from a local page opens (`page_link`): the page could
+/// have put anything it holds in the address, so all of it is shown.
+pub fn page_link_question(web: &str) -> Question {
+    Question {
+        title: format!("Open {}?", page_link_authority(web)),
+        detail: format!("This page wants to open:\n\n{web}"),
+        yes: "Open Link".to_owned(),
+        always: None,
+    }
+}
+
 /// `link_question`, for the app the system would start: one that isn't
 /// installed where apps go (a bundle in a project folder that claimed the
 /// link's scheme, which Launch Services registers on sight) is named with
@@ -2137,20 +2175,54 @@ pub fn is_own_scheme(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn refusal_names_a_hidden_character_and_shows_where_it_is() {
-        // An agent's link with a zero-width non-joiner before the path
-        // (20 Dec 2026): it read as a plain path, so a bare "couldn't open"
-        // looked like a wrong refusal.
+    fn a_pages_link_is_asked_about_with_its_whole_address() {
+        let web = "https://www.netflix.com/title/80049832?a=1#b";
+        assert_eq!(page_link(web).as_deref(), Some(web));
+        let q = page_link_question(web);
+        assert_eq!(q.title, "Open www.netflix.com?");
+        assert!(q.detail.ends_with(web) && q.always.is_none());
+        assert_eq!(
+            page_link_question("http://localhost:3000/x").title,
+            "Open localhost:3000?"
+        );
+        let long = format!("https://example.com/{}", "a".repeat(MAX_ASK_LINK));
+        for refused in [
+            // Reads as Netflix's, and isn't.
+            "https://www.netflix.com@evil.example/title/1",
+            "https://user:pass@evil.example/",
+            "https://www.netflix.com\\@evil.example/",
+            "https://\\evil.example",
+            // Not all of it could be seen.
+            long.as_str(),
+            "https://example.com/a b",
+            "https://example.com/\u{202E}moc",
+            "https://example.com/\n",
+            // Not web pages.
+            "file:///etc/passwd",
+            "mailto:a@example.com",
+            "javascript:alert(1)",
+            "threadbear://settings",
+            "/etc/passwd",
+            "",
+        ] {
+            assert_eq!(page_link(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_link_shows_its_hidden_character() {
         let said = link_refusal("\u{200C}/Users/a/review.html", 300);
         assert!(said.contains("hidden character"), "{said}");
         assert!(said.contains("[U+200C]/Users/a/review.html"), "{said}");
+        // A blank filler, which only a file's name is refused for.
+        let blank = link_refusal("/Users/a/\u{3164}review.html", 300);
+        assert!(blank.contains("[U+3164]review.html"), "{blank}");
         let plain = link_refusal("http://exa mple.com", 300);
-        assert_eq!(
-            plain,
-            "Threadbear couldn't open that link: http://exa mple.com"
-        );
+        assert!(!plain.contains("hidden"), "{plain}");
     }
+
     #[cfg(unix)]
     #[test]
     fn media_versions_catch_same_length_writes_with_restored_mtime_and_replacements() {

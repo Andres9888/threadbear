@@ -186,7 +186,10 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   result that starts `Not ended: this card hands the user a step`, asking for
   a try if there hasn't been one. A choice, an ask that opens a review, one
   to delete, remove, buy or pay, and one covering a sign-in the turn needs are
-  left out. Called again, it's taken as it is. Nothing reaches the app. It
+  left out. So are, since 27 Dec 2026 (`stepsToTry`), a step that takes a
+  person's hands or voice (unlocking the iPhone, a plug, a captcha, a one-time
+  code, a phone call) and one still unanswered from an earlier card in the
+  thread, which had its note then. Called again, it's taken as it is. Nothing reaches the app. It
   can't tell whether the turn tried, as turns are busy with other work, so it
   asks; and it can't see a hand-over written as plain prose off the card.
 - **A card in plain words.** A card with answers to pick from, or a Done card
@@ -210,7 +213,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   (`turn.completed`, the last ten turns or 10,000 events) that no message
   from Mike answered since (`unansweredItems`: a card answer naming the
   ask, a message with its words, or his pick in a show_options review the
-  ask links to; not the runner's, a schedule's or
+  ask links to; a rule card is left out, as it waits in Librarian and can be
+  settled there; not the runner's, a schedule's or
   another agent's, and nothing an edit cut out; items an earlier note
   already listed before a plain Done turn are dropped unless raised
   again later, as the agent saw them and judged them settled), leaving
@@ -223,9 +227,10 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   run the thread again: a background job or sub-agent of its own still
   going, or a schedule sending to it that isn't paused or finished. Since 22 Dec 2026
   it comes once while there's nothing unanswered to list: not again if a
-  turn it looks back over was told about the same projects and ended plain
-  Done straight after it (`dismissedProjectStep`), as agents sent the same card
-  straight back 9 times in 10. An ask or follow-up left
+  turn it looks back over was told about the same projects and ended with a
+  card of any kind (`toldProjectStep`; until 27 Dec 2026 only one that ended
+  plain Done straight after it), as agents sent the same card straight back
+  19 times in 20. An ask or follow-up left
   unanswered brings it back. Called again, it's taken as it is. Since 20 Nov
   2026: the calendar site's thread said Done twice with its project's state
   saying "Next is Peter's review of the live site" and three follow-ups
@@ -961,7 +966,14 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   (Pictures in a message), and the agent gets it right there; one with
   no chip goes at the end of its answer. Until 1 Nov 2026 an answer
   ended "See picture 1." instead. A box he closes again keeps
-  what's in it until the card is answered, but sends none of it. Words
+  what's in it until the card is answered, but sends none of it. When a
+  later turn's card replaces one with words in a box he hasn't sent, the
+  desktop app moves them to the same question's box on the new card, or to
+  the composer when it isn't asked again (`desktop/core/src/card_carry.rs`),
+  under its question when it would be a `!` or `/` command there. Never once
+  he's replied to that card, on any device. What he sends while the turn that
+  closed it (a schedule's, another thread's) is still running isn't a reply to
+  it, and an ask settled by `asks.ticked` has nothing to move. Words
   or pictures in a box hold up the app's restart onto a new build, as a
   draft does. The runner
   keeps `answers` on the `user.message` and otherwise treats it as a

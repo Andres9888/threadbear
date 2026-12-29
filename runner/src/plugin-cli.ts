@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { repoTop } from './module-scan.ts';
 import { loadAgentPlugin, readPluginFile, PLUGIN_SCHEMA_V1, type LoadedPlugin } from './agent-plugins.ts';
 import { PluginEngine, PluginReadError } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
@@ -68,15 +69,29 @@ export async function read({ git }) {
       color: 'blue',
       about: 'Say what it is for in two or three sentences: what you see, and when you would want it.',
       use: [
-        { icon: 'sidebar.right', text: 'Open Recent work on the right of a thread' },
-        { icon: 'text.bubble', text: 'Click Explain the last commit above the message box' },
+        { text: 'Open **Recent work** on the right of a thread' },
+        { text: 'Click **Explain the last commit** above the message box' },
       ],
+      how: ['Say what it reads or runs, when, and where it shows up.'],
       sample: { recent: { summary: 'Fix the login button', items: [{ title: 'Fix the login button', detail: '3f9a1c22', trailing: '2026-12-21' }, { title: 'Add dark mode', detail: '88d0be41', trailing: '2026-12-20' }] } },
     }),
   );
   fs.writeFileSync(path.join(dir, 'README.md'), `# ${name}\n\nWhat it's for, how to set it up, and what it reads.\n`);
-  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\nThen list it in the .threadbear/plugins.json beside it, or add the folder on Threadbear's Plugins page.`);
+  console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\n${neverSuggested(dir) ?? "Then list it in the .threadbear/plugins.json beside it, or add the folder on Threadbear's Plugins page."}`);
   return 0;
+}
+
+/**
+ * For a plugin in the `.threadbear/plugins` of a folder that's in no git repo:
+ * Threadbear never reads the list there, so the user was told to turn on one
+ * that wasn't on their Plugins page (28 Dec 2026).
+ */
+function neverSuggested(dir: string): string | undefined {
+  const plugins = path.dirname(dir);
+  const project = path.dirname(path.dirname(plugins));
+  if (path.basename(plugins) !== 'plugins' || path.basename(path.dirname(plugins)) !== '.threadbear') return undefined;
+  if (project === os.homedir() || fs.existsSync(path.join(repoTop(project), '.git'))) return undefined;
+  return `${project} isn't in a git repo, so Threadbear won't list this on the Plugins page from there. Move it to ~/.threadbear/plugins/${path.basename(dir)} and list it in ~/.threadbear/plugins.json with "for": ${JSON.stringify(project)}.`;
 }
 
 function problemsOf(p: LoadedPlugin, dir: string): string[] {
@@ -87,6 +102,7 @@ function problemsOf(p: LoadedPlugin, dir: string): string[] {
   // One from before these would show the button all the time, or not the panel, and say nothing of why.
   for (const c of p.ui?.contributions ?? []) {
     const needs = c.off || !c.read ? undefined : c.kind === 'button' ? 'button.read' : c.url !== undefined ? 'panel.url.read' : undefined;
+    if (c.server && !c.needs?.includes('panel.server')) out.push(`${c.title}: list "panel.server" in its needs, for a Threadbear from before that.`);
     if (needs && !c.needs?.includes(needs)) out.push(`${c.title}: list "${needs}" in its needs, for a Threadbear from before that.`);
   }
   for (const words of p.ui ? commandsOf(p.ui) : []) {
@@ -102,6 +118,7 @@ function pageAdvice(p: LoadedPlugin): string[] {
   const out: string[] = [];
   if (!p.page?.about) out.push('Say what it is for: "about" in its page file.');
   if (!p.page?.use) out.push('Say how it is used: "use" in its page file.');
+  if (!p.page?.pictures) out.push('Show it: "pictures" in its page file, one to four screenshots with what each shows.');
   if (p.ui.contributions.some((c) => c.kind === 'panel' && c.read && c.url === undefined && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
   return out;
 }
@@ -120,6 +137,8 @@ function checkPlugin(dir: string, json: boolean): number {
       if (needsProject(p.ui)) console.log("\nIt runs commands by itself, so it's turned on for the projects picked, not every one.");
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
+    const unlisted = neverSuggested(dir);
+    if (unlisted) console.log(`\nWhere it is:\n  ${unlisted}`);
     console.log(problems.length ? `\nTo fix:\n${problems.map((x) => `  ${x}`).join('\n')}` : '\nNothing to fix.');
     if (advice.length) console.log(`\nFor a better page:\n${advice.map((x) => `  ${x}`).join('\n')}`);
   }

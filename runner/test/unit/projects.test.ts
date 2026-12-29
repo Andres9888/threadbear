@@ -1111,7 +1111,22 @@ test('end_turn: the project-step note comes once while nothing is left unanswere
   assert.match(r.text, /"Load the rest of the photos"/);
 });
 
-test('end_turn: a project-step note the agent acted on, or about another project, does not silence the next', async () => {
+test('list_projects finds by words, and leaves out where each is up to when there are many', async () => {
+  const { h, projects, create } = setup();
+  const { thread } = create();
+  const list = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects).find((x) => x.name === 'list_projects')!;
+  const say = async (args: Record<string, unknown>) => ((await list.handler(args as never, {} as never)) as { content: { text: string }[] }).content[0].text;
+  for (let i = 0; i < 13; i++) projects.create({ title: `Garden ${i}`, folders: [], goals: i === 7 ? 'Tomatoes in pots' : '', state: `Up to bed ${i}`, by: 'agent' });
+  const all = await say({});
+  assert.equal(all.split('\n').length, 14);
+  assert.doesNotMatch(all, /Up to bed/);
+  assert.match(all, /query narrows this/);
+  const found = await say({ query: 'TOMATOES garden' });
+  assert.match(found, /^\S+ "Garden 7" · 0 threads · state: Up to bed 7$/);
+  assert.match(await say({ query: 'submarine' }), /No project has all of those words, of 13/);
+});
+
+test('end_turn: a project-step note acted on is not repeated, but one about another project is given', async () => {
   const t = projectStepThread();
   await t.start();
   let r = await t.endTurn({ needs: 'nothing' });
@@ -1120,8 +1135,6 @@ test('end_turn: a project-step note the agent acted on, or about another project
   r = await t.endTurn({ needs: 'you', asks: [{ question: 'Deploy the site now?', options: [{ label: 'Deploy', does: 'Puts it live' }, { label: 'Wait', does: 'Leaves it' }] }] });
   assert.equal(r.error, false, r.text);
   t.nextTurn('Deploy the site now? Deploy');
-  r = await t.endTurn({ needs: 'nothing' });
-  assert.ok(r.text.startsWith(PROJECT_STEP_NUDGE), r.text);
   assert.equal((await t.endTurn({ needs: 'nothing' })).error, false);
   t.nextTurn('thanks');
   assert.equal((await t.endTurn({ needs: 'nothing' })).error, false);
@@ -3093,58 +3106,5 @@ test('with Tasks off, agent subtasks go through the stale sweep as before', asyn
   await tick(8);
   await s.librarian.keepTasks();
   assert.match(prompts.join(' '), /Old child/);
-  s.librarian.stop();
-});
-
-test('a confirmed condition in a completed report surfaces one task without opening a thread', async () => {
-  let store!: ProjectTaskStore;
-  const s = setup({
-    tasks: (_, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, workspace: () => true, readyOn: () => true, publish: () => {}, source: () => undefined, projectExists: () => false })),
-    models: () => reply({}),
-    check: (p) => reply(p.prompt.includes('has moved') ? { ready: true, why: 'Bruce has moved hosts', temporary: false } : { ready: false }),
-  });
-  const t = store.create({ projectId: 'unfiled', title: 'Check the watcher after Bruce moves hosts', by: 'you', list: 'Backlog' });
-  const report = async (text: string) => {
-    s.create('Migration');
-    const session = s.h.adapter.sessions.at(-1)!;
-    session.init();
-    session.text('r1', text);
-    session.result('completed');
-    await tick(5);
-  };
-  await report('Bruce moves hosts next week.');
-  assert.equal(store.forDisplay(t).ready, undefined);
-  await report('Bruce has moved hosts.');
-  const ready = store.forDisplay(t).ready!;
-  assert.equal(ready.why, 'Bruce has moved hosts');
-  assert.equal(ready.inlineThreadId, undefined);
-  assert.deepEqual(store.list(), [t]);
-  assert.equal(s.h.runner.threadRecords().length, 2);
-  store.dismissReady(t.id, ready.id);
-  await report('Bruce has moved hosts.');
-  assert.equal(store.forDisplay(t).ready, undefined);
-  s.librarian.stop();
-});
-
-test('only a fresh owner statement triggers the inline task, with no guess from a plan or private folder', async () => {
-  let store!: ProjectTaskStore;
-  const s = setup({
-    tasks: (_, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, workspace: () => true, readyOn: () => true, publish: () => {}, source: () => undefined, projectExists: () => false })),
-    models: () => reply({}),
-    privateFolder: (cwd) => cwd.includes('private-app'),
-    check: (p) => reply({ ready: p.prompt.includes('on the bus now'), why: 'You just boarded.', temporary: true }),
-  });
-  s.h.runner.crossThreadOn = () => true;
-  const t = store.create({ projectId: 'unfiled', title: 'Message the tea room when on the bus', by: 'you', list: 'Backlog' });
-  s.create('I am on the bus now', s.repo('private-app'));
-  await tick(3);
-  assert.equal(s.checks.length, 0);
-  s.create('I will take the bus later.');
-  await tick(3);
-  assert.equal(store.forDisplay(t).ready, undefined);
-  const { thread } = s.create('I am on the bus now.');
-  await tick(3);
-  assert.equal(store.forDisplay(t).ready?.inlineThreadId, thread.id);
-  assert.equal(s.checks.length, 2);
   s.librarian.stop();
 });

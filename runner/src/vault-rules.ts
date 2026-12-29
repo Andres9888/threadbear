@@ -125,12 +125,12 @@ function sameDir(a: string, b: string): boolean {
 
 /**
  * Whether this runner writes ~/.claude from the vault: the main Mac's own
- * runner, on the real data dir. Never a second runner (a runner key), a box, a
+ * runner, on the real data dir. Never a second runner (a runner key), a
  * dev runner on a data dir of its own or a copy of the real one: they all
  * share the real ~/.claude.
  */
-export function writesGlobalRules(o: { dataDir: string; realDataDir: string; box: boolean; copyOfReal: boolean; secondRunner: boolean }): boolean {
-  return !o.box && !o.copyOfReal && !o.secondRunner && sameDir(o.dataDir, o.realDataDir);
+export function writesGlobalRules(o: { dataDir: string; realDataDir: string; copyOfReal: boolean; secondRunner: boolean }): boolean {
+  return !o.copyOfReal && !o.secondRunner && sameDir(o.dataDir, o.realDataDir);
 }
 
 export type NativeRulesOpts = {
@@ -262,7 +262,7 @@ function vaultRuleTopics(vault: Pick<MemoryVault, 'dir' | 'heal'>): RuleTopic[] 
  * them by path (Claude Code and OpenCode loading the core here, where
  * VaultRules writes ~/.claude/rule-topics/). Asked for a fresh brief and a
  * whole one re-sent mid-session alike, so either way each comes by exactly
- * one route. A runner not writing ~/.claude (another runner, a box, a dev
+ * one route. A runner not writing ~/.claude (another runner, a dev
  * runner) takes the topics from the main Mac's full rules synced to it
  * (`syncedFull`, MemorySync.syncedGlobal) when they hold its RULES.md, else
  * from its own vault; a main runner handing over still gives them.

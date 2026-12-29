@@ -75,13 +75,7 @@ through a patch. That is what the rest of this section holds.
   must be approved in their own repo (below, "The short list of shell").
 - A runner's first start with patch trust (no `patch-trust.json` yet)
   trusts the repos of every thread's folder and every project's, since it
-  was already running them. A virtual runner's box skips this step,
-  including on restore. It has no always-trusted checkout. It keeps
-  approvals in `box-patch-trust.json` and its companion files because
-  older boxes recorded automatic trust for their clones in the original files.
-  In a box, approval covers just the named patch at that path and the
-  hash of its contents and dependencies. A different version waits
-  for approval, even if a Full access agent made the change.
+  was already running them.
 - Carried over: the first start with repo trust (no
   `patch-trust-repos.json`) makes every repo with a patch version trusted
   in `patch-trust.json` a trusted repo, so you see no new asks (not one
@@ -573,7 +567,7 @@ access list's mask is the group bits, so the mode covers it; on anything else
 it's refused. What that script imports isn't checked, so it's held to where
 it is. If the check fails, Walkies' and StashIt's App Store chips (which run
 `node ~/dev/me/poddle/scripts/asc-status.mjs`) hide. Before each run, for
-every patch's live command (Threadbear's own `app-store.ts` and home's
+every patch's live command (home's
 too), that script and what it runs or imports must also be as approved in
 its own repo, by that repo's patch that runs it (Poddle's), or it's
 refused: an agent below Full access working in Poddle could otherwise
@@ -897,7 +891,9 @@ command, the first time an edit asks for it) and the patch's entry in
 Patches has `editsAsk`: which file, the line and command, why, and what to
 change. A patch's or a worktree.json's setup or check doesn't count either: setup runs what's committed, in a new
 worktree, and the check when a land is asked for, so neither runs what an agent
-just wrote until it has got past a step that's asked about. Land itself runs
+just wrote until it has got past a step that's asked about. In Threadbear's own
+checkout, where a changed script is never asked about again, an edit to its
+worktree.json, or to a script its setup, check or teardown names, does ask. Land itself runs
 nothing else from the branch on this Mac: a format command in the branch's
 `.git-blame-ignore-revs` runs only when main's list has the same command,
 paths and config, with config the branch didn't change, and stops the land
@@ -996,3 +992,22 @@ from the trusted running release, materializes committed main in
 `<home>/runner/reinstall/source`, and runs only that snapshot's installer with
 `--stage`. Uncommitted installer or launcher changes in the original checkout
 are not imported by this automatic path.
+
+### Sandboxed threads (taken out)
+
+An experiment from 6 Nov 2026 ran a thread's Claude Code in a Docker
+container when its folder was under one of `runner.json`'s `sandbox:
+{ folders }`. It was taken out on 16 Nov 2026, unfinished and before
+anyone relied on it. What's left fails closed for a copy that had it on:
+a thread in a folder `sandbox.folders` still names, or one whose record
+says it ran shut in one (`confined`), isn't started (`threads.create`
+refuses, and a message to an old one gets a note saying why) rather than
+running on the machine instead; taking `sandbox` out of runner.json says
+that's fine. Such a thread counts as the least access there is, below
+even Ask, so its title and words reach no other thread without a card
+(a quiet-inbox wait), and it gets no lab review (which would run its
+tests on the machine). `threads.create` with `confined: true` (an older runner
+handing over a sandboxed agent's call) is refused. A thread's move still
+says `unconfine: false` for an agent's to an older runner across a
+handover (the phone's path too), and the runner reads `unconfine: false`
+from one as `byAgent`.

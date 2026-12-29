@@ -85,24 +85,6 @@ a task's state, list, priority, due date, projects, tags, title or details
 as `tasks.update` would (projects.md, "Tasks"). These calls require the
 phone token.
 
-## Ready tasks (taskReady experiment, desktop)
-
-With Tasks and Ready tasks on, the local runner can include
-`ready: { id, why, inlineThreadId?, expiresAt }` on a task in `tasks.list`
-and `tasks.updated`. The id names one suggestion. Only the owner's message
-sets inlineThreadId. An agent report surfaces only in Tasks. These are
-local display hints. They never change a task's list, revision, links or
-state and never go through Convex. Ignore unknown fields and expired hints.
-`tasks.update { taskId, dismissReady: id }` dismisses that suggestion alone,
-returning the unchanged task. A stale id is refused. A dismissal survives
-restarts. Editing the condition can make the task eligible again.
-
-The librarian checks new owner messages and completed turns against open
-todo tasks with a condition in their title. A model must confirm that the
-condition holds. Plans and work already completed do not qualify. A chat
-suggestion and its Tasks entry refer to one match. Opening an existing
-thread or preparing a new draft does not send a message.
-
 ## Which threads are linked
 
 `threadIds` are the threads working on a task: its status, Needs you and the
@@ -255,7 +237,7 @@ checked as a new top-level task's are (Who adds what). Words that aren't in
 what they said this turn leave the task as above, and the tool's answer says
 which it was. From 19 Dec 2026 for `done` and 20 Dec for `dropped`.
 
-The note is local to the runner, like a ready hint: kept beside the task in
+The note is local to the runner: kept beside the task in
 tasks.json and sent as `closing: { threadId, on }` on that task in
 `tasks.list` and `tasks.updated`, never through Convex. The desktop draws
 each one on that thread's Done card, under Tasks, as a Close row, unticked
@@ -447,8 +429,22 @@ too"), without a thread. It can change and add tasks and nothing else.
 A change is `{ taskId, set, was, comment? }`. `was` is what each field in
 `set` held when it was offered, and a change is refused with "changed
 meanwhile" when one of them no longer does. Other edits to the task in
-between don't matter. Nothing is kept between calls, so buttons still work
-after a runner handover. The three answer -32601 while the Tasks experiment
+between don't matter, unless the change drops the task: then what's been
+written there since would go with it, so a change can also carry, each
+optional and sent back as it came:
+
+- `same`: a digest of the whole task, refused once any field differs. On a
+  merge's drop, and an Undo that drops a task it added.
+- `alone: true`: refused when an open task is under it that the same changes
+  don't move or close. On those two, and an Undo that drops again.
+- `into`: the task it's being merged into, refused unless that's open.
+- `closing`: an Undo's, the note that the task was waiting for the user's
+  tick on a thread's done card, put back with it. Shelved if they've archived
+  that thread since, left out if it's deleted.
+
+Nothing is kept between calls, so buttons still work after a runner handover.
+A refused group leaves those notes as they were too. An Undo that drops a
+task opened again leaves what was already open under it open. The three answer -32601 while the Tasks experiment
 is off.
 
 Merging gives the kept task the other's details, tags, projects, links,
@@ -458,7 +454,9 @@ none. The other is dropped with a comment saying where it went.
 Changes made this way are the librarian's in Activity, ending "Asked by
 you"; an Undo is yours. Questions and answers aren't kept in Activity or
 anywhere else. A task in a project with a private folder isn't asked about,
-and other private tasks aren't shown to the model or named.
+and other private tasks aren't shown to the model or named. With
+`tasks.alwaysDue` in runner.json, a task it adds without a date gets the one
+automatic dates fall back to: the coming weekend, or eight weeks out on Ideas.
 
 The box closes with its ✕, Esc or its button again, and by itself after a
 minute with nothing happening in it. It stays while an answer is coming,
@@ -482,10 +480,10 @@ from backend API 177 they ask it through Convex:
   (at most 250, and 128 KB as JSON; the runner makes no more than that at
   once either, so an Undo always fits). `result` is `{ undo }`. Refused by the
   runner ("changed since"), it's `failed`, with `note` in plain words.
-- Anything malformed is refused with `badArgs`, an unknown runner (or a box)
+- Anything malformed is refused with `badArgs`, an unknown runner
   with `notFound`, and a runner that hasn't said it answers these with
   `badArgs`. A runner says so with `askTask: true` on its heartbeat (only
-  with `taskWorkspace`, never a box), which `phone:runners` returns.
+  with `taskWorkspace`), which `phone:runners` returns.
 - The box asks only a runner with the flag that's online (as the website's
   views in words, below); otherwise it says the Mac needs updating, or
   needs to be online, and sends nothing. One the runner hasn't started after
@@ -758,7 +756,9 @@ the most pressing open task of a thread in the Inbox isn't listed, as that
 thread's row stands for it (and says its number and due date), unless an agent says it finished it there. The most
 pressing come first: urgent, overdue or due today, then high, then due within
 three days, then medium, then the rest, and within each the sooner due, the
-higher priority and the lower number. A copy of a view has none. The four
+higher priority and the lower number. A copy of a view has none. A due
+time counts as the day it falls on where the app is, as in the views' date
+filters. The four
 copies of these rules (`desktop/core/src/inbox_tasks.rs`, the phone kits'
 `InboxTasks.swift` and `InboxTasks.kt`, `web/src/inbox-tasks.ts`) run
 `shared/cases/inbox-tasks.json`. The phones and the website show the tasks of the runner their Tasks page opens
@@ -905,7 +905,7 @@ the website asks one through Convex:
   `parseView` command for that runner, for no thread, and returns its
   `commandId`. `text` is 1 to 500 characters (not blank); `current`, the
   view to change, is an object of at most 16 KB as JSON. Anything else is
-  refused with `badArgs`, an unknown runner (or a box) with `notFound`, and
+  refused with `badArgs`, an unknown runner with `notFound`, and
   a runner that hasn't said it reads views with `badArgs` ("That Mac's
   Threadbear needs updating to read views in words."). It counts against
   the phone's send limits as any command does.
@@ -926,7 +926,7 @@ the website asks one through Convex:
   no new thread from the phone.
 
 Which runner, and whether it can: a runner says it reads views with
-`parseView: true` on its heartbeat (only with `taskWorkspace`, never a box,
+`parseView: true` on its heartbeat (only with `taskWorkspace`,
 and only to a backend of 159 or later), and `phone:runners` returns that
 `parseView` beside `taskWorkspace`. The website sends `parseView` to the
 runner whose tasks the Tasks page is showing (the one picked, else the

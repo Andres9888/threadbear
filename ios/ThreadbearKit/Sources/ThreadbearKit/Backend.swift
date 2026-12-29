@@ -108,6 +108,12 @@ public extension Backend {
 
     func livePages() async throws -> [PhoneLivePage] { [] }
 
+    func profile() -> AsyncThrowingStream<PhoneProfile, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile { PhoneProfile() }
+
     func livePage(slug: String) async throws -> LivePageBody? { nil }
 
     func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome {
@@ -136,8 +142,9 @@ public protocol Backend: Sendable {
     /// (backend API 16), for the search to find ones older than the den's
     /// newest 100. Once, not live: it runs again as the words change.
     /// `everywhere` (API 74): threads in any list, by their search words
-    /// or a word in any message as well.
-    func search(_ text: String, everywhere: Bool) async throws -> [PhoneThread]
+    /// or a word in any message as well. `why` (API 185): with the message
+    /// that has them.
+    func search(_ text: String, everywhere: Bool, why: Bool) async throws -> [FoundThread]
     /// Every runner's schedules whole, for a backend older than API 45.
     func schedules() -> AsyncThrowingStream<[PhoneSchedule], Error>
     /// The active schedules, for the inbox's Hibernating section: which
@@ -275,6 +282,11 @@ public protocol Backend: Sendable {
     func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error>
     /// Every page with a web copy, newest first (API 188). Read once, not live.
     func livePages() async throws -> [PhoneLivePage]
+    /// Whose Threadbear it is (backend API 193), live.
+    func profile() -> AsyncThrowingStream<PhoneProfile, Error>
+    /// Shows a photo this phone uploaded as their picture on every phone, or
+    /// takes the picture away (backend API 193).
+    func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile
     /// One of them, or nil once it's gone (API 188).
     func livePage(slug: String) async throws -> LivePageBody?
     /// Answers a pending access request (API 129).
@@ -284,6 +296,8 @@ public protocol Backend: Sendable {
 /// The real backend: convex/phone.ts, called with the phone token.
 public final class ConvexBackend: Backend, @unchecked Sendable {
     private let transport: any ConvexTransport
+    /// The client this pairing uses now: `transport`, until another replaces it.
+    let client: PairingClient
     private let token: String
     private let post: MediaPost
     private let queryHTTP: HTTPQuery?
@@ -300,16 +314,24 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         self.token = token
         self.post = { url, data, _ in try await post(url, data) }
         self.queryHTTP = nil
+        client = PairingClient(transport)
     }
 
+    /// `replacing` is the same pairing's backend on its last client: a change
+    /// still waiting there for a connection goes out on this one.
     public init(transport: any ConvexTransport, token: String,
                 postMedia: @escaping MediaPost = ConvexBackend.urlSessionPostMedia,
-                queryHTTP: HTTPQuery? = nil) {
+                queryHTTP: HTTPQuery? = nil, replacing old: ConvexBackend? = nil) {
         self.transport = transport
         self.token = token
         self.post = postMedia
         self.queryHTTP = queryHTTP
+        client = old?.client ?? PairingClient(transport)
+        if old != nil { client.use(transport) }
     }
+
+    /// Unpaired, or paired with another: what's still waiting never goes.
+    public func retire() { client.use(nil) }
 
     public static let urlSessionPost: PhotoPost = { url, jpeg in
         try await urlSessionPostMedia(url, jpeg, "image/jpeg")
@@ -386,10 +408,11 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         }
     }
 
-    public convenience init(deploymentURL: URL, token: String) {
+    public convenience init(deploymentURL: URL, token: String, replacing old: ConvexBackend? = nil) {
         self.init(transport: ConvexMobileTransport(deploymentURL: deploymentURL),
                   token: token,
-                  queryHTTP: Self.urlSessionQuery(deploymentURL: deploymentURL))
+                  queryHTTP: Self.urlSessionQuery(deploymentURL: deploymentURL),
+                  replacing: old)
     }
 
     private func args(_ extra: [String: JSONValue] = [:]) -> [String: JSONValue] {
@@ -430,8 +453,17 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         }
     }
 
+    /// Makes a change the reader asked for, if there's a connection or one
+    /// comes soon. Without one the Convex client says a mutation failed but
+    /// keeps it, and sends it later: so it's never given one, and what's said
+    /// to have failed hasn't gone and won't.
+    private func write(_ name: String, _ args: [String: JSONValue]) async throws -> Data {
+        guard let connected = await client.connected() else { throw TransportError.noConnection }
+        return try await connected.mutation(name, args)
+    }
+
     private func command(_ name: String, _ extra: [String: JSONValue]) async throws -> String {
-        let data = try await transport.mutation(name, args(extra))
+        let data = try await write(name, args(extra))
         // The mutation answers the command id as a bare string.
         return try Self.decode(String.self, data)
     }
@@ -520,11 +552,12 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         }
     }
 
-    public func search(_ text: String, everywhere: Bool) async throws -> [PhoneThread] {
-        // Only when asked: an older backend's validator refuses the argument.
+    public func search(_ text: String, everywhere: Bool, why: Bool) async throws -> [FoundThread] {
+        // Only when asked: an older backend's validator refuses the arguments.
         var fields: [String: JSONValue] = ["text": .string(text)]
         if everywhere { fields["everywhere"] = .bool(true) }
-        return try Self.decode([PhoneThread].self, try await transport.query("phone:search", args(fields)))
+        if why { fields["why"] = .bool(true) }
+        return try Self.decode([FoundThread].self, try await transport.query("phone:search", args(fields)))
     }
 
     public func schedules() -> AsyncThrowingStream<[PhoneSchedule], Error> {
@@ -582,7 +615,7 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func cancel(_ commandId: String) async throws -> Bool {
-        try Self.decode(Bool.self, try await transport.mutation("phone:cancel", args(["commandId": .string(commandId)])))
+        try Self.decode(Bool.self, try await write("phone:cancel", args(["commandId": .string(commandId)])))
     }
 
     public func connectionStates() -> AsyncStream<Bool> { transport.connectionStates() }
@@ -639,7 +672,7 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func prStates(threadId: String, urls: [String]) async throws -> String? {
-        let data = try await transport.mutation("phone:prStates", args(["threadId": .string(threadId), "urls": .array(urls.map { .string($0) })]))
+        let data = try await write("phone:prStates", args(["threadId": .string(threadId), "urls": .array(urls.map { .string($0) })]))
         return try Self.decode(String?.self, data)
     }
 
@@ -676,8 +709,10 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func share(threadId: String, request: ShareRequest) async throws -> String {
-        var extra: [String: JSONValue] = ["threadId": .string(threadId), "access": .string(request.access)]
+        var extra: [String: JSONValue] = ["threadId": .string(threadId)]
+        if let access = request.access { extra["access"] = .string(access) }
         if request == .newLink { extra["newLink"] = .bool(true) }
+        if let pictures = request.pictures { extra["pictures"] = .bool(pictures) }
         return try await command("phone:share", extra)
     }
 
@@ -731,7 +766,7 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func setNotifications(apnsToken: String, notify: NotifyMode) async throws {
-        _ = try await transport.mutation("phone:setNotifications", args([
+        _ = try await write("phone:setNotifications", args([
             "apnsToken": .string(apnsToken), "notify": .string(notify.rawValue),
         ]))
     }
@@ -743,7 +778,7 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func setRunnerOrder(_ runnerIds: [String]) async throws {
-        _ = try await transport.mutation("phone:setRunnerOrder", args(["runnerIds": .array(runnerIds.map { .string($0) })]))
+        _ = try await write("phone:setRunnerOrder", args(["runnerIds": .array(runnerIds.map { .string($0) })]))
     }
 
     public func starredModels() -> AsyncThrowingStream<StarredModelsSnapshot?, Error> {
@@ -753,7 +788,7 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     public func setStarredModels(_ models: [String], onlyIfUnset: Bool = false) async throws -> StarredModelsSnapshot {
         var extra: [String: JSONValue] = ["models": .array(models.map { .string($0) })]
         if onlyIfUnset { extra["onlyIfUnset"] = .bool(true) }
-        let data = try await transport.mutation("phone:setStarredModels", args(extra))
+        let data = try await write("phone:setStarredModels", args(extra))
         return try Self.decode(StarredModelsSnapshot.self, data)
     }
 
@@ -774,7 +809,7 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
                                            "projectIds": .array(projectIds.map { .string($0) }), "title": .string(title)]
         if let details { fields["details"] = .string(details) }
         if let threadId { fields["threadId"] = .string(threadId) }
-        let data = try await transport.mutation("phone:createTask", args(fields))
+        let data = try await write("phone:createTask", args(fields))
         return try Self.decode(PhoneTask.self, data)
     }
 
@@ -789,12 +824,12 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         if let priority = task.priority { fields["priority"] = .string(priority) }
         if let due = task.due { fields["due"] = .string(due) }
         if let kind = task.kind { fields["kind"] = .string(kind) }
-        let data = try await transport.mutation("phone:createTask", args(fields))
+        let data = try await write("phone:createTask", args(fields))
         return try Self.decode(PhoneTask.self, data)
     }
 
     public func commentTask(runnerId: String, taskId: String, body: String) async throws {
-        _ = try await transport.mutation("phone:commentTask", args(["runnerId": .string(runnerId),
+        _ = try await write("phone:commentTask", args(["runnerId": .string(runnerId),
             "taskId": .string(taskId), "body": .string(body)]))
     }
 
@@ -807,14 +842,14 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
-        let data = try await transport.mutation("phone:setTaskState", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
+        let data = try await write("phone:setTaskState", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
             "rev": .number(Double(rev)), "state": .string(done ? "done" : "todo")]))
         struct Answer: Decodable { var rev: Int }
         return try Self.decode(Answer?.self, data)?.rev
     }
 
     public func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int? {
-        let data = try await transport.mutation("phone:updateTask", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
+        let data = try await write("phone:updateTask", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
             "rev": .number(Double(rev)), "patch": .object(TaskEdits.getPatch(edits))]))
         struct Answer: Decodable { var rev: Int }
         return try Self.decode(Answer?.self, data)?.rev
@@ -837,12 +872,21 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     public func setUserPrefs(_ patch: UserPrefsPatch, onlyIfUnset: Bool = false) async throws -> UserPrefsSnapshot {
         var extra: [String: JSONValue] = ["patch": patch.toJSONValue()]
         if onlyIfUnset { extra["onlyIfUnset"] = .bool(true) }
-        let data = try await transport.mutation("phone:setUserPrefs", args(extra))
+        let data = try await write("phone:setUserPrefs", args(extra))
         return try Self.decode(UserPrefsSnapshot.self, data)
     }
 
     public func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error> {
         live("phone:artifactAccessRequests", [:], as: [ArtifactAccessRequest].self)
+    }
+
+    public func profile() -> AsyncThrowingStream<PhoneProfile, Error> {
+        live("phone:profile", [:], as: PhoneProfile.self)
+    }
+
+    public func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile {
+        let extra: [String: JSONValue] = storageId.map { ["storageId": .string($0)] } ?? [:]
+        return try Self.decode(PhoneProfile.self, try await write("phone:setProfilePicture", args(extra)))
     }
 
     public func livePages() async throws -> [PhoneLivePage] {
@@ -861,7 +905,7 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         if makePublic, let expectedUpdatedAt {
             extra["expectedUpdatedAt"] = .number(expectedUpdatedAt)
         }
-        let data = try await transport.mutation("phone:resolveArtifactAccessRequest", args(extra))
+        let data = try await write("phone:resolveArtifactAccessRequest", args(extra))
         return try Self.decode(ArtifactAccessResolveOutcome.self, data)
     }
 }
@@ -889,6 +933,24 @@ public enum Answers {
     public static func summary(_ questions: [Question], answers: [String: String]) -> String {
         questions.compactMap { q in answers[q.question].map { questions.count == 1 ? $0 : "\(q.header ?? q.question) \($0)" } }
             .joined(separator: " · ")
+    }
+
+    /// As phone:answer takes them. Convex refuses some texts as a field name (a
+    /// line break, anything past plain ASCII such as a curly quote), so those
+    /// questions go by their number, which the runner takes too (matchAnswers). One
+    /// whose number is another question's text is left out rather than given to it.
+    public static func forWire(_ questions: [Question], answers: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (index, question) in questions.enumerated() {
+            guard let answer = answers[question.question] else { continue }
+            let key = isFieldName(question.question) ? question.question : String(index)
+            if key == question.question || !questions.contains(where: { $0.question == key }) { out[key] = answer }
+        }
+        return out
+    }
+
+    private static func isFieldName(_ text: String) -> Bool {
+        (1...1024).contains(text.utf8.count) && !text.hasPrefix("$") && text.utf8.allSatisfy { (0x20...0x7E).contains($0) }
     }
 }
 

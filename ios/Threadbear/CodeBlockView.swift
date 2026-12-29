@@ -17,6 +17,7 @@ struct CodeBlockView: View {
     @State private var copies = 0
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.foundWords) private var found
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +27,7 @@ struct CodeBlockView: View {
                 codeText.font(.system(.footnote, design: .monospaced)).padding(10)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .foundLine(found?.part(ofLinesIn: code))
         }
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -33,9 +35,9 @@ struct CodeBlockView: View {
 
     private var codeText: Text {
         if let coloured = CodeColours.attributed(code, language: language, dark: colorScheme == .dark) {
-            return Text(coloured)
+            return Text(coloured.marking(found))
         }
-        return Text(code)
+        return Text(code, marking: found)
     }
 
     private var header: some View {

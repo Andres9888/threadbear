@@ -17,6 +17,10 @@ const OVERDRAW: Pixels = gpui_kit::px(600.);
 
 pub struct TranscriptList {
     list: ListState,
+    /// Times it was scrolled by wheel or trackpad (`moves`).
+    wheeled: u64,
+    /// Between `hold` and `let_go`.
+    held: bool,
 }
 
 impl TranscriptList {
@@ -28,15 +32,33 @@ impl TranscriptList {
             let weak = weak.clone();
             // The list holds its own borrow while it scrolls; notify after.
             cx.defer(move |cx| {
-                let _ = weak.update(cx, |_, cx| cx.notify());
+                let _ = weak.update(cx, |s, cx| s.scrolled(cx));
             });
         });
-        TranscriptList { list }
+        TranscriptList {
+            list,
+            wheeled: 0,
+            held: false,
+        }
+    }
+
+    fn scrolled(&mut self, cx: &mut Context<Self>) {
+        self.wheeled += 1;
+        cx.notify();
+    }
+
+    /// Changes whenever anything moves the view, but following the end.
+    pub fn moves(&self) -> (u64, u64) {
+        (self.list.jumps(), self.wheeled)
     }
 
     pub fn reset(&mut self, count: usize, cx: &mut Context<Self>) {
         self.list.reset(count);
-        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.set_follow_mode(if self.held {
+            FollowMode::Normal
+        } else {
+            FollowMode::Tail
+        });
         cx.notify();
     }
 
@@ -109,6 +131,28 @@ impl TranscriptList {
             self.list.set_follow_mode(FollowMode::Normal);
         }
         following
+    }
+
+    /// Stays where it's put, at the end too, until `let_go`: on the way to a
+    /// message (thread/found.rs), whose rows are still growing as their text
+    /// is parsed.
+    pub fn hold(&mut self) {
+        self.held = true;
+        self.list.set_follow_mode(FollowMode::Normal);
+    }
+
+    /// If it was held, follows the end again from now if the view's there, or
+    /// once it is.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.held) {
+            return;
+        }
+        let top = (!self.at_bottom()).then(|| self.list.logical_scroll_top());
+        self.list.set_follow_mode(FollowMode::Tail);
+        if let Some(top) = top {
+            self.list.scroll_to(top);
+        }
+        cx.notify();
     }
 
     /// Whether it's following new lines right now (for scripts).
@@ -210,7 +254,7 @@ pub fn transcript_list(
                         // than jumping (Mike's wheel via Mikey Mouse, 27 Nov).
                         .smooth_wheel(true)
                         .on_scroll(move |_, cx| {
-                            let _ = weak.update(cx, |_, cx| cx.notify());
+                            let _ = weak.update(cx, |s, cx| s.scrolled(cx));
                         }),
                 ),
         )

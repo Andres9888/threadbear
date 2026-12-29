@@ -5,6 +5,7 @@
 // network, keeps nothing: sealed.rs) and every request it makes is answered
 // here or cancelled.
 use super::answer::{answering, plain_headers, Answer, Headers, Make};
+use crate::panel_rules::page_leaves;
 use crate::preview_rules::{
     answer_for, asked_address, may_browse, may_request, own_path, policy, PreviewSite,
 };
@@ -12,22 +13,39 @@ use cef::*;
 use std::os::raw::c_int;
 use std::sync::Arc;
 
+/// A link clicked in a preview, for the app to ask about: never loaded here.
+pub(crate) type OnLink = Arc<dyn Fn(String) + Send + Sync>;
+
 wrap_request_handler! {
     pub(crate) struct PreviewRequests {
         preview: PreviewSite,
+        on_link: OnLink,
     }
 
     impl RequestHandler {
         // The main frame shows its page and nothing else; a frame inside it
         // its own origin, or what preview_rules allows.
-        fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: c_int, _is_redirect: c_int) -> c_int {
+        fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, user_gesture: c_int, is_redirect: c_int) -> c_int {
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
             let main = frame.is_some_and(|f| f.is_main() == 1);
             if may_browse(&url, &self.preview, main) {
                 0
             } else {
+                if main && page_leaves(&url, user_gesture == 1, is_redirect == 1) {
+                    (self.on_link)(url);
+                }
                 1
             }
+        }
+
+        // A link ⌘-clicked or middle-clicked, which wants a new tab: asked
+        // about as any is. Never loaded here.
+        fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, target_url: Option<&CefString>, _target_disposition: WindowOpenDisposition, user_gesture: c_int) -> c_int {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            if page_leaves(&url, user_gesture == 1, false) {
+                (self.on_link)(url);
+            }
+            1
         }
 
         // Every request from this view comes here, before the sealed
@@ -128,19 +146,21 @@ pub(crate) type OnClose = Arc<dyn Fn(&str) + Send + Sync>;
 wrap_life_span_handler! {
     pub(crate) struct PreviewLife {
         on_close: OnClose,
+        on_link: OnLink,
     }
 
     impl LifeSpanHandler {
-        // No new windows: a preview has nowhere to send one.
+        // No new windows: a preview has nowhere to send one. A clicked link
+        // that wanted one (`target="_blank"`) is asked about, as any is.
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             _popup_id: c_int,
-            _target_url: Option<&CefString>,
+            target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             _target_disposition: WindowOpenDisposition,
-            _user_gesture: c_int,
+            user_gesture: c_int,
             _popup_features: Option<&PopupFeatures>,
             _window_info: Option<&mut WindowInfo>,
             _client: Option<&mut Option<Client>>,
@@ -148,6 +168,10 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut c_int>,
         ) -> c_int {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            if page_leaves(&url, user_gesture == 1, false) {
+                (self.on_link)(url);
+            }
             1
         }
 

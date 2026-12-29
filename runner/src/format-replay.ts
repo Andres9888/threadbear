@@ -131,23 +131,23 @@ async function substitutes(cwd: string): Promise<string | undefined> {
 // which carry the owner's own commits.
 
 
-export async function git(cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}): Promise<Run> {
+export async function git(cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}, signal?: AbortSignal): Promise<Run> {
   if (args[0] === 'show' && args.length === 2 && args[1].includes(':')) {
-    const bytes = await verifiedGitBlob(cwd, args[1]);
+    const bytes = await verifiedGitBlob(cwd, args[1], { signal });
     return bytes ? { ok: true, code: 0, stdout: bytes.toString('utf8'), stderr: '' } : { ok: false, code: 1, stdout: '', stderr: 'The requested verified blob is absent.' };
   }
   const env = Object.fromEntries(Object.entries(extra).filter((v): v is [string, string] => v[1] !== undefined));
-  return untrustedGit(cwd, args, { env, timeoutMs: 10 * 60_000 });
+  return untrustedGit(cwd, args, { env, timeoutMs: 10 * 60_000, signal });
 }
 
-async function out(cwd: string, args: string[], extra?: NodeJS.ProcessEnv): Promise<string> {
-  const r = await git(cwd, args, extra);
+async function out(cwd: string, args: string[], extra?: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
+  const r = await git(cwd, args, extra, signal);
   if (!r.ok) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || r.stdout).trim().split('\n')[0]}`);
   return r.stdout.trim();
 }
 
-async function isAncestor(cwd: string, a: string, b: string): Promise<boolean> {
-  return (await git(cwd, ['merge-base', '--is-ancestor', a, b])).ok;
+async function isAncestor(cwd: string, a: string, b: string, signal?: AbortSignal): Promise<boolean> {
+  return (await git(cwd, ['merge-base', '--is-ancestor', a, b], {}, signal)).ok;
 }
 
 const short = (id: string) => id.slice(0, 10);
@@ -157,8 +157,8 @@ const short = (id: string) => id.slice(0, 10);
 // The format commits in `ref`'s history, oldest first, from the list as
 // `listFrom` (`ref` itself by default) has it. One whose id isn't written
 // down yet (or isn't in `ref`) is found by its subject.
-export async function formatCommitsIn(cwd: string, ref: string, listFrom = ref): Promise<FormatCommit[]> {
-  const list = await git(cwd, ['show', `${listFrom}:${FORMAT_LIST}`]);
+export async function formatCommitsIn(cwd: string, ref: string, listFrom = ref, signal?: AbortSignal): Promise<FormatCommit[]> {
+  const list = await git(cwd, ['show', `${listFrom}:${FORMAT_LIST}`], {}, signal);
   if (!list.ok) return [];
   const entries = parseFormatList(list.stdout);
   if (!entries.length) return [];
@@ -166,13 +166,13 @@ export async function formatCommitsIn(cwd: string, ref: string, listFrom = ref):
   const found: FormatCommit[] = [];
   for (const entry of entries) {
     let commit: string | undefined;
-    if (entry.id && (await git(cwd, ['rev-parse', '--verify', '--quiet', `${entry.id}^{commit}`])).ok && (await isAncestor(cwd, entry.id, ref)) && (listFrom === ref || (await isAncestor(cwd, entry.id, listFrom)))) {
+    if (entry.id && (await git(cwd, ['rev-parse', '--verify', '--quiet', `${entry.id}^{commit}`], {}, signal)).ok && (await isAncestor(cwd, entry.id, ref, signal)) && (listFrom === ref || (await isAncestor(cwd, entry.id, listFrom, signal)))) {
       commit = entry.id;
     } else {
       if (!subjects) {
         subjects = new Map();
         // Another ref's list names commits of that ref's history only.
-        const log = await out(cwd, ['log', '--no-merges', '--format=%H%x00%s', listFrom === ref ? ref : listFrom]);
+        const log = await out(cwd, ['log', '--no-merges', '--format=%H%x00%s', listFrom === ref ? ref : listFrom], {}, signal);
         for (const line of log.split('\n')) {
           const [id, s] = line.split('\0');
           if (id && s !== undefined) subjects.set(s, [...(subjects.get(s) ?? []), id]);
@@ -187,56 +187,59 @@ export async function formatCommitsIn(cwd: string, ref: string, listFrom = ref):
     // From another ref's list, a commit only that ref has: never one of the
     // waiting branches a group check stacks on main, whose config would be
     // theirs (Gemini's second review, 21 Nov).
-    if (commit && listFrom !== ref && !(await isAncestor(cwd, commit, listFrom))) commit = undefined;
+    if (commit && listFrom !== ref && !(await isAncestor(cwd, commit, listFrom, signal))) commit = undefined;
     // And it has to be only what it formats: anything else in it would be
     // lost from a fork's merge across it (mergeAcross).
-    if (commit && (await onlyWithin(cwd, commit, entry))) found.push({ entry, commit });
+    if (commit && (await onlyWithin(cwd, commit, entry, signal))) found.push({ entry, commit });
   }
   if (found.length < 2) return found;
   // Oldest first: an ancestor has fewer commits behind it than its descendants.
   const rank = new Map<string, number>();
-  for (const f of found) rank.set(f.commit, Number(await out(cwd, ['rev-list', '--count', f.commit])));
+  for (const f of found) rank.set(f.commit, Number(await out(cwd, ['rev-list', '--count', f.commit], {}, signal)));
   return found.sort((a, b) => (rank.get(a.commit) ?? 0) - (rank.get(b.commit) ?? 0));
 }
 
 // Whether `commit` (not a merge) changes nothing outside the folders it
 // formats, and none of its config: a fork's merge across it takes its
 // changes from formatting this copy's tree, which leaves config as it was.
-async function onlyWithin(cwd: string, commit: string, entry: FormatEntry): Promise<boolean> {
-  const paths = entry.paths;
-  const parents = (await git(cwd, ['rev-list', '--parents', '-n', '1', commit])).stdout.trim().split(' ');
+async function onlyWithin(cwd: string, commit: string, entry: FormatEntry, signal?: AbortSignal): Promise<boolean> {
+  const parents = (await git(cwd, ['rev-list', '--parents', '-n', '1', commit], {}, signal)).stdout.trim().split(' ');
   if (parents.length !== 2) return false;
-  const changed = await git(cwd, ['diff', '--name-only', '-z', `${commit}^`, commit]);
+  const changed = await git(cwd, ['diff', '--name-only', '-z', `${commit}^`, commit], {}, signal);
   if (!changed.ok) return false;
-  return changed.stdout.split('\0').filter(Boolean).every((p) => !entry.config.includes(p) && paths.some((s) => p === s || p.startsWith(`${s}/`)));
+  return changed.stdout.split('\0').filter(Boolean).every((p) => !entry.config.includes(p) && formatsFile(entry, p));
 }
+
+// Whether `file` is one of what an entry formats: its commit, made again, can
+// change that file and no other.
+export const formatsFile = (entry: FormatEntry, file: string): boolean => entry.paths.some((p) => file === p || file.startsWith(`${p}/`));
 
 // The format commits `onto` has that `tip` doesn't: what carrying `tip`
 // onto `onto` crosses. Their commands come from `listFrom`'s list, `onto`'s
 // by default: tb land's group check stacks waiting branches that haven't
 // landed into `onto`, so it names main, whose list is the one trusted
 // (Gemini's review, 21 Nov).
-export async function crossings(cwd: string, tip: string, onto: string, listFrom = onto): Promise<FormatCommit[]> {
+export async function crossings(cwd: string, tip: string, onto: string, listFrom = onto, signal?: AbortSignal): Promise<FormatCommit[]> {
   // Most landings: every listed id is already in the branch, so nothing more to look up.
-  const list = await git(cwd, ['show', `${listFrom}:${FORMAT_LIST}`]);
+  const list = await git(cwd, ['show', `${listFrom}:${FORMAT_LIST}`], {}, signal);
   if (!list.ok) return [];
   const entries = parseFormatList(list.stdout);
   if (!entries.length) return [];
   let known = true;
-  for (const e of entries) if (!e.id || !(await isAncestor(cwd, e.id, tip)) || !(await isAncestor(cwd, e.id, onto))) known = false;
+  for (const e of entries) if (!e.id || !(await isAncestor(cwd, e.id, tip, signal)) || !(await isAncestor(cwd, e.id, onto, signal))) known = false;
   if (known) return [];
-  const all = await formatCommitsIn(cwd, onto, listFrom);
+  const all = await formatCommitsIn(cwd, onto, listFrom, signal);
   const out: FormatCommit[] = [];
-  for (const f of all) if (!(await isAncestor(cwd, f.commit, tip))) out.push(f);
+  for (const f of all) if (!(await isAncestor(cwd, f.commit, tip, signal))) out.push(f);
   return out;
 }
 
 // Whether any commit in `range` changes a file one of these formats.
-export async function touchesFormatted(cwd: string, range: string, formats: FormatCommit[]): Promise<boolean> {
-  const paths = [...new Set(formats.flatMap((f) => f.entry.paths))];
+export async function touchesFormatted(cwd: string, range: string, crossed: FormatCommit[], signal?: AbortSignal): Promise<boolean> {
+  const paths = [...new Set(crossed.flatMap((f) => f.entry.paths))];
   if (!paths.length) return false;
   // -m: a merge's own resolution counts too.
-  const changed = await out(cwd, ['log', '-m', '--format=', '--name-only', range, '--', ...paths]);
+  const changed = await out(cwd, ['log', '-m', '--format=', '--name-only', range, '--', ...paths], {}, signal);
   return changed.length > 0;
 }
 
@@ -646,18 +649,22 @@ async function alreadyOn(cwd: string, onto: string, tip: string, base: string): 
 
 // --------------------------------------------------------------- what a branch adds
 
+export class TooManyConfigs extends Error {}
+
 // What a landing of `tip` onto `base` would change in what later landings
 // run on this Mac: recipes its list has that `base`'s doesn't, and config
 // files of any listed recipe (a format tool's own script, the toolchain
 // file) it changes. With an id that stands for exactly those, recipes and
 // file contents both, for `tb land --allow-format <id>`. Throws when the
 // list can't be read, rather than calling that no change.
-export async function formatChanges(cwd: string, base: string, tip: string): Promise<{ entries: FormatEntry[]; configs: string[]; id: string }> {
+// More config files than `maxConfigs` throws TooManyConfigs, before any is
+// looked up (each takes git twice).
+export async function formatChanges(cwd: string, base: string, tip: string, { signal, maxConfigs = Infinity }: { signal?: AbortSignal; maxConfigs?: number } = {}): Promise<{ entries: FormatEntry[]; configs: string[]; id: string }> {
   const read = async (ref: string) => {
-    const at = await git(cwd, ['ls-tree', '--name-only', ref, '--', FORMAT_LIST]);
+    const at = await git(cwd, ['ls-tree', '--name-only', ref, '--', FORMAT_LIST], {}, signal);
     if (!at.ok) throw new Error(`couldn't read ${ref}'s tree`);
     if (!at.stdout.trim()) return [];
-    const r = await git(cwd, ['show', `${ref}:${FORMAT_LIST}`]);
+    const r = await git(cwd, ['show', `${ref}:${FORMAT_LIST}`], {}, signal);
     if (!r.ok) throw new Error(`couldn't read ${ref}:${FORMAT_LIST}`);
     return parseFormatList(r.stdout);
   };
@@ -678,11 +685,12 @@ export async function formatChanges(cwd: string, base: string, tip: string): Pro
   const seen = new Set<string>();
   const entries = after.filter((e) => fresh(e) && !seen.has(ident(e) + (e.id ?? '')) && seen.add(ident(e) + (e.id ?? '')));
   const paths = [...new Set([...before, ...after].flatMap((e) => e.config))].sort();
+  if (paths.length > maxConfigs) throw new TooManyConfigs(`${FORMAT_LIST} names ${paths.length} format-config files`);
   const configs: string[] = [];
   const blobs: string[] = [];
   for (const p of paths) {
     const blob = async (ref: string) => {
-      const r = await git(cwd, ['ls-tree', ref, '--', p]);
+      const r = await git(cwd, ['ls-tree', ref, '--', p], {}, signal);
       if (!r.ok) throw new Error(`couldn't read ${ref}:${p}`);
       return r.stdout.trim();
     };
@@ -911,7 +919,7 @@ export async function mergeAcross(cwd: string, target: string, opts: { message?:
     await verifyGitObjects(cwd, [parent, f.commit]);
     // Only formatting, or its tree can't stand in for it.
     const changed = (await git(cwd, ['diff', '--name-only', '-z', parent, f.commit])).stdout.split('\0').filter(Boolean);
-    const outside = changed.filter((p) => !f.entry.paths.some((s) => p === s || p.startsWith(`${s}/`)));
+    const outside = changed.filter((p) => !formatsFile(f.entry, p));
     if (outside.length) {
       return failWith(`${short(f.commit)} (${f.entry.subject}) changes files outside what it formats (${outside.slice(0, 5).join(', ')}), so it isn't only formatting. Merge it by hand.`);
     }

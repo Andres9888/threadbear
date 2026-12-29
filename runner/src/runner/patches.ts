@@ -23,6 +23,7 @@ import { automaticTrust, isInside, EMPTY_PATCH_SET, PATCH_EXTENSIONS, patchDirs,
 import { realpath, repoTop } from '../module-scan.ts';
 import { trustBoundEnv } from '../script-trust.ts';
 import { plainShell } from '../system-tools.ts';
+import type { RunningServer } from '../plugin-servers.ts';
 import { clicksOnly } from '../platform.ts';
 import { folderHolding, isWorktreeJson, parseWorktreeJson, readWorktreeJsonBytes } from '../worktree-json.ts';
 import { withoutReplaced, type PluginCheck, type PluginThread } from '../plugin-panels.ts';
@@ -178,9 +179,6 @@ export const patchesPart = {
     const { rec, rt } = st;
     const entry = rt.patches;
     if (!entry || entry.refreshing) return;
-    // A box's save holds the thread: its patches' functions (and the live
-    // commands they run) wait, as they could write behind the save's copy.
-    if (rt.holds?.has('save')) return;
     entry.refreshing = true;
     const cwd = rec.cwd;
     const key = entry.key;
@@ -289,6 +287,24 @@ export const patchesPart = {
       if (st.rt.deleted || !st.rt.patches) continue;
       if (st.rec.cwd === folder || (this.bucket(st.rec) === 'inbox' && this.pluginPanels?.places(this.pluginThread(st)).includes(folder))) this.rereadPatches(st);
     }
+  },
+
+  // A plugin's server came up or went: every thread in its checkout, in whichever
+  // folder of it, has a panel more or less.
+  rereadPluginServer(this: Runner, top: string): void {
+    for (const st of this.threads.values()) {
+      if (st.rt.deleted || !st.rt.patches) continue;
+      if (this.pluginPanels?.places(this.pluginThread(st)).some((at) => repoTop(realpath(at)) === top)) this.rereadPatches(st);
+    }
+  },
+
+  // Whether a plugin's server still has a thread to show it: one that isn't
+  // archived, in its checkout, with the plugin on.
+  wantsPluginServer(this: Runner, of: RunningServer): boolean {
+    // Nor one whose worktree is gone: the folder may be another thread's now.
+    const left = (st: ThreadState) => Boolean(st.rec.worktree?.removedAt && isInside(of.cwd, realpath(st.rec.worktree.path)));
+    const open = [...this.threads.values()].filter((st) => !st.rt.deleted && !st.rec.archivedAt && !left(st)).map((st) => this.pluginThread(st));
+    return this.pluginPanels?.wantsServer(open, of) ?? false;
   },
 
   // Panel buttons' panels (docs/protocol/events.md, "Reply buttons"): each pressed
@@ -476,22 +492,20 @@ export const patchesPart = {
   // patches.trust: trusts the versions of a thread's untrusted patch files
   // that the app showed (by hash), then reads every thread's patches again.
   // Only files the thread lists as untrusted: this isn't a way to trust
-  // any path. One the thread lists that already loads is skipped: trusting
-  // a patch trusts its whole repo, so the row beside it in Patches still
-  // shows Trust for a moment after it has nothing left to do (5 Dec 2026).
+  // any path. One it lists that already loads is skipped: trusting a patch
+  // trusts its repo, so the row beside it can show Trust a moment too long.
   async trustPatches(this: Runner, threadId: string, files: { file: string; hash: string }[]): Promise<{ trusted: string[] }> {
     const st = this.mustGet(threadId);
-    const all = this.patchSet(st).patches;
-    const waiting = all.filter((p) => p.untrusted && p.file);
-    const loaded = (file: string) => all.some((p) => p.file === file && !p.untrusted);
-    for (const { file, hash } of files) {
+    const listed = this.patchSet(st).patches.filter((p) => p.file);
+    const waiting = listed.filter((p) => p.untrusted);
+    const wanted = files.filter(({ file }) => waiting.some((w) => w.file === file) || !listed.some((p) => p.file === file && !p.untrusted && !p.error));
+    for (const { file, hash } of wanted) {
       const p = waiting.find((w) => w.file === file);
-      if (!p && loaded(file)) continue;
       if (!p) throw new RpcError(ErrorCode.badParams, `${file} isn't one of this thread's patches waiting to be trusted`);
       if (p.hash !== hash) throw new RpcError(ErrorCode.badParams, `${path.basename(file)} has changed since it was shown; look again`);
     }
-    const trusted = files
-      .filter(({ file }) => waiting.some((w) => w.file === file))
+    if (!wanted.length) return { trusted: [] };
+    const trusted = wanted
       .filter(({ file, hash }) => (waiting.find((w) => w.file === file)?.source === 'claude' ? this.patchTrust.trustClaude(st.rec.cwd, hash) : this.patchTrust.trust(file, hash)))
       .map((f) => f.file);
     this.log.info('patches trusted', { threadId, files: trusted });
@@ -675,16 +689,23 @@ export const patchesPart = {
         }
       }
       // A worktree.json's teardown, the same way: it runs in the worktree as
-      // the agent left it. Its setup and check don't, as a patch's don't.
-      for (const file of worktreePatchFiles(cwd, home)) {
+      // the agent left it. Its setup and check run what's committed, and
+      // elsewhere only as you approved them; here no version is ever asked
+      // about again, so the file and the scripts all three name count. One
+      // of those two that can't be followed doesn't make every edit ask.
+      const folders = new Set([cwd, ...projectRoots(cwd, this.projects?.foldersFor(rec) ?? []).map((r) => r.folder)]);
+      for (const file of new Set([...folders].flatMap((f) => worktreePatchFiles(f, home)))) {
         if (!isWorktreeJson(file) || !this.patchTrust.loadsUnhashed(file)) continue;
+        if (same(file)) return true;
         const parsed = parseWorktreeJson(readWorktreeJsonBytes(file));
-        const command = 'value' in parsed && Object.hasOwn(parsed.value, 'teardown') ? parsed.value.teardown : undefined;
-        if (typeof command !== 'string') continue;
-        // From the worktree's root, where one loaded without a hash runs.
-        const reach = commandFiles(command, repoTop(folderHolding(file)));
-        if (reach.files.some(same)) return true;
-        if (reach.problem) unsure ??= { patch: file, why: { file, command, problem: reach.problem } };
+        for (const part of ['teardown', 'setup', 'check'] as const) {
+          const command = 'value' in parsed && Object.hasOwn(parsed.value, part) ? parsed.value[part] : undefined;
+          if (typeof command !== 'string') continue;
+          // From the worktree's root, where one loaded without a hash runs.
+          const reach = commandFiles(command, repoTop(folderHolding(file)));
+          if (reach.files.some(same)) return true;
+          if (reach.problem && part === 'teardown') unsure ??= { patch: file, why: { file, command, problem: reach.problem } };
+        }
       }
       if (!unsure) return checkUnsure ? 'unsure' : false;
       this.noteEditsAsk(rec.id, unsure.patch, unsure.why);
@@ -751,7 +772,7 @@ export const patchesPart = {
       const at = this.clock.now();
       const gen = this.claudeChecksGen;
       const look = this.offThread && this.patchTrust.lookClaude ? await this.patchTrust.lookClaude(cwd, opts) : undefined;
-      // Without a worker (box mode, tests) the verdict is kept, as looking
+      // Without a worker (tests) the verdict is kept, as looking
       // again would be on this thread.
       hit = look ? { at, look } : { at, verdict: this.patchTrust.checkClaude(cwd, opts) };
       // Not when forgetFolders cleared them meanwhile (the next read looks
@@ -818,8 +839,7 @@ export const patchesPart = {
   // are, since this runner was already running them. Anything new after
   // this asks.
   seedPatchTrust(this: Runner, threadFolders: string[]): void {
-    // A saved thread on a new box brings its folder, never an approval.
-    if (this.boxThread !== undefined || this.patchTrust.existed) return;
+    if (this.patchTrust.existed) return;
     const home = this.panelsRoot ?? os.homedir();
     const folders = new Set<string>(threadFolders);
     for (const f of Projects.savedFolders(this.cfg.home)) folders.add(f);
@@ -1191,7 +1211,8 @@ export const patchesPart = {
       const env = plugin ? trustBoundEnv(() => ({}), { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
       // `exec`: a plugin's first word is a program, never one of the shell's
       // own commands (`eval`, `.`), which would read the others as more shell.
-      const outcome = await runCommand(plugin ? `exec ${command}` : command, {
+      const server = plugin ? this.pluginPanels?.serverPress(this.pluginThread(st), actionId) : undefined;
+      const outcome = server ? await server() : await runCommand(plugin ? `exec ${command}` : command, {
         cwd: actionCwd,
         env,
         shell: plugin ? (this.actionShell ?? plainShell()) : this.actionShell,

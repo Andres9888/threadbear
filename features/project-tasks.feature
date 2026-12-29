@@ -111,12 +111,12 @@ Feature: A project's own tasks and open questions
     And I press the control "Mark subtask done"
     And I add the subtask "Three" in the task drawer
     And I press the control "Mark subtask done"
-    Then the thread has 3 task controls named "Open subtask again"
+    Then the whole list has 3 task controls named "Open subtask again"
     When I add the subtask "Four" in the task drawer
     And I press the control "Mark subtask done"
-    Then the thread has 0 task controls named "Open subtask again"
+    Then the whole list has 0 task controls named "Open subtask again"
     When I press the control "Show 4 finished subtasks"
-    Then the thread has 4 task controls named "Open subtask again"
+    Then the whole list has 4 task controls named "Open subtask again"
 
   @projects.tasks
   Scenario: Expanding a project in the sidebar opens Threads, Pull Requests and task lists, and Watch Tower tracks active work
@@ -160,3 +160,34 @@ Feature: A project's own tasks and open questions
     When I press the mouse's "back" button
     Then no project page is open
     And the open thread is "Make uploads resume after a crash"
+
+  @projects.tasks
+  Scenario: Ticking a subtask as soon as it appears saves it as done
+    Given the runner holds task changes
+    When I open the project "Threadbear"
+    And I open the task drawer for "Relay keys"
+    And I add the subtask "Collect the keys" in the task drawer
+    And I press the control "Mark subtask done"
+    Then the thread has 1 task control named "Open subtask again"
+    When I add the subtask "Deliver the keys" in the task drawer
+    And I press the control "Mark subtask done"
+    Then the whole list has 2 task controls named "Open subtask again"
+    When the runner saves the held changes
+    Then the task "Collect the keys" is done with 0 linked threads
+    And the task "Deliver the keys" is done with 0 linked threads
+    And the whole list has 2 task controls named "Open subtask again"
+
+  @projects.tasks
+  Scenario: A project refresh keeps an unsaved tick on a subtask
+    When I open the project "Threadbear"
+    And I open the task drawer for "Relay keys"
+    And I add the subtask "Count the keys" in the task drawer
+    Then the task "Count the keys" is todo with 0 linked threads
+    Given the runner holds task changes
+    When I press the control "Mark subtask done"
+    Then the thread has 1 task control named "Open subtask again"
+    When the small model fills in "Relay keys" as high priority, due "2027-01-05"
+    Then the selected task has high priority
+    And the thread has 1 task control named "Open subtask again"
+    When the runner saves the held changes
+    Then the task "Count the keys" is done with 0 linked threads

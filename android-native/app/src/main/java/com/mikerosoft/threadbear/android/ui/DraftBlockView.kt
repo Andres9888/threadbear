@@ -108,10 +108,10 @@ fun DraftBlockView(draft: DraftBlock) {
                 else attributed(line, draft.kind, signals.accent) { link(it, null) }
                 if (line.quote) {
                     Box(Modifier.sideBar(colors.outline, 3.dp).padding(start = 10.dp)) {
-                        Text(text, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+                        SaidText(text, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
                     }
                 } else {
-                    Text(text, style = MaterialTheme.typography.bodyLarge)
+                    SaidText(text, style = MaterialTheme.typography.bodyLarge)
                 }
             }
         }

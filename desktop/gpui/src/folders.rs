@@ -39,7 +39,26 @@ use threadbear_core::inbox::ThreadSummary;
 pub(crate) struct FolderPanelMeta {
     pub current: PanePreview,
     pub thread_id: String,
-    pub remote: bool,
+    /// The machine the folder's on, None for this one: its thread's, or
+    /// another a path in the thread's reply was found on (elsewhere.rs).
+    pub runner_id: Option<String>,
+}
+
+impl FolderPanelMeta {
+    /// The folder's thread as the browser takes it: on the folder's machine.
+    pub(crate) fn placed(&self, thread: ThreadSummary) -> ThreadSummary {
+        crate::elsewhere::on_machine(thread, self.runner_id.clone())
+    }
+
+    /// The view of the folder it's showing (`view_key`).
+    fn key(&self) -> Option<String> {
+        match &self.current.target {
+            Target::Folder(path) => {
+                Some(view_key(&self.thread_id, self.runner_id.as_deref(), path))
+            }
+            _ => None,
+        }
+    }
 }
 
 const ROW_HEIGHT: f32 = 24.;
@@ -227,6 +246,8 @@ pub(crate) struct FolderView {
     /// "bruce": a folder on that Mac. Nothing here can open or reveal its
     /// files, it has no thumbnails, and it's read again on a timer.
     away: Option<String>,
+    /// The machine it's on, None for this one: what its listings are asked of.
+    runner_id: Option<String>,
     listings: HashMap<String, FolderContents>,
     /// Folders asked for and not heard back about (`loadingFolders`).
     loading: HashSet<String>,
@@ -251,6 +272,7 @@ impl FolderView {
     fn new(
         root: String,
         away: Option<String>,
+        runner_id: Option<String>,
         sort: FolderSort,
         show_hidden: bool,
         mode: FolderMode,
@@ -258,6 +280,7 @@ impl FolderView {
         Self {
             root,
             away,
+            runner_id,
             listings: HashMap::new(),
             loading: HashSet::new(),
             expanded: HashSet::new(),
@@ -436,8 +459,9 @@ pub(crate) struct FoldersState {
     _activation: Option<Subscription>,
 }
 
-fn view_key(thread_id: &str, root: &str) -> String {
-    format!("{thread_id}\n{root}")
+/// One folder's view in one thread. The same path on two machines is two.
+fn view_key(thread_id: &str, runner_id: Option<&str>, root: &str) -> String {
+    format!("{thread_id}\n{}\n{root}", runner_id.unwrap_or_default())
 }
 
 /// `date_words`, the list's Date Modified column (`DateFormatter`, medium date,
@@ -608,7 +632,7 @@ impl SidePane {
         let Some(thread) = self.thread(cx).filter(|t| t.id == thread_id) else {
             return;
         };
-        let key = view_key(thread_id, &thread.cwd);
+        let key = view_key(thread_id, thread.runner_id.as_deref(), &thread.cwd);
         if self.folders.views.contains_key(&key) {
             self.refresh_folder(&key, cx);
         } else {
@@ -627,7 +651,7 @@ impl SidePane {
         let Target::Folder(path) = &preview.target else {
             return;
         };
-        let key = view_key(&thread.id, path);
+        let key = view_key(&thread.id, thread.runner_id.as_deref(), path);
         // Opened again (a link clicked, Back): read it again.
         if self.folders.views.contains_key(&key) {
             self.refresh_folder(&key, cx);
@@ -643,7 +667,7 @@ impl SidePane {
         folder: &str,
         cx: &mut Context<Self>,
     ) {
-        let key = view_key(&thread.id, root);
+        let key = view_key(&thread.id, thread.runner_id.as_deref(), root);
         if !self.folders.views.contains_key(&key) {
             let away = thread.runner_id.as_deref().map(|id| {
                 self.app.upgrade().map_or_else(
@@ -655,6 +679,7 @@ impl SidePane {
             let mut view = FolderView::new(
                 root.to_owned(),
                 away,
+                thread.runner_id.clone(),
                 prefs.folder_sort,
                 prefs.show_hidden,
                 prefs.folder_mode,
@@ -663,9 +688,7 @@ impl SidePane {
             let memory = self
                 .folder_panels
                 .values()
-                .find(|m| {
-                    m.thread_id == thread.id && m.current.target == Target::Folder(root.to_owned())
-                })
+                .find(|m| m.key().as_ref() == Some(&key))
                 .map(|m| m.current.memory.clone())
                 .or_else(|| {
                     self.previews
@@ -708,12 +731,8 @@ impl SidePane {
         if !view.loading.insert(folder.to_owned()) {
             return;
         }
-        let runner = self
-            .thread(cx)
-            .filter(|t| key.starts_with(&format!("{}\n", t.id)))
-            .and_then(|t| t.runner_id);
         let mut params = json!({ "path": folder });
-        if let Some(runner) = runner {
+        if let Some(runner) = &view.runner_id {
             params["runnerId"] = json!(runner);
         }
         let client = self.client.clone();
@@ -913,7 +932,7 @@ impl SidePane {
             .focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        let key = view_key(&thread.id, path);
+        let key = view_key(&thread.id, thread.runner_id.as_deref(), path);
         let Some(view) = self.folders.views.get(&key) else {
             return div().into_any_element();
         };
@@ -2285,7 +2304,11 @@ impl SidePane {
             // folder we came out of may still have its runner's backslashes.
             // Rows use the destination listing's spelling too.
             let selecting = join(&path, core_folders_name(&selecting));
-            if let Some(view) = self.folders.views.get_mut(&view_key(&thread.id, &path)) {
+            if let Some(view) = self.folders.views.get_mut(&view_key(
+                &thread.id,
+                thread.runner_id.as_deref(),
+                &path,
+            )) {
                 view.selection = Selection::of(vec![selecting]);
             } else if let Some(meta) = self.folder_panels.get_mut(&preview.from) {
                 meta.current.memory.selected = vec![selecting];
@@ -2631,8 +2654,8 @@ impl SidePane {
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {
-        let preview = self.folder_preview(thread, cx);
-        self.open_row(key, &entry, thread, &preview, cx);
+        let (thread, preview) = self.folder_browsed(key, thread, cx);
+        self.open_row(key, &entry, &thread, &preview, cx);
     }
 
     /// The path bar's "…" menu, a folder picked.
@@ -2644,26 +2667,52 @@ impl SidePane {
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {
-        let preview = self.folder_preview(thread, cx);
-        self.go_to_crumb(key, path, selecting, thread, &preview, cx);
+        let (thread, preview) = self.folder_browsed(key, thread, cx);
+        self.go_to_crumb(key, path, selecting, &thread, &preview, cx);
     }
 
-    /// The preview the folder showing belongs to: an open folder panel's,
-    /// `Files`' subfolder preview, or `Files` itself.
-    fn folder_preview(&self, thread: &ThreadSummary, cx: &App) -> PanePreview {
-        if let Some(panel) = self
+    /// The thread a folder panel was opened from, on the folder's machine.
+    fn folder_panel_thread(&self, meta: &FolderPanelMeta, cx: &App) -> Option<ThreadSummary> {
+        self.app
+            .upgrade()
+            .and_then(|a| {
+                a.read(cx)
+                    .threads
+                    .get(&meta.thread_id)
+                    .map(|t| (**t).clone())
+            })
+            .or_else(|| self.thread(cx))
+            .map(|t| meta.placed(t))
+    }
+
+    /// Whose the folder view `key` is: a folder panel's, `Files`' subfolder
+    /// preview, or `Files` itself, with `thread` on that folder's machine. By
+    /// the key, as two folders can show side by side, on two machines.
+    fn folder_browsed(
+        &self,
+        key: &str,
+        thread: &ThreadSummary,
+        cx: &App,
+    ) -> (ThreadSummary, PanePreview) {
+        let shows = |m: &&FolderPanelMeta| m.key().as_deref() == Some(key);
+        let panel = self
             .active_preview_panel(cx)
-            .filter(|p| core::folder_panel_path(p).is_some())
-        {
-            if let Some(meta) = self.folder_panels.get(&panel) {
-                return meta.current.clone();
-            }
+            .and_then(|panel| self.folder_panels.get(&panel))
+            .filter(shows)
+            .or_else(|| self.folder_panels.values().find(shows));
+        if let Some(meta) = panel {
+            let thread = self
+                .folder_panel_thread(meta, cx)
+                .unwrap_or_else(|| meta.placed(thread.clone()));
+            return (thread, meta.current.clone());
         }
-        self.previews
+        let preview = self
+            .previews
             .get(&thread.id)
             .filter(|p| matches!(p.target, Target::Folder(_)))
             .cloned()
-            .unwrap_or_else(|| crate::files::files_section_preview(thread))
+            .unwrap_or_else(|| crate::files::files_section_preview(thread));
+        (thread.clone(), preview)
     }
 
     /// The bar's button over a folder: the other view (`FolderModeButton`).
@@ -2690,14 +2739,8 @@ impl SidePane {
     }
 
     #[cfg(feature = "automation")]
-    pub(crate) fn folder_summary_for_path(
-        &self,
-        thread_id: &str,
-        path: &str,
-        _cx: &App,
-    ) -> Option<String> {
-        let key = view_key(thread_id, path);
-        self.folders.views.get(&key).map(|v| v.summary())
+    pub(crate) fn folder_panel_summary(&self, meta: &FolderPanelMeta) -> Option<String> {
+        self.folders.views.get(&meta.key()?).map(|v| v.summary())
     }
 
     /// The folder browser showing, if any: a showing folder panel, `Files`'
@@ -2707,20 +2750,20 @@ impl SidePane {
             .active_preview_panel(cx)
             .filter(|p| core::folder_panel_path(p).is_some())
         {
-            if let Some(meta) = self.folder_panels.get(&panel) {
-                if let Target::Folder(path) = &meta.current.target {
-                    return Some(view_key(&meta.thread_id, path));
-                }
+            if let Some(key) = self.folder_panels.get(&panel).and_then(|m| m.key()) {
+                return Some(key);
             }
         }
         let section = self.section_for(thread);
         if let Some(preview) = self.previews.get(&thread.id).filter(|p| p.from == section) {
             return match &preview.target {
-                Target::Folder(path) => Some(view_key(&thread.id, path)),
+                Target::Folder(path) => {
+                    Some(view_key(&thread.id, thread.runner_id.as_deref(), path))
+                }
                 _ => None,
             };
         }
-        (section == FILES).then(|| view_key(&thread.id, &thread.cwd))
+        (section == FILES).then(|| view_key(&thread.id, thread.runner_id.as_deref(), &thread.cwd))
     }
 
     /// What the path bar shows and has behind its "…".
@@ -2737,9 +2780,7 @@ impl SidePane {
         let owner = self
             .folder_panels
             .iter()
-            .find(|(_, m)| {
-                matches!(&m.current.target, Target::Folder(p) if view_key(&m.thread_id, p) == key)
-            })
+            .find(|(_, m)| m.key().as_deref() == Some(key))
             .map_or(FILES, |(id, _)| id.as_str());
         path_bar_words(&list, self.bar_width(owner), window)
     }
@@ -2766,7 +2807,8 @@ pub(crate) fn folder_command(
     let key = pane
         .current_folder_key(thread, cx)
         .ok_or("no folder is showing in the pane")?;
-    let preview = pane.folder_preview(thread, cx);
+    let (thread, preview) = pane.folder_browsed(&key, thread, cx);
+    let thread = &thread;
     let find = |pane: &SidePane, name: &str| {
         pane.folders
             .views
@@ -3040,7 +3082,7 @@ impl SidePane {
             FolderPanelMeta {
                 current,
                 thread_id: thread.id.clone(),
-                remote: thread.is_remote(),
+                runner_id: thread.runner_id.clone(),
             },
         );
         self.menu = None;
@@ -3054,10 +3096,9 @@ impl SidePane {
             let Some(path) = core::folder_panel_path(panel_id).map(str::to_owned) else {
                 return;
             };
-            let (thread_id, remote) = self.thread(cx).map_or((String::new(), false), |t| {
-                let remote = t.is_remote();
-                (t.id, remote)
-            });
+            let thread_id = self.thread(cx).map_or_else(String::new, |t| t.id);
+            // From its id, as there may be no thread on show yet.
+            let runner_id = core::preview_panel_runner(panel_id).map(str::to_owned);
             self.preview_opened += 1;
             let mut current = PanePreview::new(
                 Target::Folder(path.clone()),
@@ -3070,7 +3111,7 @@ impl SidePane {
                 FolderPanelMeta {
                     current,
                     thread_id,
-                    remote,
+                    runner_id,
                 },
             );
         }
@@ -3094,20 +3135,10 @@ impl SidePane {
         let Target::Folder(path) = &meta.current.target else {
             return;
         };
-        let thread = self
-            .app
-            .upgrade()
-            .and_then(|a| {
-                a.read(cx)
-                    .threads
-                    .get(&meta.thread_id)
-                    .map(|t| (**t).clone())
-            })
-            .or_else(|| self.thread(cx));
-        let Some(thread) = thread else {
+        let Some(thread) = self.folder_panel_thread(&meta, cx) else {
             return;
         };
-        let key = view_key(&thread.id, path);
+        let key = view_key(&thread.id, thread.runner_id.as_deref(), path);
         if self.folders.views.contains_key(&key) {
             self.refresh_folder(&key, cx);
         }
@@ -3234,13 +3265,12 @@ impl SidePane {
             return;
         };
         self.note_move(panel_id, came_from, folder, Move::New);
+        let was = meta.key();
         let mut current = meta.current;
         let there = matches!(&current.target, Target::Folder(p) if p == folder);
         if !there {
-            if let Target::Folder(was) = &current.target {
-                if let Some(view) = self.folders.views.get(&view_key(&meta.thread_id, was)) {
-                    current.memory = view.memory();
-                }
+            if let Some(view) = was.and_then(|key| self.folders.views.get(&key)) {
+                current.memory = view.memory();
             }
             let mut back = std::mem::take(&mut current.back);
             back.push(current);
@@ -3268,14 +3298,10 @@ impl SidePane {
         let Some(meta) = self.folder_panels.get_mut(panel_id) else {
             return;
         };
-        let Target::Folder(folder) = &meta.current.target else {
+        let Some(key) = meta.key() else {
             return;
         };
-        match self
-            .folders
-            .views
-            .get_mut(&view_key(&meta.thread_id, folder))
-        {
+        match self.folders.views.get_mut(&key) {
             Some(view) => view.selection = Selection::of(vec![picked]),
             None => meta.current.memory.selected = vec![picked],
         }
@@ -3305,17 +3331,7 @@ impl SidePane {
         let Target::Folder(path) = &meta.current.target else {
             return div().size_full().into_any_element();
         };
-        let thread = self
-            .app
-            .upgrade()
-            .and_then(|a| {
-                a.read(cx)
-                    .threads
-                    .get(&meta.thread_id)
-                    .map(|t| (**t).clone())
-            })
-            .or_else(|| self.thread(cx));
-        let Some(thread) = thread else {
+        let Some(thread) = self.folder_panel_thread(&meta, cx) else {
             return div().size_full().into_any_element();
         };
         let body = self.render_folder(&thread, path, &meta.current, window, cx);
@@ -3393,7 +3409,7 @@ impl Threadbear {
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {
-        let panel = core::folder_panel(path);
+        let panel = core::folder_panel_on(path, thread.runner_id.as_deref());
         self.side.update(cx, |s, cx| {
             s.open_folder_panel_state(&panel, path, title, thread, cx);
         });
@@ -3407,6 +3423,7 @@ impl Threadbear {
         if !self.side.read(cx).folder_panels.contains_key(panel) {
             if let (Some(path), Some(thread)) = (core::folder_panel_path(panel), self.pane_thread())
             {
+                let thread = crate::elsewhere::for_panel(thread, panel);
                 self.side.update(cx, |s, cx| {
                     s.open_folder_panel_state(panel, path, None, &thread, cx);
                 });
@@ -3417,14 +3434,14 @@ impl Threadbear {
 
     pub(crate) fn folder_panel_title(&self, panel: &str, cx: &App) -> Option<String> {
         let path = core::folder_panel_path(panel)?;
-        Some(
-            self.side
-                .read(cx)
-                .folder_panels
-                .get(panel)
-                .map(|m| m.current.title.clone())
-                .unwrap_or_else(|| core_folders_name(path).to_owned()),
-        )
+        let title = self
+            .side
+            .read(cx)
+            .folder_panels
+            .get(panel)
+            .map(|m| m.current.title.clone())
+            .unwrap_or_else(|| core_folders_name(path).to_owned());
+        Some(self.say_machine(title, core::preview_panel_runner(panel)))
     }
 
     pub(crate) fn folder_panel_tip(&self, panel: &str, cx: &App) -> Option<String> {
@@ -3439,6 +3456,9 @@ impl Threadbear {
                 _ => None,
             })
             .unwrap_or_else(|| root.to_owned());
+        if let Some(runner) = self.runner_elsewhere(core::preview_panel_runner(panel)) {
+            return Some(self.say_machine(current, Some(runner)));
+        }
         let cwd = self.pane_thread().map(|t| t.cwd);
         let rel = core::text::folder(&current, cwd.as_deref(), &crate::files::home_dir());
         let name = core_folders_name(&current);
@@ -3482,7 +3502,7 @@ impl Threadbear {
                     _ => None,
                 })
                 .unwrap_or(root);
-            let remote = meta.is_some_and(|m| m.remote);
+            let remote = core::preview_panel_runner(panel).is_some();
             (current, remote, s.files.prefs.folder_mode)
         };
         let mut row = h_flex().flex_none().items_center().pr(px(4.));

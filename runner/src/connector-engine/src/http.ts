@@ -31,6 +31,8 @@ import type { Gateway } from "./gateway.ts";
 import { type Logger, errorMessage, silentLogger } from "./log.ts";
 import { callerAuthInfo } from "./mcp.ts";
 import { readSecretFile, writeSecretFile } from "./secretFiles.ts";
+import { Readable } from "node:stream";
+import { takeDownload } from "./downloads.ts";
 import { MAX_ATTACHMENT_BYTES, UploadError, saveUpload } from "./uploads.ts";
 import type { Mode } from "./settings.ts";
 import { type SetupSummary, setupSteps } from "./setup.ts";
@@ -77,6 +79,8 @@ export type AppDeps = {
   debugMcp?: boolean;
   // Where POST /uploads keeps files. Without it there's no /uploads.
   uploadsDir?: string;
+  // Where get_attachment leaves files. Without it there's no /downloads.
+  downloadsDir?: string;
   now?: () => number;
 };
 
@@ -315,6 +319,27 @@ export function createApp(deps: AppDeps): Hono<Env> {
       if (error instanceof UploadError) return c.json({ error: error.message }, error.status as 400);
       throw error;
     }
+  });
+
+  // An email attachment get_attachment saved, once (see downloads.ts). The id
+  // is the key. Whatever the sender called the file, it goes out as plain
+  // bytes to save: this origin also has the admin pages, so nothing in it may
+  // ever run here.
+  app.get("/downloads/:id", (c) => {
+    // Hono answers HEAD through here too, and a look at the headers mustn't use the link up.
+    if (c.req.method !== "GET") return c.body(null, 405, { allow: "GET" });
+    const file = deps.downloadsDir ? takeDownload(deps.downloadsDir, c.req.param("id"), now()) : undefined;
+    if (!file) return c.text("This download has expired or was already used. Call get_attachment again.\n", 404, { "cache-control": "no-store" });
+    log.info(`download handed out: ${file.size} bytes`);
+    return c.body(Readable.toWeb(file.stream) as ReadableStream<Uint8Array>, 200, {
+      "content-type": "application/octet-stream",
+      "content-disposition": "attachment",
+      "content-length": String(file.size),
+      "x-content-type-options": "nosniff",
+      "cross-origin-resource-policy": "same-origin",
+      "content-security-policy": "sandbox; default-src 'none'",
+      "cache-control": "no-store",
+    });
   });
 
   // Everything below is for the owner's browser only.
@@ -620,7 +645,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   app.notFound((c) => c.text("Not found\n", 404));
   app.onError((error, c) => {
-    log.error(`${c.req.method} ${c.req.path}: ${errorMessage(error)}`);
+    // A download's id is its key, so it stays out of the log.
+    log.error(`${c.req.method} ${c.req.path.replace(/^\/downloads\/.*/s, "/downloads/:id")}: ${errorMessage(error)}`);
     // The route pattern, not the path, so ids and the like stay out.
     return c.text("Something went wrong\n", 500);
   });

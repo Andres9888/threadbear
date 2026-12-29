@@ -263,6 +263,9 @@ public enum LibrarianReach: Hashable, Sendable {
 /// has started gets 2 and a half minutes in all.
 public struct LibrarianCall: Sendable {
     var backend: any Backend
+    /// The backend to hear the answer on, as the connection can be made afresh
+    /// meanwhile: nil for the one it was sent with.
+    var current: @MainActor () -> (any Backend)?
     var sendWait: Double = 30
     var startWait: Duration = .seconds(45)
     var answerWait: Duration = .seconds(95)
@@ -270,7 +273,10 @@ public struct LibrarianCall: Sendable {
     /// background, whose waits ran out while it heard nothing.
     var lastLook: Duration = .seconds(10)
 
-    public init(_ backend: any Backend) { self.backend = backend }
+    public init(_ backend: any Backend, current: @escaping @MainActor () -> (any Backend)? = { nil }) {
+        self.backend = backend
+        self.current = current
+    }
 
     public func send(_ start: @escaping @Sendable (any Backend) async throws -> String) async -> Result<LibrarianReply, LibrarianProblem> {
         do {
@@ -298,7 +304,7 @@ public struct LibrarianCall: Sendable {
     private func end(of id: String, within wait: Duration) async throws -> CommandStatus? {
         try await withThrowingTaskGroup(of: CommandStatus?.self) { group in
             group.addTask {
-                for try await status in backend.command(id) {
+                for try await status in (await current() ?? backend).command(id) {
                     if let status, status.state == .done || status.state == .failed { return status }
                 }
                 // The stream ended without an answer: the timer decides.

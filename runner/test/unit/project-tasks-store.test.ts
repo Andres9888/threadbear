@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ProjectTaskStore, SINCE_OVERLAP_MS, answerParseView, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
+import { ProjectTaskStore, SINCE_OVERLAP_MS, answerParseView, drainTaskMethods, taskMethods, type ProjectTask, type ProjectTaskDeps, type TasksSource } from '../../src/project-tasks-store.ts';
 import { taskRouter } from '../../src/handover.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
-import { taskLines } from '../../src/threadbear-mcp.ts';
+import { taskInFull, taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
-import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
+import { fillTask, localDay, tagExamples, weekendDue } from '../../src/task-autofill.ts';
 import { askAboutTask, buildTaskAskPrompt, mergeChanges, TASK_ASK_SYSTEM, type TaskAskDeps } from '../../src/task-ask.ts';
 import { taskBadge, taskBadges, dueDay, needsYouOf, statusOf, threadLive, type ThreadLive } from '../../src/task-badge.ts';
 import { matchesView, readMatchView, type Shown, type ShownStatus, type ViewClock } from '../../src/task-view-match.ts';
@@ -115,7 +115,7 @@ function fakeConvex(opts: { apiVersion?: number; page?: number; wholeTruncated?:
   return { rows, changed, calls, deletes, source, notify, write, answer, asked, answered, subscribed, listeners, every, live, hearing, fail: (f: boolean) => (failing = f) };
 }
 
-function make(opts: { source?: () => TasksSource | undefined; home?: string; on?: boolean; workspace?: boolean } = {}) {
+function make(opts: { source?: () => TasksSource | undefined; home?: string; on?: boolean; workspace?: boolean; closingThread?: ProjectTaskDeps['closingThread'] } = {}) {
   const sent: Notification[] = [];
   const clock = new FakeClock();
   const home = opts.home ?? tmpDir();
@@ -128,11 +128,33 @@ function make(opts: { source?: () => TasksSource | undefined; home?: string; on?
     publish: (n) => sent.push(n),
     source: opts.source ?? (() => undefined),
     projectExists: (id) => id === 'p1' || id === 'p2',
+    closingThread: opts.closingThread,
   });
   return { store, sent, clock, home };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
+// For what a busy machine can take longer over than settle.
+async function until(f: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !f(); i++) await settle();
+}
+
+// Ready tasks (taken out 27 Dec 2026) kept hints in tasks.json under `ready`
+// and dismissed them with tasks.update's `dismissReady`.
+test('a tasks.json saved with Ready tasks hints still loads, and drops them on the next save', async () => {
+  const first = make({ workspace: true });
+  const t = first.store.create({ projectId: 'p1', title: 'Check the watcher after Bruce moves', by: 'you' });
+  const file = path.join(first.home, 'tasks.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, ready: [[t.id, { state: 'ready', snapshot: 'x', hint: { id: 'h1', why: 'Moved', expiresAt: 9e15 } }]] }));
+  const { store, home } = make({ workspace: true, home: first.home });
+  assert.equal(store.get(t.id)?.title, t.title);
+  assert.equal('ready' in store.forDisplay(store.get(t.id)!), false);
+  const rpc = taskMethods(store);
+  await assert.rejects(async () => rpc['tasks.update']!({ taskId: t.id, dismissReady: 'h1' }), /taken out/);
+  store.update(t.id, { title: 'Check the watcher' });
+  assert.equal('ready' in JSON.parse(fs.readFileSync(path.join(home, 'tasks.json'), 'utf8')), false);
+});
 
 test('tasks number up per project, nest, and keep titles short and plain', () => {
   const { store, sent } = make();
@@ -914,8 +936,23 @@ test('list_tasks nests subtasks under their parent and marks questions', () => {
   store.create({ projectId: 'p1', title: 'Which way?', type: 'question', parentId: a.id, options: [{ label: 'Left' }, { label: 'Right' }], by: 'librarian' });
   const text = taskLines(store.list({ projectId: 'p1' }), 'Threadbear');
   assert.match(text, /^#1 Parent \(todo · Wayne\)$/m);
-  assert.match(text, /^ {2}#2 Which way\? \(question · todo\)$/m);
-  assert.match(text, /Options: Left \| Right/);
+  assert.match(text, /^ {2}#2 Which way\? \(question · todo\) \+$/m);
+});
+
+// Details were 300 characters a task in every list, and most of read_project.
+test('a list has one line a task and says which have details; one task is shown in full', () => {
+  const { store } = make();
+  const details = `Why it matters.\n\n${'More about it. '.repeat(60)}The end.`;
+  const t = store.create({ projectId: 'p1', title: 'Big one', by: 'you', details, options: [{ label: 'Left' }, { label: 'Right' }], links: [{ title: 'Spec', url: 'https://example.com/spec' }] });
+  for (let i = 0; i < 5; i++) store.create({ projectId: 'p1', title: `Small ${i}`, by: 'you' });
+  const text = taskLines(store.list({ projectId: 'p1' }), 'Threadbear');
+  assert.doesNotMatch(text, /Why it matters|Left/);
+  assert.match(text, /^#1 Big one \(todo\) \+$/m);
+  assert.match(text, /^\+ has details: list_tasks with task shows them\.$/m);
+  const cut = taskLines(store.list({ projectId: 'p1' }), 'Threadbear', false, false, 4);
+  assert.match(cut, /#4 Small 2 .*\n… and 2 more: list_tasks has them all\./);
+  const full = taskInFull(store.get(t.id)!);
+  assert.match(full, /The end\.\nOptions: Left \| Right\nLinks: Spec https:\/\/example\.com\/spec$/);
 });
 
 // The store lists what closed in the last month for the apps. An agent asked
@@ -1195,7 +1232,7 @@ test('a task shows the fields the model is still filling, from its first update 
   assert.deepEqual((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, ['title', 'due']);
 
   answer();
-  await settle();
+  await until(() => !(store.forDisplay(store.get(task.id)!) as Shown).autoFilling);
   assert.equal((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, undefined);
   assert.equal(shownIn(task.id).at(-1), undefined, 'an update says it is done');
 
@@ -1203,7 +1240,7 @@ test('a task shows the fields the model is still filling, from its first update 
   const failing = taskMethods(store, { autoFill: () => Promise.reject(new Error('boom')) });
   const short = failing['tasks.create']({ title: 'Call the bank', autoFields: ['title', 'due'] }) as { task: Shown };
   assert.deepEqual(short.task.autoFilling, ['due']);
-  await settle();
+  await until(() => !(store.forDisplay(store.get(short.task.id)!) as Shown).autoFilling);
   assert.equal((store.forDisplay(store.get(short.task.id)!) as Shown).autoFilling, undefined);
 
   // Nothing automatic, or no model: nothing shows as filling.
@@ -1459,9 +1496,9 @@ test('the fallback due date is the coming weekend, in local time', () => {
   assert.equal(weekendDue(Date.parse('2026-12-19T00:01:00')), '2026-12-20');
 });
 
-// runner.json tasks.alwaysDue: every personal task saved with due on
-// automatic gets a date, except an idea (Mike, 19 Dec 2026).
-test('with alwaysDue, a personal task always gets a due date, but not an idea, and the model failing still gives one', async () => {
+// runner.json tasks.alwaysDue: every open task saved with due on
+// automatic gets a date, including parked ideas and project work.
+test('with alwaysDue, Ideas get review dates and project tasks get dates even if the model fails', async () => {
   const { store } = make({ workspace: true });
   const rpc = taskMethods(store, { autoFill: () => {} });
   const add = (title: string, extra: Record<string, unknown> = {}) => (rpc['tasks.create']({ title, autoFields: ['list', 'tags', 'due'], ...extra }) as { task: ProjectTask }).task;
@@ -1508,16 +1545,20 @@ test('with alwaysDue, a personal task always gets a due date, but not an idea, a
   await fillTask(deps, both, ['list', 'tags', 'due']);
   assert.match(prompts.at(-1)!, /Call the plumber\n\nabout the leak/);
 
-  // An idea stays undated: put on Ideas by the model, or there already.
+  // An idea gets a review date whether the model files it or it was already parked.
   answer = '{"list":"Ideas","due":null}';
   const idea = add('Maybe learn the banjo');
-  assert.deepEqual(await fillTask(deps, idea, ['list', 'tags', 'due']), ['list']);
+  assert.deepEqual(await fillTask(deps, idea, ['list', 'tags', 'due']), ['list', 'due']);
   assert.equal(store.get(idea.id)!.list, 'Ideas');
-  assert.equal(due(idea), undefined);
+  assert.equal(due(idea), '2027-02-12');
   answer = '{"due":null}';
   const parked = add('A shed with a green roof', { list: 'Ideas' });
-  assert.equal(await fillTask(deps, parked, ['tags', 'due']), undefined);
-  assert.equal(due(parked), undefined);
+  assert.deepEqual(await fillTask(deps, parked, ['tags', 'due']), ['due']);
+  assert.equal(due(parked), '2027-02-12');
+  answer = '{"list":"Ideas","due":"2027-01-05"}';
+  const named = add('Think about banjo lessons on January 5');
+  await fillTask(deps, named, ['list', 'due']);
+  assert.equal(due(named), '2027-01-05');
 
   // The model out of room, unreadable, or throwing: still the fallback.
   for (const failure of [undefined, 'Sure! Saturday sounds good.', new Error('cli crashed')]) {
@@ -1538,20 +1579,41 @@ test('with alwaysDue, a personal task always gets a due date, but not an idea, a
   store.update(mine.id, { due: '2027-01-05', by: 'you' });
   assert.equal(await fillTask(deps, mine, ['list', 'tags', 'due']), undefined);
   assert.equal(due(mine), '2027-01-05');
+  // The UI giving up on a slow model is different from clearing the date.
+  for (const clear of [false, true]) {
+    let canFillDue!: () => boolean;
+    let finish!: () => void;
+    const slow = taskMethods(store, { autoFill: (_task, _fields, allowed) => {
+      canFillDue = allowed;
+      return new Promise<void>((resolve) => { finish = resolve; });
+    } });
+    const { task } = slow['tasks.create']({ title: 'Maybe buy a tent', list: 'Ideas', autoFields: ['due'] }) as { task: ProjectTask };
+    store.endAutoFilling(task.id);
+    if (clear) {
+      store.update(task.id, { due: '2027-01-05', by: 'you' });
+      store.update(task.id, { due: null, by: 'you' });
+    }
+    await fillTask({ ...deps, canFillDue }, task, ['due']);
+    finish();
+    assert.equal(due(task), clear ? undefined : '2027-02-12');
+  }
   const picked = add('Pay the window cleaner', { due: '2026-12-22', autoFields: ['list', 'tags'] });
   assert.equal(await fillTask(deps, picked, ['list', 'tags']), undefined);
   assert.equal(due(picked), '2026-12-22');
 
-  // A project's task, or the setting off, keeps the plain rule: no date
-  // unless the words name one, and a failed model changes nothing.
+  answer = new Error('unavailable');
   const work = add('Tidy the uploader logs', { projectId: 'p1' });
-  assert.equal(await fillTask(deps, work, ['list', 'tags', 'due']), undefined);
-  assert.doesNotMatch(systems.at(-1)!, /always a date/);
-  assert.equal(due(work), undefined);
+  assert.deepEqual(await fillTask(deps, work, ['list', 'tags', 'due']), ['due']);
+  assert.match(systems.at(-1)!, /always a date/);
+  assert.equal(due(work), '2026-12-19');
+
+  // Without the setting, only date tasks when the words name a day.
   on = false;
+  answer = '{"due":null}';
   const off = add('Mow the lawn');
   assert.equal(await fillTask(deps, off, ['list', 'tags', 'due']), undefined);
   assert.equal(due(off), undefined);
+  assert.doesNotMatch(systems.at(-1)!, /always a date/);
   answer = new Error('cli crashed');
   await assert.rejects(fillTask(deps, add('Wash the car'), ['due']), /cli crashed/, 'with nothing to fall back on, a throw goes to main.ts as before');
 });
@@ -2700,8 +2762,8 @@ test('a resumed fill leaves a field the phone set while the Mac was down, and on
 });
 
 // docs/protocol/task-workspace.md, "Asking the librarian about a task".
-function askBox(opts: { private?: string; ready?: boolean; alwaysDue?: boolean } = {}) {
-  const made = make({ workspace: true });
+function askBox(opts: { private?: string; alwaysDue?: boolean; closingThread?: ProjectTaskDeps['closingThread'] } = {}) {
+  const made = make({ workspace: true, closingThread: opts.closingThread });
   const { store } = made;
   const prompts: string[] = [];
   let answer: unknown = { say: 'Hello.' };
@@ -2718,7 +2780,6 @@ function askBox(opts: { private?: string; ready?: boolean; alwaysDue?: boolean }
     isPrivate: (id) => id === opts.private,
     comments: async () => ['Waiting on the thumbnail'],
     apply: (changes, adds) => store.applyChanges(changes, 'librarian', adds),
-    ready: () => opts.ready === true,
     alwaysDue: () => opts.alwaysDue === true,
   };
   return { ...made, deps, prompts, say: (a: unknown) => (answer = a), rpc: taskMethods(store, { ask: { warm: () => undefined, ask: (id, text, turns) => askAboutTask(deps, id, text, turns) } }) };
@@ -2955,6 +3016,144 @@ test("a reply that isn't quite the shape asked for is still done, or says it was
   const merge = await ask({ say: 'Same.', offers: [{ label: 'Merge both', merge: { keep: t.id, drop: [a.id, sub.id] } }] });
   await rpc['tasks.apply']!({ changes: merge.offers![0]!.changes });
   assert.deepEqual([store.get(under.id)?.state, store.get(under.id)?.parentId, store.get(sub.id)?.state, store.get(sub.id)?.parentId], ['todo', t.id, 'dropped', a.id]);
+});
+
+// Weekly quality review, 28 Dec 2026: a merge offered, then pressed after more
+// had been written on the other task, dropped the new subtask and copied the
+// old notes.
+test('a merge pressed after the other task gained a subtask or new notes, or this one closed, changes nothing', async () => {
+  for (const [what, since] of Object.entries<(store: ReturnType<typeof make>['store'], keep: string, drop: string, finished: string) => void>({
+    'a new subtask': (store, _, drop) => void store.create({ projectId: 'p1', title: 'New step', parentId: drop, by: 'agent' }),
+    'one under its finished subtask': (store, _keep, _drop, finished) => void store.create({ projectId: 'p1', title: 'New step', parentId: finished, by: 'agent' }),
+    'new notes': (store, _, drop) => void store.update(drop, { details: 'Newer words' }),
+    'a new tag': (store, _, drop) => void store.update(drop, { tags: ['new'] }),
+    'the kept one done': (store, keep) => void store.update(keep, { state: 'done', by: 'you' }),
+  })) {
+    const { store, rpc, say } = askBox();
+    const keep = store.create({ projectId: 'p1', title: 'Keep', by: 'you' });
+    const drop = store.create({ projectId: 'p1', title: 'Same', details: 'Old words', by: 'you' });
+    store.create({ projectId: 'p1', title: 'Step', parentId: drop.id, by: 'agent' });
+    const finished = store.create({ projectId: 'p1', title: 'Finished step', state: 'done', parentId: drop.id, by: 'agent' });
+    say({ say: 'The same.', offers: [{ label: 'Merge', merge: { keep: keep.id, drop: drop.id } }] });
+    const got = await rpc['tasks.ask']!({ taskId: keep.id, text: 'a duplicate?' }) as Asked;
+    since(store, keep.id, drop.id, finished.id);
+    const before = JSON.stringify(store.list({ all: true }));
+    await assert.rejects(async () => rpc['tasks.apply']!({ changes: JSON.parse(JSON.stringify(got.offers![0]!.changes)) as unknown }), /left alone/, what);
+    assert.equal(JSON.stringify(store.list({ all: true })), before, what);
+  }
+});
+
+test('Undo leaves a task it would drop alone once more has been put on or under it', async () => {
+  const { store, rpc, say } = askBox();
+  const t = store.create({ projectId: 'p1', title: 'Launch', by: 'you' });
+  const ask = async (a: unknown) => (say(a), await rpc['tasks.ask']!({ taskId: t.id, text: 'do it' }) as Asked);
+  const undo = (got: Asked) => rpc['tasks.apply']!({ changes: JSON.parse(JSON.stringify(got.undo)) as unknown, undo: true });
+  const add = async () => ({ got: await ask({ say: 'Added.', add: [{ title: 'Email Liz' }] }), task: store.list().at(-1)! });
+  const noted = await add();
+  store.update(noted.task.id, { details: 'She is back on Monday' });
+  await assert.rejects(async () => undo(noted.got), /left alone/);
+  const grown = await add();
+  const step = store.create({ projectId: 'p1', title: 'Find the address', parentId: grown.task.id, by: 'agent' });
+  await assert.rejects(async () => undo(grown.got), /left alone/);
+  assert.deepEqual([noted.task, grown.task, step].map((x) => store.get(x.id)?.state), ['todo', 'todo', 'todo']);
+  // One it opened again, given a subtask since: the same.
+  store.update(t.id, { state: 'dropped' });
+  const opened = await ask({ say: 'Opened.', set: { state: 'todo' } });
+  const fresh = store.create({ projectId: 'p1', title: 'New step', parentId: t.id, by: 'agent' });
+  await assert.rejects(async () => undo(opened), /left alone/);
+  assert.equal(store.get(fresh.id)?.state, 'todo');
+  // The same with a subtask of its own added as it was opened.
+  store.update(t.id, { state: 'dropped' });
+  const both = await ask({ say: 'Opened.', set: { state: 'todo' }, add: [{ title: 'Buy milk', parent: t.id }] });
+  store.create({ projectId: 'p1', title: 'Another step', parentId: t.id, by: 'agent' });
+  await assert.rejects(async () => undo(both), /left alone/);
+});
+
+test('Undo, and a group refused part way, put back what was waiting for a tick', async () => {
+  const away = new Map<string, 'shelved' | 'gone'>();
+  const { store, rpc, say } = askBox({ closingThread: (id) => away.get(id) });
+  const t = store.create({ projectId: 'p1', title: 'Send the invoice', by: 'you' });
+  const sub = store.create({ projectId: 'p1', title: 'Attach the receipt', parentId: t.id, by: 'you' });
+  for (const x of [t, sub]) store.update(x.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  const waiting = () => store.awaitingTick('th1').map((x) => x.id);
+  const ask = async (a: unknown) => (say(a), await rpc['tasks.ask']!({ taskId: t.id, text: 'do it' }) as Asked);
+  const undo = (changes: unknown) => rpc['tasks.apply']!({ changes: JSON.parse(JSON.stringify(changes)) as unknown, undo: true });
+  const done = await ask({ say: 'Done.', set: { state: 'done' } });
+  assert.deepEqual(waiting(), [sub.id]);
+  await undo(done.undo);
+  assert.deepEqual([waiting(), store.waitingWhy('th1') !== undefined], [[t.id, sub.id], true]);
+  // Another thread finished it since: its wait stands, not the older one.
+  const started = await ask({ say: 'Started.', set: { state: 'doing' } });
+  store.update(t.id, { state: 'done', by: 'agent', addThread: 'th2' });
+  await undo(started.undo);
+  assert.deepEqual([store.get(t.id)?.state, store.awaitingTick('th2').map((x) => x.id), waiting()], ['todo', [t.id], [sub.id]]);
+  store.update(t.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  // A drop takes its subtask along, and both come back waiting.
+  const drop = await ask({ say: 'Drop it.', set: { state: 'dropped' } });
+  const dropped = await rpc['tasks.apply']!({ changes: drop.offers![0]!.changes }) as { undo: unknown[] };
+  assert.deepEqual(waiting(), []);
+  await undo(dropped.undo);
+  assert.deepEqual(waiting(), [t.id, sub.id]);
+  // The second of the two is refused by the store, after the first went in.
+  assert.throws(() => store.applyChanges([{ taskId: t.id, set: { state: 'done' }, was: { state: 'todo' } }, { taskId: sub.id, set: { due: 'whenever' }, was: { due: null } }], 'librarian'), /ISO date/);
+  assert.deepEqual(waiting(), [t.id, sub.id]);
+  // The thread was put away, then deleted, before Undo: as those leave it.
+  const again = await ask({ say: 'Done.', set: { state: 'done' } });
+  away.set('th1', 'shelved');
+  await undo(again.undo);
+  assert.deepEqual([waiting(), store.agentFinished().map((f) => f.taskId).includes(t.id)], [[sub.id], true]);
+  const last = await ask({ say: 'Done.', set: { state: 'done' } });
+  away.set('th1', 'gone');
+  await undo(last.undo);
+  assert.deepEqual([store.get(t.id)?.state, store.agentFinished().map((f) => f.taskId)], ['todo', [sub.id]]);
+});
+
+test('a drop in a group never takes along a task the same group moves out, or that was open under it before', async () => {
+  const { store, rpc, say } = askBox();
+  const [a, b, c] = ['A', 'B', 'C'].map((title) => store.create({ projectId: 'p1', title, by: 'you' })) as [ProjectTask, ProjectTask, ProjectTask];
+  const ask = async (x: unknown) => (say(x), await rpc['tasks.ask']!({ taskId: a.id, text: 'do it' }) as Asked);
+  const undo = (got: Asked) => rpc['tasks.apply']!({ changes: JSON.parse(JSON.stringify(got.undo)) as unknown, undo: true });
+  const now = () => [a, b, c].map((x) => [store.get(x.id)?.state, store.get(x.id)?.parentId]);
+  store.update(a.id, { state: 'dropped' });
+  // C goes under A as A is opened again; undone, A's drop comes first of the two.
+  const moved = await ask({ say: 'Done.', others: [{ tasks: [c.id], set: { parent: a.id } }], set: { state: 'todo' } });
+  await undo(moved);
+  assert.deepEqual(now(), [['dropped', undefined], ['todo', undefined], ['todo', undefined]]);
+  // Opened with B open under it already: undone, B stays as it was.
+  store.update(b.id, { parentId: a.id });
+  const opened = await ask({ say: 'Opened.', set: { state: 'todo' } });
+  await undo(opened);
+  assert.deepEqual(now(), [['dropped', undefined], ['todo', a.id], ['todo', undefined]]);
+  // Turned round while two are opened: put back in order, never through a loop.
+  store.update(c.id, { state: 'dropped' });
+  const turned = await ask({ say: 'Done.', others: [{ tasks: [b.id], set: { parent: null } }, { tasks: [c.id], set: { state: 'todo', parent: b.id } }] });
+  const last = store.applyChanges([{ taskId: a.id, set: { state: 'todo', parentId: c.id }, was: { state: 'dropped', parentId: null } }], 'librarian');
+  store.applyChanges(last.undo, 'you');
+  await undo(turned);
+  const all = store.applyChanges([{ taskId: b.id, set: { parentId: null }, was: { parentId: a.id } }, { taskId: c.id, set: { state: 'todo', parentId: b.id }, was: { state: 'dropped', parentId: null } }, { taskId: a.id, set: { state: 'todo', parentId: c.id }, was: { state: 'dropped', parentId: null } }], 'librarian');
+  store.applyChanges(all.undo, 'you');
+  assert.deepEqual(now(), [['dropped', undefined], ['todo', a.id], ['dropped', undefined]]);
+});
+
+test('a group refused part way saves and shows nothing, and one whose Undo a phone could not send is refused', () => {
+  const { store, sent, home } = make({ workspace: true });
+  const t = store.create({ projectId: 'p1', title: 'A', tags: ['x'], by: 'you' });
+  store.update(t.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  const saved = () => fs.readFileSync(path.join(home, 'tasks.json'), 'utf8');
+  const [file, tasks, shown] = [saved(), JSON.stringify(store.list()), sent.length];
+  assert.throws(() => store.applyChanges([{ taskId: t.id, set: { state: 'done', tags: [] }, was: { state: 'todo', tags: ['x'] } }], 'librarian', [{ projectId: 'p1', title: 'Fine', by: 'you' }, { projectId: 'gone', title: 'Not', by: 'you' }]), /No project gone/);
+  assert.deepEqual([saved(), JSON.stringify(store.list()), sent.length, store.awaitingTick('th1').length], [file, tasks, shown, 1]);
+  const many = Array.from({ length: 251 }, (_, i) => store.create({ projectId: 'p1', title: `Step ${i}`, parentId: t.id, by: 'agent' }));
+  assert.throws(() => store.applyChanges([{ taskId: t.id, set: { state: 'dropped' }, was: { state: 'todo' } }], 'librarian'), /too much/);
+  assert.ok(many.every((x) => store.get(x.id)?.state === 'todo'));
+});
+
+test('with alwaysDue, a task the librarian adds without a date gets the one automatic dates would give it', async () => {
+  const { store, rpc, say } = askBox({ alwaysDue: true });
+  const t = store.create({ projectId: 'p1', title: 'Launch', by: 'you' });
+  say({ say: 'Added.', add: [{ title: 'Tidy the shed' }, { title: 'A game about bears', list: 'Ideas', due: null }, { title: 'Email Liz', due: '2026-12-30' }] });
+  await rpc['tasks.ask']!({ taskId: t.id, text: 'add those' });
+  assert.deepEqual(store.list().slice(1).map((x) => x.due), [weekendDue(tuesday()), localDay(tuesday() + 56 * 86_400_000).iso, '2026-12-30']);
 });
 
 test('private projects never reach the librarian box, and it follows the date setting for undated conditions', async () => {

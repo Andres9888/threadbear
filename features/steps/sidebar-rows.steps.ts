@@ -1,4 +1,4 @@
-import { Given, Then, When } from '@cucumber/cucumber';
+import { type DataTable, Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import type { Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
@@ -65,6 +65,21 @@ Then('the row {string} shows a running timer', async function (this: ThreadbearW
 
 Then('the row {string} says {string} on the right', async function (this: ThreadbearWorld, title: string, words: string) {
   await this.until(`"${title}" saying ${words}`, (d) => this.thread(d, title)?.trailing?.startsWith(words));
+});
+
+// mock.background: the jobs a thread's CLI still runs, as the runner tells it.
+Given('{string} has left these jobs running:', async function (this: ThreadbearWorld, title: string, table: DataTable) {
+  const { id } = await this.until(`a thread called "${title}"`, (d) => this.thread(d, title));
+  const tasks = table.hashes().map(({ job, doing, minutes }) => ({
+    kind: 'shell',
+    description: job,
+    ...(doing ? { state: { is: doing, since: new Date(Date.now() - Number(minutes) * 60_000).toISOString() } } : {}),
+  }));
+  await this.app.do({ cmd: 'mock', method: 'background', params: { threadId: id, tasks } });
+});
+
+Then('hovering those words on {string} says {string}', async function (this: ThreadbearWorld, title: string, line: string) {
+  await this.until(`"${title}" with the tip ${line}`, (d) => this.thread(d, title)?.trailingTip?.split('\n').includes(line));
 });
 
 Then('the row {string} shows when it was last active', async function (this: ThreadbearWorld, title: string) {

@@ -79,27 +79,29 @@ impl ArchivePage {
 }
 
 /// The amber behind a search's words, as a highlighter would mark them.
-fn mark_colour(cx: &App) -> Hsla {
+pub(crate) fn mark_colour(cx: &App) -> Hsla {
     let a = if cx.theme().is_dark() { 0.32 } else { 0.4 };
     hsla(42. / 360., 0.9, 0.55, a)
 }
 
 /// `text` with the search's words marked.
 fn marked_text(text: &str, query: &str, fg: Hsla, cx: &App) -> StyledText {
-    let bg = mark_colour(cx);
-    let marks = core::marks(text, query)
-        .into_iter()
-        .map(|r| {
-            (
-                r,
-                HighlightStyle {
-                    color: Some(fg),
-                    background_color: Some(bg),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect::<Vec<_>>();
+    with_marks(text, core::marks(text, query), fg, cx)
+}
+
+/// `text` with these ranges of it marked.
+pub(crate) fn with_marks(
+    text: &str,
+    marks: Vec<std::ops::Range<usize>>,
+    fg: Hsla,
+    cx: &App,
+) -> StyledText {
+    let mark = HighlightStyle {
+        color: Some(fg),
+        background_color: Some(mark_colour(cx)),
+        ..Default::default()
+    };
+    let marks = marks.into_iter().map(|r| (r, mark)).collect::<Vec<_>>();
     StyledText::new(text.to_owned()).with_highlights(marks)
 }
 
@@ -876,15 +878,9 @@ impl Threadbear {
             .filter(|(q, _)| *q == query)
             .map(|(_, e)| e.clone());
         let now = local_now();
-        let own_ids: Vec<String> = if shown {
-            self.shown_sections(cx, crate::now_ms())
-                .iter()
-                .flat_map(|s| s.rows.iter().map(|t| t.id.clone()))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let own: HashSet<&str> = own_ids.iter().map(String::as_str).collect();
+        let sections = self.shown_sections(cx, crate::now_ms());
+        let results = self.search_results(&sections, cx);
+        let own = results.listed();
         let hits = if shown && self.archive.asking.is_none() {
             self.archive_hits_for(&query, &own)
         } else {

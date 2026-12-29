@@ -29,6 +29,18 @@ test('a held task has its nearest parent’s due day', () => {
   assert.equal(describeDay(got.held.get('t')?.due, now)?.text, 'Yesterday');
 });
 
+// Quality review, 28 Dec 2026: due at 2am in Perth, the Today view had it and
+// its row said Yesterday.
+test('a task due early today, written in UTC as yesterday, is today’s in the list and its order', () => {
+  const base = { projectId: 'p', type: 'task', title: 't', state: 'todo', order: 1, rev: 1, by: 'you', threadIds: [] } as const;
+  const perth = { nowMs: Date.parse('2026-12-28T01:00:00Z'), offsetMinutes: 480 };
+  const tasks: ProjectTask[] = [{ ...base, id: 'yesterday', number: 2, due: '2026-12-27' }, { ...base, id: 'early', number: 1, due: '2026-12-27T18:00:00Z', threadIds: ['th'] }];
+  const [all, todays] = [{ all: [] }, { all: [{ field: 'due', op: 'is', values: ['today'] }] }].map((filter) => readTaskViews([{ id: 'a', name: 'A', filter, inbox: true }]));
+  const list = (views: typeof all, inbox: string[] = []) => listInboxTasks(views!, tasks, (t) => shownOf(t, () => undefined), [], inbox, perth);
+  assert.deepEqual([list(all).tasks.map((t) => t.id), list(todays).tasks.map((t) => t.id)], [['yesterday', 'early'], ['early']]);
+  assert.equal(list(all, ['th']).held.get('th')?.due, Date.parse('2026-12-28T00:00:00Z') / 86_400_000);
+});
+
 test('one more than fits is just shown', () => {
   assert.deepEqual(countShown(6, false), { shown: 6, more: 0 });
   assert.deepEqual(countShown(9, false), { shown: 5, more: 4 });
@@ -48,7 +60,10 @@ test('a due date in a row’s words', () => {
   const say = (due?: string) => describeDue(due, now);
   assert.deepEqual(say('2026-12-20'), { text: '3 days late', tone: 'late' });
   assert.deepEqual(say('2026-12-22'), { text: 'Yesterday', tone: 'late' });
-  assert.deepEqual(say('2026-12-23T18:00:00Z'), { text: 'Today', tone: 'today' });
+  // A time is the day it falls on here, whatever day it's written with.
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
+  assert.deepEqual([say(at(23, 0)), say(at(23, 23))], Array(2).fill({ text: 'Today', tone: 'today' }));
+  assert.deepEqual([say(at(22, 23))?.text, say('2026-12-24T09:00:00+99:00')?.text], ['Yesterday', 'Thu 24']);
   assert.deepEqual(say('2026-12-28'), { text: 'Mon 28', tone: '' });
   assert.deepEqual(say('2026-12-30'), { text: '30 Dec', tone: '' });
   assert.deepEqual(say('2027-01-04'), { text: '4 Jan 2027', tone: '' });

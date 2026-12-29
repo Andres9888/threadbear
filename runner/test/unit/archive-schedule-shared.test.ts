@@ -319,7 +319,10 @@ test("sharing switched off: Convex is told till it answers, over a restart, so n
     c.sw.share = true;
     await c.uploaded(A);
     // The hour may have gone up before that text did (a slow computer): it goes again once it's been quiet.
-    await until(async () => (await c.pass(5 * MIN), (await c.find('evening')).length > 0), 'what was missed is put');
+    // A put the tick has begun ends before the clock moves on: asked meanwhile, pass() answers at once, and on
+    // a slow computer the clock ran a day and more ahead, with new periods due before the last was up.
+    const put = () => (c.s as unknown as { scheduled?: Promise<unknown> }).scheduled;
+    await until(async () => (await put(), await c.pass(5 * MIN), (await c.find('evening')).length > 0), 'what was missed is put');
     await until(async () => (await c.s.uploadNow(), !c.cs.row()!.off), 'and shared again');
   }));
 

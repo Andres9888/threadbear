@@ -177,7 +177,7 @@ mostly sibling runs, was near 30.
 4. look, verifyGit: `asGit` is true, but the base isn't vouched.
 5. made: `madeFresh` is skipped (`runner/worktrees.ts:172`), and nothing else happens.
 6. loadCheck: `heldWhy` (`patch-trust.ts:814-826`) sees the reset's ctimes after the record's `at`, but no window covers them, so the patch is trusted.
-7. importPatch: the agent's JS runs in the runner (or its isolated child), outside the sandbox (`patches.ts:547-553`). Setup scripts still need approval, but the import alone is code execution.
+7. importPatch: the agent's JS runs in the runner, outside the sandbox (`patches.ts:547-553`). Setup scripts still need approval, but the import alone is code execution.
 
 **Trace f1b** (`--main=worktreeTrustOwnRepo --step=stepMain`):
 

@@ -19,6 +19,8 @@ public final class PendingCommands {
     }
 
     public private(set) var entries: [CommandKey: Entry] = [:]
+    /// The settings tapped on each thread that its row doesn't have yet, to show on top of it.
+    public private(set) var settings: [String: [ThreadSettingsChange]] = [:]
     @ObservationIgnored private var runs: [CommandKey: Run] = [:]
     @ObservationIgnored private var backend: (any Backend)?
     /// How long until nothing heard is timed out; short in tests.
@@ -115,6 +117,21 @@ public final class PendingCommands {
         return true
     }
 
+    /// Changes a thread's model, effort, pool or login. False, and nothing
+    /// changes, while the last is still being sent: letting go of it could stop
+    /// it. Once the backend has that one, this takes its place.
+    @discardableResult
+    public func changeSettings(_ threadId: String, _ change: ThreadSettingsChange, then: ((PendingCommand) -> Void)? = nil) -> Bool {
+        let key = CommandKey.settings(threadId)
+        guard backend != nil, !self[key].isSending else { return false }
+        settings[threadId] = (self[key].holdsChange ? settings[threadId] ?? [] : []) + [change]
+        forget(key)
+        return start(key, send: { try await $0.update(threadId: threadId, change: .settings(change)) }) { [weak self] state in
+            if !state.holdsChange { self?.settings[threadId] = nil }
+            then?(state)
+        }
+    }
+
     /// Follows a command sent some other way (the composer's), as if `start`
     /// had sent it: for a control that waits on it.
     public func adopt(_ key: CommandKey, commandId: String, value: String? = nil, settle: Duration? = .seconds(3),
@@ -176,6 +193,7 @@ public final class PendingCommands {
         runs.values.forEach { $0.cancel() }
         runs = [:]
         entries = [:]
+        settings = [:]
     }
 
     // MARK: The watcher
@@ -208,6 +226,8 @@ public final class PendingCommands {
             run.watch?.cancel()
             run.then?(after)
         case .timedOut:
+            // Said not to have gone, so one still waiting to go doesn't.
+            if after.id == nil { run.send?.cancel() }
             run.then?(after)
         case .idle, .sending, .queued, .taken:
             break

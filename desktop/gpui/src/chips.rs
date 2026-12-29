@@ -1679,7 +1679,7 @@ pub(crate) fn chip_command(
     let agent = matches!(&row.content, RowContent::User(m) if m.agent_header().is_some());
     let mine = if agent {
         vec![
-            format!("reply-chip-agent-{ix}-"),
+            format!("reply-chip-{}-", crate::rows::message_key(&row.id)),
             format!("agent-chip-agent-{ix}"),
         ]
     } else {

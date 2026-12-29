@@ -82,22 +82,42 @@ When('the thread {string} is opened at the result of call {string}', async funct
   await this.app.do({ cmd: 'open', id: t.id, at: Number(call.slice(1)) * 7 + 5 });
 });
 
-Then('the work around call {string} is open and it\'s lit and on screen', async function (this: ThreadbearWorld, call: string) {
-  await this.until(`${call}'s row lit and on screen`, (d) => d.transcript.lit === `t:${call}` && d.transcript.rows.some((r) => r.id === `t:${call}` && r.onScreen));
+Then('the work around call {string} is open and it\'s marked and on screen', async function (this: ThreadbearWorld, call: string) {
+  await this.until(`${call}'s row marked and on screen`, (d) => d.transcript.found?.row === `t:${call}` && d.transcript.rows.some((r) => r.id === `t:${call}` && r.onScreen));
   const { rows } = (await this.app.dump()).transcript;
   const group = rows.slice(0, rows.findIndex((r) => r.id === `t:${call}`)).findLast((r) => r.kind === 'group');
   assert.equal(group?.expanded, true, 'the group over it is open');
+});
+
+When('I open the work around call {string} and read from there', async function (this: ThreadbearWorld, call: string) {
+  const row = `t:${call}`;
+  const { rows } = await this.until('the thread read', (d) => d.transcript.state === 'loaded' && d.transcript);
+  const group = rows.slice(0, rows.findIndex((r) => r.id === `a:m${call.slice(1)}`)).findLast((r) => r.kind === 'group');
+  assert.ok(group, 'a group before its answer');
+  await this.app.do({ cmd: 'expand', row: group.id });
+  await this.until(`${row} in the list`, (d) => d.transcript.rows.some((r) => r.id === row));
+  await this.app.do({ cmd: 'scroll', row, offset: 0 });
+  await this.until(`${row} on screen`, (d) => d.transcript.rows.find((r) => r.id === row)?.onScreen);
+  reading.set(this, [row]);
+});
+
+// The newest page is 500 events, so 72 of the long thread's questions.
+Then('nothing older has been read', async function (this: ThreadbearWorld) {
+  await new Promise((done) => setTimeout(done, 2000));
+  const { rows } = (await this.app.dump()).transcript;
+  const questions = rows.filter((r) => r.kind === 'user').length;
+  assert.ok(questions > 0 && questions <= 72, `${questions} questions loaded`);
 });
 
 When('the older pages have had time to come in', async function (this: ThreadbearWorld) {
   await new Promise((done) => setTimeout(done, 4000));
 });
 
-Then('the view stays at the thread\'s newest rows, with nothing lit', async function (this: ThreadbearWorld) {
+Then('the view stays at the thread\'s newest rows, with nothing marked', async function (this: ThreadbearWorld) {
   for (let i = 0; i < 10; i += 1) {
     const { transcript } = await this.app.dump();
     assert.equal(transcript.atBottom, true, `not at the bottom after ${i} looks`);
-    assert.deepEqual([transcript.lit ?? null, transcript.seek ?? null], [null, null]);
+    assert.deepEqual([transcript.found ?? null, transcript.seek ?? null], [null, null]);
     await new Promise((done) => setTimeout(done, 200));
   }
 });

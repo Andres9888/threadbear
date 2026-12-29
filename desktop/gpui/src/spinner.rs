@@ -230,6 +230,8 @@ thread_local! {
     static PLACED: RefCell<HashMap<WindowId, Vec<Placed>>> = RefCell::new(HashMap::new());
     /// Counts the frames layers draw: one ends as its layer's paint does.
     static FRAMES: Cell<u64> = const { Cell::new(0) };
+    /// How far in from the left the bar covers the panels (`cover_left`).
+    static COVER_LEFT: Cell<Pixels> = const { Cell::new(gpui_kit::px(0.)) };
     /// The frame each view last said it was drawing in, by window (the
     /// same sidebar can be in a window of its own).
     static DRAWN: RefCell<HashMap<(WindowId, EntityId), u64>> = RefCell::new(HashMap::new());
@@ -411,6 +413,17 @@ fn foot_shown(bottom: f32, y: f32) -> f32 {
     ((bottom - y) / FOOT_FADE).clamp(0., 1.)
 }
 
+/// The left bar is out over the panels this far in (left_bar.rs). The layer
+/// is over them all, so without this the rows' arcs turned on top of the bar.
+pub(crate) fn cover_left(width: Pixels) {
+    COVER_LEFT.set(width);
+}
+
+/// Whether the left bar is over an arc: any but the bar's own.
+fn under_bar(at: Place, left: Pixels, cover: Pixels) -> bool {
+    at != Place::App && left < cover
+}
+
 fn paint_layer(draw: bool, window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let now = Instant::now();
@@ -445,7 +458,11 @@ fn paint_layer(draw: bool, window: &mut Window, cx: &mut App) {
         d.borrow_mut()
             .retain(|key, drew| *drew == frame || placed.contains(key))
     });
-    for arc in arcs.iter().filter(|_| draw) {
+    let cover = COVER_LEFT.get();
+    for arc in arcs
+        .iter()
+        .filter(|a| draw && !under_bar(a.at, a.bounds.left(), cover))
+    {
         let shown = match arc.at {
             Place::App | Place::Hosted => 1.,
             Place::Threads => foot_shown(
@@ -485,7 +502,8 @@ fn next_frame(window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // By name: a glob would bring in GPUI's own `test` attribute in place of Rust's.
-    use super::{foot_shown, FOOT_FADE};
+    use super::{foot_shown, under_bar, Place, FOOT_FADE};
+    use gpui_kit::px;
 
     #[test]
     fn an_arc_fades_with_its_row_at_the_lists_foot() {
@@ -496,6 +514,14 @@ mod tests {
             0.,
             "at the very bottom: gone into the background"
         );
+    }
+
+    #[test]
+    fn the_left_bar_out_over_the_list_covers_its_arcs_but_not_its_own() {
+        assert!(under_bar(Place::Threads, px(30.), px(68.)));
+        assert!(!under_bar(Place::App, px(30.), px(68.)));
+        assert!(!under_bar(Place::Hosted, px(400.), px(68.)));
+        assert!(!under_bar(Place::Threads, px(30.), px(0.)), "bar away");
     }
 }
 

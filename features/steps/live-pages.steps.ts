@@ -167,3 +167,36 @@ Then('the box has no {string} group', async function (this: ThreadbearWorld, gro
   const d = await this.until('the Open Anything box up', (x) => x.anything);
   assert.ok(!d.groups.some((g) => g.title === group), `a ${group} group: ${JSON.stringify(d.groups)}`);
 });
+
+// The open gate's question. A scripted app holds it for the `question`
+// command, as it has no one to press an alert's buttons.
+type Question = { title: string; detail: string; yes: string } | null;
+async function question(world: ThreadbearWorld, answer?: 'yes' | 'no'): Promise<Question> {
+  return JSON.parse(okValue(await world.app.do({ cmd: 'question', ...(answer ? { answer } : {}) }))) as Question;
+}
+
+Then("I'm asked {string} about {string}", async function (this: ThreadbearWorld, title: string, url: string) {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    const up = await question(this);
+    if (up) {
+      assert.equal(up.title, title);
+      assert.ok(up.detail.endsWith(`\n\n${url}`), up.detail);
+      return;
+    }
+    if (Date.now() > deadline) assert.fail(`nothing asked "${title}"`);
+    await new Promise((done) => setTimeout(done, 150));
+  }
+});
+
+Then('no link is asked about', async function (this: ThreadbearWorld) {
+  const until = Date.now() + 2_000;
+  while (Date.now() < until) {
+    assert.equal(await question(this), null);
+    await new Promise((done) => setTimeout(done, 200));
+  }
+});
+
+When(/^I answer (yes|no)$/, async function (this: ThreadbearWorld, answer: 'yes' | 'no') {
+  assert.ok(await question(this, answer), 'no question was up');
+});

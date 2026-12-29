@@ -1,3 +1,19 @@
+import net from 'node:net';
+
+// How long a connect gives one of a host's addresses before trying the next.
+// Node's 500 ms is a timer on the runner's own loop, so a longer stall dropped
+// a good connect for an address the computer couldn't reach. Stalls of 1 to
+// 2 s are common on a busy Mac. No longer than this: a first address that
+// never answers has to leave time for the next within the shortest limits
+// here (convex-keys.ts 3 s, net-probe.ts and connectors.ts 5 s), or a paused
+// thread would never hear the network is back.
+const CONNECT_ATTEMPT_MS = 2000;
+
+/** Once, as the runner starts, before anything connects. */
+export function patientConnects(): void {
+  net.setDefaultAutoSelectFamilyAttemptTimeout(CONNECT_ATTEMPT_MS);
+}
+
 // Fetch's useful error is usually in its cause, or in an AggregateError
 // from trying several addresses. Only codes go into the public message:
 // cause messages and addresses can contain private connection details.

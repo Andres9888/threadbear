@@ -4,6 +4,7 @@
 //! each other (deslop-please's module-cycle).
 
 use crate::style::{self, size};
+use crate::thread::found::FoundWords;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
@@ -85,6 +86,21 @@ pub(crate) fn mono_text(
     mono_block(id, cx)
         .text_color(color)
         .child(SelectableText::new("t", words.into()))
+}
+
+/// `mono_text` with the words of a search marked, in the message it `found`.
+pub(crate) fn mono_marked(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    color: Hsla,
+    found: Option<&FoundWords>,
+    cx: &App,
+) -> Stateful<Div> {
+    let words = words.into();
+    let marks = found.map(|f| f.marks(&words, cx)).unwrap_or_default();
+    mono_block(id, cx)
+        .text_color(color)
+        .child(SelectableText::new("t", words).highlights(marks))
 }
 
 pub(crate) fn mono_block(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {

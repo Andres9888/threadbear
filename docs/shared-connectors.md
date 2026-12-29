@@ -124,6 +124,17 @@ approved it. That's gone. A policy that still says `ask` still loads, reads
 it as `deny` so nothing gets wider access, and the host logs a warning
 naming the file. Change each `ask` to `allow` or `deny`.
 
+## Files on an email
+
+Gmail's `get_attachment` tool gives an agent a file attached to an email. The
+host fetches it from Google (up to 15 MB), keeps it in `state/downloads`, and
+answers with a link under its own address, `/downloads/<id>`, which the agent
+saves it from. The link needs no sign-in, so whoever has it has the file: its
+id is 256 random bits, it works once, and it and the file are gone after ten
+minutes. The file always goes out as plain bytes to save, never as a page.
+Your policy decides who may call the tool, as for any other: one that blocks
+`gmail__get_message` by name should name this one too.
+
 ## One search across your services
 
 Agents get two more tools from the host: `connectors__search` looks in every

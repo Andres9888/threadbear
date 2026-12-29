@@ -63,7 +63,7 @@ function desktopKinds(): string[] {
   const event = read('reducer/event.rs');
   const sidebar = read('sidebar.rs');
   const kinds: Record<string, string[]> = {
-    task: all(read('../../gpui/src/task_receipts.rs') + read('../../gpui/src/task_activity.rs') + read('../../gpui/src/task_ready.rs'), /fn render_(?:task|thread)_(receipt|tasks|suggestion)\(/g),
+    task: all(read('../../gpui/src/task_receipts.rs') + read('../../gpui/src/task_activity.rs'), /fn render_(?:task|thread)_(receipt|tasks)\(/g),
     // And a running council's stage bar, which comes on the thread's summary.
     row: [...all(block(row, /impl RowKind \{/, 'reducer/row.rs'), /RowKind::\w+ => "(\w+)"/g), ...(/pub struct CouncilProgress\b/.test(read('council_bar.rs')) ? ['councilBar'] : [])],
     origin: all(row, /origin\.as_deref\(\) == Some\("(\w+)"\)/g),

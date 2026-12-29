@@ -126,6 +126,8 @@ impl ThreadPane {
                 );
             let query = last_query();
             input.update(cx, |s, cx| s.set_value(query, window, cx));
+            // The view is the find bar's to move from here.
+            self.end_arrival(cx);
             self.find = Some(ThreadFind {
                 input,
                 finder: ThreadFinder::default(),
@@ -226,6 +228,8 @@ impl ThreadPane {
                 doc.update(cx, |s, cx| s.clear_range_highlights(cx));
             }
         }
+        // A search's own marks go back on as the rows are drawn.
+        self.found_words_unmarked();
         if self.subagent_id.is_none() {
             self.focus_composer(window, cx);
         }

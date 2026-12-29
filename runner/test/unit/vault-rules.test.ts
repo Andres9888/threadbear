@@ -552,9 +552,9 @@ test("on any runner but the main Mac's own, nothing about CLAUDE.md changes", ()
   assert.equal(t.rules.globalForSync(), undefined);
   assert.equal(fs.existsSync(path.join(t.dataDir, VAULT_RULES_FILE)), false);
 
-  const main = { dataDir: t.dataDir, realDataDir: t.dataDir, box: false, copyOfReal: false, secondRunner: false };
+  const main = { dataDir: t.dataDir, realDataDir: t.dataDir, copyOfReal: false, secondRunner: false };
   assert.equal(writesGlobalRules(main), true);
-  for (const not of [{ secondRunner: true }, { box: true }, { copyOfReal: true }, { dataDir: t.home }]) {
+  for (const not of [{ secondRunner: true }, { copyOfReal: true }, { dataDir: t.home }]) {
     assert.equal(writesGlobalRules({ ...main, ...not }), false, JSON.stringify(not));
   }
   // Neon 9.1: the same folder by another name.

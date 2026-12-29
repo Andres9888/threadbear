@@ -1,5 +1,6 @@
 package com.mikerosoft.threadbear.android
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mikerosoft.threadbear.kit.Answers
@@ -19,12 +20,14 @@ import com.mikerosoft.threadbear.kit.CommandKey
 import com.mikerosoft.threadbear.kit.CommandState
 import com.mikerosoft.threadbear.kit.CommandStatus
 import com.mikerosoft.threadbear.kit.MarkSeenGate
-import com.mikerosoft.threadbear.kit.MessageHistory
 import com.mikerosoft.threadbear.kit.MessageImage
 import com.mikerosoft.threadbear.kit.MessagePage
+import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.PhoneMessage
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadDetail
+import com.mikerosoft.threadbear.kit.ThreadReader
+import com.mikerosoft.threadbear.kit.ThreadScroll
 import com.mikerosoft.threadbear.kit.TransportError
 import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -61,10 +65,30 @@ data class LocalSend(val key: Long, val text: String, val commandId: String? = n
 /**
  * One open thread (the iPhone's ThreadView state): the thread's row, its
  * newest messages live, what's waiting to send, and sending and stopping.
+ * [at]: the message a search opened it at.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewModel() {
+class ThreadViewModel(private val model: AppModel, val threadId: String, at: OpenAt?, saved: SavedStateHandle) : ViewModel() {
     private val markSeenGate = MarkSeenGate()
+
+    /**
+     * From API 2: the thread's messages as far back as it's been scrolled,
+     * and the one a search opened it at. The live page below is taken in by
+     * the screen as it comes, so that stays a WhileSubscribed query. That the
+     * view is at the message, or the reader's, outlives the app being closed
+     * for memory.
+     */
+    val reader = ThreadReader(
+        viewModelScope, model.connected, at?.seq, arrived = saved.get<Boolean>("arrived") == true, ended = { saved["arrived"] = true },
+    ) { before ->
+        val b = model.backend.value ?: throw TransportError.Server("Not connected.")
+        b.olderMessages(threadId, before, ThreadReader.ROWS, model.apiVersion >= BackendApi.LOGIN_NOTES)
+    }
+
+    /** Who scrolls it: here, as what the reader's on outlives a rotation. */
+    val scroll = ThreadScroll(reader)
+
+    init { viewModelScope.launch { model.backend.drop(1).collect { reader.freshConnection() } } }
 
     val loaded: StateFlow<Loaded> = model.backend.flatMapLatest { b ->
         if (b == null) flowOf(Loaded.Gone) else flow {
@@ -102,7 +126,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
         // Asked for again with notes once phone:me answers: start the history
         // over, or the note-less rows above the new page's top would stay as
         // older ones and the notes among them never be read.
-        if (notes && askedWithoutNotes) { h.startOver(); history.value = null }
+        if (notes && askedWithoutNotes) reader.startOver()
         askedWithoutNotes = !notes
         if (b == null || older) flowOf(null)
         else b.messages(threadId, FIRST_PAGE, notes).retryWhen { cause, _ -> cause !is TransportError.Unauthorized && run { delay(2000); true } }
@@ -116,64 +140,22 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
             .catch { emit(emptyList()) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /**
-     * From API 2: the thread's messages as far back as it's been scrolled
-     * (the kit's MessageHistory): the live page above, taken in by the
-     * screen as it comes (takeLive, so the page stays a WhileSubscribed
-     * query), and older chunks read once each (loadChunk). Published as a
-     * copy after each change; null until the first page.
-     */
-    private val h = MessageHistory()
     /** The live page was last asked for without notes (before phone:me answered). */
     private var askedWithoutNotes = false
-    val history = MutableStateFlow<MessageHistory?>(null)
-    /** A chunk of older rows has been asked for and hasn't come yet. */
-    val loadingChunk = MutableStateFlow(false)
     /** Before API 2: the oldest seq when Load earlier was tapped, until older messages arrive or the runner says it couldn't. */
     val loadingBefore = MutableStateFlow<Int?>(null)
-
-    fun takeLive(page: MessagePage) {
-        h.takeLive(page)
-        history.value = h.copy()
-    }
 
     /**
      * API 37: pictures of rows read once. A picture can finish uploading
      * after its row went into a chunk or slid off the live page, and neither
      * is read again. This follows only from the first row read once.
      */
-    val lateImages: StateFlow<List<MessageImage>> = combine(model.backendAnd { it in 1 until BackendApi.IMAGES }, history.map { it?.lateImagesFrom }.distinctUntilChanged()) { (b, older), from -> Triple(b, older, from) }
+    val lateImages: StateFlow<List<MessageImage>> = combine(model.backendAnd { it in 1 until BackendApi.IMAGES }, reader.history.map { it?.lateImagesFrom }.distinctUntilChanged()) { (b, older), from -> Triple(b, older, from) }
         .flatMapLatest { (b, older, from) ->
             if (b == null || from == null || older) flowOf(emptyList())
             else b.images(threadId, from).retryWhen { cause, _ -> cause !is TransportError.Unauthorized && run { delay(2000); true } }
                 .catch { emit(emptyList()) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    fun takeLateImages(images: List<MessageImage>) {
-        if (h.live == null) return
-        h.takeLateImages(images)
-        history.value = h.copy()
-    }
-
-    /** Older rows than the live page holds, read once (MessageHistory). */
-    fun loadChunk() {
-        val b = model.backend.value ?: return
-        if (loadingChunk.value) return
-        val before = h.nextBefore ?: return
-        loadingChunk.value = true
-        viewModelScope.launch {
-            try {
-                val chunk = b.olderMessages(threadId, before, MORE_PER_PAGE, model.apiVersion >= BackendApi.LOGIN_NOTES)
-                if (h.takeOlder(chunk, before)) history.value = h.copy()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                model.report(e)
-            } finally {
-                loadingChunk.value = false
-            }
-        }
-    }
 
     /**
      * A backend before API 2: the runner pages older messages in, and they
@@ -210,7 +192,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
     private fun markSeen(d: ThreadDetail) {
         if (markSeenGate.shouldSend(d.thread)) {
             // Opening it reads it, as on the Mac. Once per visit.
-            viewModelScope.launch { runCatching { model.backend.value?.update(threadId, ThreadChange.MarkSeen) } }
+            viewModelScope.launch { runCatching { model.backend.value?.update(threadId, ThreadChange.MarkSeen) }.onFailure(markSeenGate::failed) }
         }
     }
 
@@ -241,6 +223,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
         val shown = if (photos.isEmpty()) words
             else WaitingSends.mirrored(WaitingSend("", CommandState.PENDING, words, photoCount, 0.0, videoCount.takeIf { it > 0 }))
         locals.update { it + LocalSend(key, shown) }
+        scroll.toEnd()
         viewModelScope.launch {
             try {
                 // Up already, as Send waits for them; one that failed gets a fresh try.
@@ -300,7 +283,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
     fun answer(approvalId: String, questions: List<Question>, chosen: Map<Int, Set<String>>, typed: String) {
         val answers = Answers.build(questions, chosen, typed)
         if (answers.isEmpty()) return
-        answerCard(approvalId, "answer") { it.answer(threadId, approvalId, answers, Answers.summary(questions, answers)) }
+        answerCard(approvalId, "answer") { it.answer(threadId, approvalId, Answers.forWire(questions, answers), Answers.summary(questions, answers)) }
     }
 
     /** Sealed here to the paired Mac's key; refused if the card's key isn't that one. */
@@ -477,6 +460,5 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
 
     companion object {
         const val FIRST_PAGE = 80
-        const val MORE_PER_PAGE = 200
     }
 }

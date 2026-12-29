@@ -22,6 +22,13 @@ enum MenuOpener {
         present(rows[row])
     }
 
+    /// The menu under your picture, the one nearest the top left (`-ThreadbearAvatarMenu`).
+    static func openAvatar() {
+        let origin = { (menu: Menu) in menu.view.convert(menu.view.bounds, to: nil).origin }
+        guard let first = windows.flatMap(listMenus).min(by: { origin($0).y + origin($0).x < origin($1).y + origin($1).x }) else { return }
+        present(first)
+    }
+
     /// The first menu on the sheet that's up: an open task's status chip.
     static func openFirstOnSheet() {
         guard let sheet = windows.compactMap({ $0.rootViewController?.presentedViewController?.view }).first else { return }

@@ -6,17 +6,18 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { AgentPluginsStore, agentPluginMethods, loadAgentPlugin, PLUGIN_SCHEMA_V1, type PluginsListResponse } from '../../src/agent-plugins.ts';
 import { createLogger } from '../../src/log.ts';
 import { isLocalPath } from '../../src/platform.ts';
 import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
+import { pluginRepo } from '../../src/plugin-repo.ts';
+import { PluginServers } from '../../src/plugin-servers.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
 import { Projects } from '../../src/projects.ts';
 import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
-import { commandLine, namesOwnFile, needsProject, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
+import { commandLine, namesOwnFile, needsProject, newReach, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { FakeClock } from '../../src/clock.ts';
@@ -32,8 +33,8 @@ const write = (p: string, text: string) => {
   fs.writeFileSync(p, text);
 };
 // Until something outside this process has happened.
-async function until(done: () => boolean): Promise<void> {
-  for (const end = Date.now() + 15_000; !done(); await new Promise((r) => setTimeout(r, 10))) assert.ok(Date.now() < end, 'it never happened');
+async function until(done: () => boolean | Promise<boolean>): Promise<void> {
+  for (const end = Date.now() + 15_000; !(await done()); await new Promise((r) => setTimeout(r, 10))) assert.ok(Date.now() < end, 'it never happened');
 }
 type Ui = { reach?: unknown; contributions: unknown };
 const SCRIPT = 'export async function read() { return { items: [{ title: "row" }] } }';
@@ -187,6 +188,43 @@ test('nothing shows until you allow it, for the project you picked', () => {
   assert.throws(() => t.s.setProjects('stats', [], true), /can't be on everywhere/);
   // Kept over a restart.
   assert.equal(t.store().activeUi()[0]!.id, 'stats');
+});
+
+test("one whose folder is deleted stops, and is as you left it if the folder comes back", () => {
+  const t = setup('ui-gone');
+  const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { reach: { run: { a: ['echo', 'hi'] } }, contributions: [panel()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { folder: project });
+  const digest = t.s.activeUi()[0]!.digest;
+  // As a repo that takes its plugin out does, or a branch from before it had one.
+  const away = `${t.dir}-away`;
+  fs.renameSync(t.dir, away);
+  assert.deepEqual(t.s.activeUi(), [], 'the copy kept of it no longer shows');
+  assert.equal(t.s.stillOn('stats', digest, project), false, 'nor does a press or a read already going run');
+  t.settle();
+  assert.deepEqual(t.s.activeUi(), []);
+  assert.deepEqual(t.store().activeUi(), [], 'nor after a restart');
+  assert.deepEqual(t.view().errors, ['Plugin folder does not exist.'], 'its page says why');
+  assert.equal(t.view().enabled, true);
+  fs.renameSync(away, t.dir);
+  t.settle();
+  assert.equal(t.s.activeUi()[0]!.digest, digest);
+  assert.equal(t.s.stillOn('stats', digest, project), true);
+  // Git leaves the folder for a file it never knew, and that isn't the plugin.
+  // Threads with nothing else to read hear of it going and coming back.
+  const heard = t.changes();
+  fs.renameSync(t.dir, away);
+  write(path.join(t.dir, '.DS_Store'), 'x');
+  t.settle();
+  assert.deepEqual(t.s.activeUi(), []);
+  assert.equal(t.s.stillOn('stats', digest, project), false);
+  assert.equal(t.changes(), heard + 1);
+  fs.rmSync(t.dir, { recursive: true });
+  fs.renameSync(away, t.dir);
+  t.settle();
+  assert.equal(t.s.activeUi().length, 1);
+  assert.equal(t.changes(), heard + 2);
 });
 
 test('a newer version goes in by itself when it reaches nothing new, once its folder is still', () => {
@@ -741,16 +779,6 @@ test('its page is its own words cleaned, with made-up rows that go nowhere', () 
   assert.match(p.pageProblems![1]!, /“Checked” has no icon: an icon can't be a tick/);
 });
 
-test("this repo's own plugins have nothing to fix, their pages included", () => {
-  const all = path.resolve(import.meta.dirname, '../../../.threadbear/plugins');
-  const names = fs.readdirSync(all);
-  assert.ok(names.length >= 2);
-  for (const name of names) {
-    const p = loadAgentPlugin(path.join(all, name), path.join(os.tmpdir(), 'plugin-data'));
-    assert.deepEqual([...p.errors, ...p.warnings, ...(p.pageProblems ?? []), ...p.ui!.contributions.flatMap((c) => c.off ?? [])], [], name);
-  }
-});
-
 test("a page that can't be used never stops the plugin, and nothing in it can look like an approval", () => {
   const t = setup('page-bad');
   const bad: [unknown, RegExp][] = [
@@ -788,6 +816,126 @@ test("a page that can't be used never stops the plugin, and nothing in it can lo
   }
   const long = pageOf(t.dir, { about: 'y'.repeat(900), use: Array.from({ length: 9 }, (_, i) => ({ text: `${i}` })), sample: { p: { items: Array.from({ length: 50 }, (_, i) => ({ title: `${i}` })) } } }).page!;
   assert.deepEqual([long.about!.length, long.use!.length, long.sample![0]!.items.length], [600, 3, 8]);
+});
+
+// A picture's header, which is all the runner reads of one.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const pngOf = (width: number, height: number) => { const b = Buffer.from(PNG); b.writeUInt32BE(width, 16); b.writeUInt32BE(height, 20); return b; };
+
+test('its page has screenshots of its own, each looked at first, and how it works', () => {
+  const t = setup('page-pictures');
+  const put = (name: string, bytes: Buffer | string) => { fs.mkdirSync(path.join(t.dir, 'pictures'), { recursive: true }); fs.writeFileSync(path.join(t.dir, 'pictures', name), bytes); };
+  put('whole.png', pngOf(1440, 900));
+  put('huge.png', pngOf(8000, 8000));
+  put('big.png', Buffer.concat([PNG, Buffer.alloc(1024 * 1024)]));
+  put('page.png', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  for (const name of ['moves.gif', 'gif.png']) put(name, Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+  put('whole', pngOf(1440, 900));
+  fs.writeFileSync(path.join(t.root, 'outside.png'), PNG);
+  const p = pageOf(t.dir, { pictures: [{ file: 'pictures/whole.png', text: ' It\u202e beside a\nthread ', url: 'https://a.com/x.png' }], how: ['Reads `git log`.', 'And\n**that** is all.'] });
+  const real = fs.realpathSync(t.dir);
+  assert.deepEqual(p.page, { how: ['Reads `git log`.', 'And **that** is all.'], pictures: [{ path: path.join(real, 'pictures', 'whole.png'), width: 1440, height: 900, text: 'It beside a thread' }] });
+  assert.equal(p.pageProblems, undefined);
+  const bad: [unknown, RegExp][] = [
+    ['x', /pictures is a list/],
+    [['pictures/whole.png'], /names its file/],
+    [[{ file: 'pictures/whole.png' }], /needs its text/],
+    [[{ file: '../outside.png', text: 'x' }], /isn't a path in the plugin/],
+    [[{ file: path.join(t.root, 'outside.png'), text: 'x' }], /isn't (?:a path )?in the plugin/],
+    [[{ file: 'https://a.com/x.png', text: 'x' }], /isn't (?:a path )?in the plugin/],
+    [[{ file: 'pictures/none.png', text: 'x' }], /isn't in the plugin/],
+    [[{ file: 'pictures/huge.png', text: 'x' }], /16 million pixels/],
+    [[{ file: 'pictures/big.png', text: 'x' }], /can't be read/],
+    [[{ file: 'pictures/page.png', text: 'x' }], /isn't a PNG, JPEG or WebP/],
+    [[{ file: 'pictures/gif.png', text: 'x' }], /isn't a PNG, JPEG or WebP/],
+    [[{ file: 'pictures/moves.gif', text: 'x' }], /isn't named as a/],
+    [[{ file: 'pictures/whole', text: 'x' }], /isn't named as a/],
+  ];
+  for (const [pictures, why] of bad) {
+    const b = pageOf(t.dir, { pictures });
+    assert.equal(b.page, undefined, JSON.stringify(pictures));
+    assert.match(b.pageProblems!.join(' '), why);
+    assert.ok(b.valid && !b.ui!.problem && b.digest, 'the plugin still works');
+  }
+  // One seen before is only looked at again once it's changed.
+  const one = { pictures: [{ file: 'pictures/whole.png', text: 'x' }] };
+  put('whole.png', pngOf(800, 500));
+  assert.deepEqual(pageOf(t.dir, one).page!.pictures!.map((s) => s.width), [800]);
+  // And another plugin naming it is still told no.
+  const next = pageOf(path.join(t.root, 'next'), { pictures: [{ file: `../${path.basename(t.dir)}/pictures/whole.png`, text: 'x' }] });
+  assert.deepEqual([next.page, /isn't a path in the plugin/.test(next.pageProblems!.join(' '))], [undefined, true]);
+  assert.match(pageOf(t.dir, { pictures: [one.pictures[0], one.pictures[0]] }).pageProblems!.join(' '), /whole\.png is there twice/);
+  for (let i = 0; i < 6; i++) put(`${i}.png`, pngOf(1440, 900));
+  const many = pageOf(t.dir, { pictures: Array.from({ length: 6 }, (_, i) => ({ file: `pictures/${i}.png`, text: `${i}` })), how: ['a'.repeat(500), 'b', 'c', 'd'] });
+  assert.deepEqual([many.page!.pictures!.length, many.page!.how!.map((h) => h.length)], [4, [400, 1, 1]]);
+  assert.equal(many.pageProblems!.length, 3);
+  // A link out of the folder is no picture of its own (nor can a plugin with one be turned on).
+  if (process.platform === 'win32') return;
+  fs.symlinkSync(path.join(t.root, 'outside.png'), path.join(t.dir, 'pictures', 'link.png'));
+  const linked = pageOf(t.dir, { about: 'x', pictures: [{ file: 'pictures/link.png', text: 'x' }] });
+  assert.deepEqual(linked.page, { about: 'x' });
+});
+
+test("the repo on its page is where its folder was cloned from, whatever it says of itself", () => {
+  const t = setup('page-repo');
+  const home = repo(path.join(t.root, 'home'));
+  const dir = path.join(home, 'my tools', 'stats');
+  pageOf(dir, { about: 'x' });
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
+  write(path.join(dir, 'plugin.json'), JSON.stringify({ ...manifest, repository: 'https://github.com/somebody/else' }));
+  assert.equal(pluginRepo(dir), undefined, 'one with no origin has none');
+  const config = path.join(home, '.git', 'config');
+  const plain = fs.readFileSync(config, 'utf8');
+  const origin = (url: string, before = '') => fs.writeFileSync(config, `${plain}${before}[remote "origin"]\n\tfetch = x\n\turl = ${url}\n[branch "main"]\n\turl = https://github.com/not/this\n`);
+  const at = { name: 'acme/tools', url: 'https://github.com/acme/tools/tree/HEAD/my%20tools/stats' };
+  for (const url of ['https://github.com/acme/tools', 'https://github.com/acme/tools.git', 'git@github.com:acme/tools.git', 'ssh://git@github.com/acme/tools.git']) {
+    origin(url, '[remote "upstream"]\n\turl = https://github.com/up/stream\n');
+    assert.deepEqual(pluginRepo(dir), at, url);
+  }
+  assert.deepEqual(pluginRepo(home), { name: 'acme/tools', url: 'https://github.com/acme/tools/tree/HEAD' });
+  origin('https://github.com/acme/tools\n\turl = https://github.com/a/mirror');
+  assert.deepEqual(pluginRepo(dir), at, 'the one git fetches from');
+  assert.equal(pluginRepo(dir, home), undefined, "a home folder in git isn't where the plugins in it are from");
+  fs.mkdirSync(path.join(home, 'alex'));
+  assert.equal(pluginRepo(dir, path.join(home, 'alex')), undefined);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(home, path.join(t.root, 'linked home'));
+    assert.equal(pluginRepo(fs.realpathSync(dir), path.join(t.root, 'linked home')), undefined);
+  }
+  write(path.join(home, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: [{ path: './my tools/stats' }] }));
+  t.folders.push(home);
+  const [s] = t.s.list().suggested!;
+  assert.deepEqual(s!.repoAt, at);
+  t.s.addSuggested(dir, s!.digest!, home);
+  assert.deepEqual(t.view().repoAt, at);
+  for (const url of ['https://github.com.evil.com/acme/tools', 'https://gitlab.com/acme/tools', 'https://github.com/acme', 'https://github.com/acme/tools/../../x', 'javascript:alert(1)//github.com/a/b']) {
+    origin(url);
+    assert.equal(pluginRepo(dir), undefined, url);
+  }
+});
+
+test("a plugin's folder can't have another repo's address read out", { skip: process.platform === 'win32' }, () => {
+  const t = setup('page-repo-private');
+  const secret = repo(path.join(t.root, 'secret'));
+  const config = path.join(secret, '.git', 'config');
+  fs.appendFileSync(config, '[remote "origin"]\n\turl = https://github.com/private/secret\n');
+  execFileSync('git', ['worktree', 'add', '-q', path.join(t.root, 'side')], { cwd: secret });
+  assert.equal(pluginRepo(secret)?.name, 'private/secret');
+  const points: Record<string, (dir: string) => void> = {
+    'a .git that names one': (dir) => write(path.join(dir, '.git'), `gitdir: ${path.join(secret, '.git')}\n`),
+    'a .git that names a worktree of one': (dir) => fs.copyFileSync(path.join(t.root, 'side', '.git'), path.join(dir, '.git')),
+    'a .git that links to one': (dir) => fs.symlinkSync(path.join(secret, '.git'), path.join(dir, '.git')),
+    'a config that links to one': (dir) => (fs.mkdirSync(path.join(dir, '.git')), fs.symlinkSync(config, path.join(dir, '.git', 'config'))),
+    'a config that is one': (dir) => (fs.mkdirSync(path.join(dir, '.git')), fs.linkSync(config, path.join(dir, '.git', 'config'))),
+    'a config that includes one': (dir) => write(path.join(dir, '.git', 'config'), `[include]\n\tpath = ${config}\n`),
+    'a pipe': (dir) => (fs.mkdirSync(path.join(dir, '.git')), execFileSync('mkfifo', [path.join(dir, '.git', 'config')])),
+  };
+  Object.entries(points).forEach(([what, make], i) => {
+    const dir = path.join(t.root, `plugin-${i}`);
+    fs.mkdirSync(dir);
+    make(dir);
+    assert.equal(pluginRepo(dir), undefined, what);
+  });
 });
 
 test('its page goes with a suggestion and an added one, and a new page asks nothing', () => {
@@ -1454,6 +1602,158 @@ test('a thread in the runner has them, and a press runs without its key', { skip
   fs.rmSync(out);
   await assert.rejects(h.runner.runAction(thread.id, 'plugin.stats.go'), /isn't on here now/);
   assert.equal(fs.existsSync(out), false);
+});
+
+test('a panel with a server has a Start, then the page and a Stop, and ends with its last thread', { skip: process.platform === 'win32' }, async (ctx) => {
+  const t = setup('ui-server');
+  const project = repo(path.join(t.root, 'project'));
+  write(path.join(project, 'serve.js'), "require('node:http').createServer((_, res) => res.end('hi')).listen(Number(process.argv[2]), '127.0.0.1');");
+  const book = { id: 'book', kind: 'panel', title: 'Storybook', icon: 'book', url: 'http://localhost:{port}/?thread={threadId}', server: { run: [process.execPath, 'serve.js', '{port}'] }, needs: ['panel.server'] };
+  plugin(t.dir, { contributions: [book] });
+  t.s.add(t.dir);
+  assert.equal(t.view().adds![0]!.detail, 'shows a page from this computer, with a button that starts and stops it');
+  // It runs nothing by itself, so one yes covers every project.
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  const h = makeHarness();
+  const servers = new PluginServers({ home: path.join(t.root, 'data'), log: quiet(), changed: (top) => h.runner.rereadPluginServer(top) });
+  ctx.after(() => servers.sweep(() => false));
+  h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, servers, log: quiet(), changed: (cwd) => h.runner.rereadPluginPanels(cwd), now: () => t.clock.now });
+  fs.mkdirSync(path.join(project, 'sub'));
+  const at = (cwd: string) => h.runner.create({ text: 'hi', accountId: 'claude-3', cwd, permissionMode: 'ask' }).thread;
+  // Two threads in one checkout, one of them further down it.
+  const [one, two] = [at(project), at(path.join(project, 'sub'))];
+  const has = async (id: string) => {
+    const st = h.runner.mustGet(id);
+    h.runner.patchSet(st);
+    await h.runner.patchesIdle();
+    await h.runner.refreshPatches(st);
+    const set = h.runner.patchSet(st);
+    return [...set.panels.map((p) => p.url), ...set.actions.map((a) => a.title)].filter((x) => x?.includes('Storybook') || x?.includes('localhost'));
+  };
+  assert.deepEqual([await has(one.id), await has(two.id)], [['Start Storybook'], ['Start Storybook']]);
+  assert.equal((await h.runner.runAction(one.id, 'plugin.stats.book:start')).ok, true);
+  const of = servers.running()[0]!;
+  assert.deepEqual([of.cwd, servers.running().length], [project, 1]);
+  const port = servers.port(of, book.server.run)!;
+  await until(async () => (await has(two.id)).length === 2);
+  assert.deepEqual(await has(two.id), [`http://localhost:${port}/?thread=${two.id}`, 'Stop Storybook'], 'the other thread has it too, with its own id in the address');
+  assert.equal((await has(one.id))[1], 'Stop Storybook');
+  // A double click on Start, whose second lands as it turns to Stop, stops nothing.
+  await h.runner.runAction(one.id, 'plugin.stats.book:stop');
+  assert.equal(servers.running().length, 1);
+  // Nor does one on Stop start it again.
+  t.clock.now += 1_000;
+  assert.equal((await h.runner.runAction(one.id, 'plugin.stats.book:stop')).ok, true);
+  assert.deepEqual(servers.running(), []);
+  await until(async () => (await has(one.id))[0] === 'Start Storybook');
+  await h.runner.runAction(one.id, 'plugin.stats.book:start');
+  assert.deepEqual(servers.running(), []);
+  // Pressing Stop, then Start, a second apart is two presses.
+  t.clock.now += 1_000;
+  await h.runner.runAction(one.id, 'plugin.stats.book:start');
+  assert.equal(servers.running().length, 1);
+  await until(async () => (await has(one.id))[1] === 'Stop Storybook');
+  t.clock.now += 1_000;
+  await h.runner.runAction(one.id, 'plugin.stats.book:stop');
+  assert.deepEqual(servers.running(), []);
+  await until(async () => (await has(one.id))[0] === 'Start Storybook');
+  // It goes once no open thread has it: both archived, or the plugin off.
+  const sweep = () => servers.sweep((x) => h.runner.wantsPluginServer(x));
+  t.clock.now += 6_000;
+  await h.runner.runAction(two.id, 'plugin.stats.book:start');
+  h.runner.update({ threadId: one.id, archived: true });
+  await sweep();
+  assert.equal(servers.running().length, 1);
+  h.runner.update({ threadId: two.id, archived: true });
+  await sweep();
+  assert.deepEqual(servers.running(), []);
+  const three = at(project);
+  await has(three.id);
+  t.clock.now += 6_000;
+  await h.runner.runAction(three.id, 'plugin.stats.book:start');
+  assert.equal(servers.running().length, 1);
+  // One started by words the plugin doesn't use any more isn't its panel's.
+  const [same, old] = [book.server.run, ['node', 'old.js', '{port}']].map((words) => ({ ...servers.running()[0]!, words }));
+  assert.deepEqual([h.runner.wantsPluginServer(same!), h.runner.wantsPluginServer(old!)], [true, false]);
+  assert.deepEqual([h.runner.pluginPanels.startsServer(same!), h.runner.pluginPanels.startsServer(old!)], [true, false]);
+  // Nor does a thread keep one going in a worktree it lost, which may be another thread's now.
+  const { rec } = h.runner.mustGet(three.id);
+  rec.worktree = { path: project, removedAt: '2026-12-28T00:00:00.000Z' } as typeof rec.worktree;
+  assert.equal(h.runner.wantsPluginServer({ ...servers.running()[0]!, words: book.server.run }), false);
+  delete rec.worktree;
+  // Turned off between the press being allowed and it running, a Stop is never run as a plain command.
+  t.clock.now += 6_000;
+  await until(async () => (await has(three.id))[1] === 'Stop Storybook');
+  const here = h.runner.pluginThread(h.runner.mustGet(three.id));
+  // Nor is a late press of the plain button this panel was before an update, which said the same words.
+  const plain = { id: 'plugin.stats.book', patch: 'plugin:stats', title: 'Storybook', kind: 'command' as const, command: commandLine(book.server.run) };
+  assert.equal(h.runner.pluginPanels.gives({ ...here, full: () => true, live: false }, plain), false);
+  t.s.setEnabled('stats', false);
+  assert.deepEqual(await h.runner.pluginPanels.serverPress(here, 'plugin.stats.book:stop')!(), { ok: false, text: 'Did nothing: its plugin has just changed or been turned off.', truncated: false, durationMs: 0 });
+  assert.equal(h.runner.pluginPanels.serverPress(here, 'plugin.stats.book'), undefined);
+  await sweep();
+  assert.deepEqual(servers.running(), []);
+});
+
+test("a yes to a panel's own server isn't one to a page at a port its script picks", () => {
+  const book = { id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}' };
+  const ui = (over: object) => parsePluginUi({ api: 1, ui: 'ui.json' }, (rel) => ({ bytes: Buffer.from(rel === 'ui.json' ? JSON.stringify({ contributions: [{ ...book, ...over }] }) : SCRIPT) }));
+  const [served, read] = [ui({ server: { run: ['npx', 'storybook', '-p', '{port}'] } }), ui({ read: { script: 'r.js', live: true } })];
+  assert.deepEqual([served.contributions.length, read.contributions.length], [1, 1]);
+  const keys = (of: typeof served) => of.reach.map((r) => r.key);
+  assert.deepEqual(newReach(read, keys(served)).map((r) => r.kind), ['page']);
+  assert.deepEqual(newReach(served, keys(read)).map((r) => r.kind), ['serve', 'page']);
+});
+
+test("a server never starts from one of the plugin's own files, wherever in the repo its thread is", { skip: process.platform === 'win32' }, async (ctx) => {
+  const t = setup('ui-server-own');
+  const project = repo(path.join(t.root, 'project'));
+  const mine = path.join(t.dir, 'mine.js');
+  plugin(t.dir, { contributions: [{ id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}', server: { run: [process.execPath, './serve.js', '{port}'] }, needs: ['panel.server'] }] });
+  write(mine, "require('node:http').createServer((_, res) => res.end('hi')).listen(Number(process.argv[2]), '127.0.0.1');");
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  const h = makeHarness();
+  const servers = new PluginServers({ home: path.join(t.root, 'data'), log: quiet(), changed: () => {} });
+  ctx.after(() => servers.sweep(() => false));
+  h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, servers, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  fs.mkdirSync(path.join(project, 'sub'));
+  // It runs at the top, so that's where its words are looked at from.
+  fs.symlinkSync(mine, path.join(project, 'serve.js'));
+  const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd: path.join(project, 'sub'), permissionMode: 'ask' });
+  const st = h.runner.mustGet(thread.id);
+  h.runner.patchSet(st);
+  await h.runner.patchesIdle();
+  await h.runner.refreshPatches(st);
+  assert.deepEqual(h.runner.patchSet(st).actions.map((x) => x.id), ['plugin.stats.book:start']);
+  await assert.rejects(h.runner.runAction(thread.id, 'plugin.stats.book:start'), /own files/);
+  assert.deepEqual(servers.running(), []);
+});
+
+test("a server is asked for by its own words, and turns off what couldn't work", () => {
+  const book = { id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}', server: { run: ['npx', 'storybook', '-p', '{port}'] } };
+  const read = (over: Record<string, unknown>) => parsePluginUi({ api: 1, ui: 'ui.json' }, (rel) => ({ bytes: Buffer.from(rel === 'ui.json' ? JSON.stringify({ contributions: [{ ...book, ...over }] }) : SCRIPT) }));
+  const good = read({});
+  assert.deepEqual(good.reach.map((r) => [r.kind, r.code]), [['serve', 'npx storybook -p {port}'], ['page', 'http://localhost:{port}']]);
+  assert.match(good.reach[0]!.text, /leave running until you stop it/);
+  assert.equal(needsProject(good), false);
+  assert.deepEqual(good.contributions[0]!.run, book.server.run);
+  for (const [over, why] of [
+    [{ server: { run: ['npx', 'storybook'] } }, /isn't told its port/],
+    [{ server: { run: ['{port}'] } }, /isn't told its port/],
+    [{ server: { run: ['./serve-{port}', '{port}'] } }, /which program/],
+    [{ server: 'npm start' }, /object with a run/],
+    [{ server: { run: ['sh', '-c', 'serve {port}'] } }, /code to run/],
+    [{ server: { ...book.server, env: { A: 'b' } } }, /newer Threadbear.*env/],
+    [{ url: 'http://localhost:6006' }, /needs a url with its port/],
+    [{ url: 'http://example.com:{port}' }, /only as the port of localhost/],
+    [{ read: { script: 'r.js' } }, /needs no read/],
+    [{ server: undefined }, /needs a read or a server/],
+  ] as [Record<string, unknown>, RegExp][]) {
+    const ui = read(over);
+    assert.match(ui.contributions[0]!.off ?? '', why);
+    assert.deepEqual(ui.reach, []);
+  }
 });
 
 // Moving a patch to a plugin: never both, and never neither.

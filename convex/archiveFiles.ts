@@ -9,7 +9,7 @@
 // size but never less than MIN_TEXT_CHARGE a file (so rows can't pile up
 // without bytes counted); never in runnerStorage, the pictures' allowance.
 import type { Doc, Id } from './_generated/dataModel';
-import { hasAllowance } from './lib';
+import { hasLiveKey } from './lib';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { INDEX_SHARE, REPORT_MOST } from '../runner/src/archive-limits';
 import { SEG_MAX_BYTES, SEG_MAX_PARTS } from '../runner/src/archive-segment';
@@ -78,6 +78,16 @@ export const textCharge = (bytes: number) => Math.max(MIN_TEXT_CHARGE, bytes);
 
 export async function archiveUsageRow(ctx: QueryCtx | MutationCtx, runnerId: string) {
   return ctx.db.query('archiveUsage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+}
+
+/**
+ * A mark of the runner's deleted, or another's now, and not by its own drop:
+ * it asks only for the marks that changed (textMarks' `since`), which can't
+ * show one that's gone, so it reads all of them when this has moved.
+ */
+export async function markGone(ctx: MutationCtx, runnerId: string): Promise<void> {
+  const usage = await archiveUsageRow(ctx, runnerId);
+  if (usage) await ctx.db.patch('archiveUsage', usage._id, { gone: (usage.gone ?? 0) + 1 });
 }
 
 export type ArchiveKind = 'text' | 'index';
@@ -686,7 +696,7 @@ export async function clearArchiveAllowed(ctx: MutationCtx, runnerId: string): P
 export async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from: string, to: string): Promise<void> {
   if (row.runnerId !== from) return;
   const charge = textCharge(row.bytes);
-  if (await hasAllowance(ctx, to)) {
+  if (await hasLiveKey(ctx, to)) {
     const usage = await archiveUsageRow(ctx, to);
     if (usage?.allowed !== true || usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
       await dropTextFile(ctx, row);
@@ -744,7 +754,7 @@ export async function clearArchive(ctx: MutationCtx, runnerId: string, { read, s
   for await (const m of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
     read(m, 1);
     const to = await other(m.threadId);
-    if (to) await ctx.db.patch('archiveMarks', m._id, { runnerId: to, high: undefined });
+    if (to) await ctx.db.patch('archiveMarks', m._id, { runnerId: to, high: undefined, updatedAt: Date.now() });
     else {
       await ctx.db.delete('archiveMarks', m._id);
       await dropNum(ctx, m.threadId);

@@ -697,6 +697,11 @@ const NEXT_ROW =
 const END_TURN_BACKGROUND =
   'Archiving or hibernating stops this CLI\'s background jobs, including shell jobs waiting in a queue. Leave archive, snooze and waitFor out while they run; use schedule_message to check later. ';
 
+// Claude's CLI gives the agent a turn when its own job ends; Codex's doesn't
+// (wakesAfterTasks). Agents watched their jobs because nothing said so.
+const END_TURN_OWN_JOBS =
+  'Never sleep or poll to wait for your own background job or sub-agent: end with needs "nothing" and you get a turn when it ends, with the thread under Running meanwhile. ';
+
 // Hibernating itself, in every form's description (snoozeFromTool).
 const END_TURN_SNOOZE =
   END_TURN_BACKGROUND +
@@ -939,6 +944,18 @@ export function isMissingApprovalChoices(ask: Ask): boolean {
   return ASKS_PERMISSION.test(question) || APPROVAL_ACTION.test(question) || ASKS_YES_OR_NO.test(question);
 }
 
+// Steps only a person's hands, voice or eyes can do, so asking an agent to try
+// first gets the same card back: 65 of 74 such cards from 20 Nov to 27 Dec 2026
+// came back word for word. A sign-in or a password isn't one: an agent's
+// browser is often signed in already, and it can type a password it made.
+const TAKES_A_PERSON = /\b(?:unlock (?:your|the) (?:i?phone|ipad)|unplug|replug|plug [\w' ]{1,40} back in|plug (?:it|your (?:i?phone|ipad)) in\b|charger|power button|airdrop|i'm not a robot|(?:solve|tick|complete|pass) [\w' ]{0,30}captcha|with your passkey|(?:2fa|two-factor|verification|one-time) code|dictate|film (?:your|a|the)|(?:ring|phone) [\w' ]{1,40} on \d+|out loud|how (?:it|they|that|the [\w ]+) (?:feels?|sounds?)|install macos)\b/i;
+// The asks worth a "try it first": not a person's step, nor one still open
+// from an earlier card of this thread (`earlier`), which had its note then.
+export function stepsToTry(asks: Ask[], earlier: PersistedEvent[]): Ask[] {
+  const { open } = readEarlierCards(earlier);
+  return asks.filter((a) => !TAKES_A_PERSON.test(plain(a.action)) && !open.get(plainKey(a.action))?.asked);
+}
+
 export function handsOverAStep(asks: Ask[]): boolean {
   // An ask that opens a review is a pick; the card's other asks still count.
   const steps = asks.filter((a) => !a.links?.some((l) => l.url.startsWith('review:')) && !NOT_TO_PRESS.test(plain([a.action, a.why, ...(a.optionNotes ?? [])].join(' '))));
@@ -994,16 +1011,37 @@ export function projectStepNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, PROJECT_STEP_NUDGE);
 }
 
-// Whether an earlier turn in `events` was told about these same projects and
-// ended Done all the same. With nothing of Mike's left unanswered, telling it
-// again only repeats: of 470 such repeats up to 21 Dec 2026, 5 turned into an
-// ask and 429 came straight back unchanged, whether or not the project's state
-// had moved on (threadbear-mcp.ts, projectStepNote). One that asked, waited,
-// did anything else first or was stopped dismissed nothing.
-export function dismissedProjectStep(events: PersistedEvent[], titles: string[]): boolean {
-  // Where projectStepNudge names them: a project's state can quote another's.
-  const names = (note: string, title: string) => note.includes(` It's in "${title}"`) || note.includes(`") and "${title}"`);
-  return readEarlierCards(events).dismissed.some((note) => titles.every((t) => names(note, t)));
+// The titles projectStepNudge's `which` lists, read off in its order, as a
+// project's state can quote another's name.
+function projectsNamed(note: string): string[] {
+  const out: string[] = [];
+  let at = note.indexOf(" It's in ") + " It's in ".length;
+  while (note[at] === '"') {
+    const end = note.indexOf('"', at + 1);
+    if (end < 0) break;
+    out.push(note.slice(at + 1, end));
+    at = end + 1;
+    if (note.startsWith(' (its state: "', at)) {
+      const close = [note.indexOf('") and "', at), note.indexOf('"). Done means', at)].filter((i) => i >= 0);
+      if (!close.length) break;
+      at = Math.min(...close) + 2;
+    }
+    if (!note.startsWith(' and "', at)) break;
+    at += ' and '.length;
+  }
+  return out;
+}
+
+// Whether this thread has had the note about these same projects lately
+// (`events`). With nothing of Mike's left unanswered, telling it again only
+// repeats: from 25 Nov to 27 Dec 2026, 463 of 482 such repeats came straight
+// back unchanged, against 1 in 9 of the first ones changing something and 1 in
+// 3 of those naming an unanswered item (threadbear-mcp.ts, projectStepNote).
+export function toldProjectStep(events: PersistedEvent[], titles: string[]): boolean {
+  return readEarlierCards(events).told.some((note) => {
+    const named = projectsNamed(note);
+    return titles.every((t) => named.includes(t));
+  });
 }
 
 function isNudgeText(text: string, note: string): boolean {
@@ -1038,7 +1076,8 @@ function listedInEarlier(earlier: string, item: string): boolean {
 // Items an earlier project-step note already listed before a plain Done
 // turn are dropped unless raised again later: the agent saw them and
 // judged them settled (e.g. answered in other words, David Clark, 24 Nov).
-// What `now` already lists is left out.
+// A rule card isn't one: it waits in Librarian, and settling it there leaves
+// no message here (27 Dec 2026). What `now` already lists is left out.
 const plainKey = (t: string) => t.toLowerCase().replace(/\s+/g, ' ').trim();
 export function unansweredItems(events: PersistedEvent[], now: string[] = []): string[] {
   const { open } = readEarlierCards(events);
@@ -1046,14 +1085,14 @@ export function unansweredItems(events: PersistedEvent[], now: string[] = []): s
   return [...open.values()].map((i) => i.text).slice(-MAX_OPEN_ITEMS);
 }
 
-// Those items, and the project-step notes a turn was given and ended plain
-// Done after.
-function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text: string; reviews: string[] }>; dismissed: string[] } {
+// Those items, and the project-step notes its turns were given.
+function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text: string; reviews: string[]; asked: boolean }>; told: string[] } {
   const cuts = events.flatMap((e) => (e.type === 'thread.rewound' ? [{ from: e.fromSeq, to: e.toSeq }] : []));
   // Each open item's words, and the show_options reviews its ask links to:
   // picking in the review window answers it, with words of its own.
-  const open = new Map<string, { text: string; reviews: string[] }>();
-  const dismissed: string[] = [];
+  // `asked`: a step handed over, so one that had the note about trying it (tryFirstNudge).
+  const open = new Map<string, { text: string; reviews: string[]; asked: boolean }>();
+  const told: string[] = [];
   let toldThisTurn: string[] = [];
   let notedThisTurn: string[] = [];
   const endCalls = new Map<string, Record<string, unknown>>();
@@ -1070,9 +1109,6 @@ function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text:
       doneAfterNote = false;
     } else if (e.type === 'tool.call' && (e.name === END_TURN_TOOL || e.name.endsWith(`__${END_TURN_TOOL}`))) {
       endCalls.set(e.itemId, e.input);
-    } else if (e.type === 'tool.call') {
-      // Booked a check, set a watch, did the work: it acted on the note.
-      toldThisTurn = [];
     } else if (e.type === 'tool.result') {
       if (typeof e.text === 'string') {
         // Only end_turn's own: a command can print the same words.
@@ -1081,29 +1117,29 @@ function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text:
         if (noted) notedThisTurn.push(noted);
       }
       const call = endCalls.get(e.itemId);
-      if ((toldThisTurn.length || notedThisTurn.length) && call && endTurnTaken(e)) {
+      if (notedThisTurn.length && call && endTurnTaken(e)) {
         const deferred = Boolean(archiveFromTool(call) || snoozeFromTool({ ...call, needs: 'nothing' }) || waitForFromTool(call)?.length || runsFromTool(call));
         const parsed = needsFromTool(call);
         if (!deferred && (!parsed || parsed.needs === 'nothing')) doneAfterNote = true;
       }
     } else if (e.type === 'turn.completed') {
+      // One stopped before it ended with a card never weighed the note.
+      if (e.needs) told.push(...toldThisTurn);
+      toldThisTurn = [];
       if (e.needs === 'nothing' && doneAfterNote) {
-        dismissed.push(...toldThisTurn);
         for (const [k, item] of [...open]) {
           if (notedThisTurn.some((s) => listedInEarlier(s, item.text))) open.delete(k);
         }
       }
-      toldThisTurn = [];
       notedThisTurn = [];
       endCalls.clear();
       doneAfterNote = false;
-      const items = e.needs === 'you' ? (e.asks ?? []).map((a) => ({ text: a.action, reviews: (a.links ?? []).flatMap((l) => (l.url.startsWith('review:') ? [l.url.slice('review:'.length)] : [])) })) : e.needs === 'nothing' ? (e.next ?? []).map((t) => ({ text: t, reviews: [] })) : [];
+      const items = e.needs === 'you' ? (e.asks ?? []).filter((a) => !a.rule).map((a) => ({ text: a.action, asked: handsOverAStep([a]), reviews: (a.links ?? []).flatMap((l) => (l.url.startsWith('review:') ? [l.url.slice('review:'.length)] : [])) })) : e.needs === 'nothing' ? (e.next ?? []).map((t) => ({ text: t, asked: false, reviews: [] })) : [];
       for (const item of items) {
         open.delete(plainKey(item.text));
         open.set(plainKey(item.text), item);
       }
     } else if (e.type === 'user.message') {
-      toldThisTurn = [];
       notedThisTurn = [];
       endCalls.clear();
       doneAfterNote = false;
@@ -1117,7 +1153,7 @@ function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text:
       }
     }
   }
-  return { open, dismissed };
+  return { open, told };
 }
 
 // Whether this turn has had the note (connectors.ts, nudgedThisTurn, is the same).
@@ -1369,7 +1405,7 @@ const ONE_REPLY_WHAT =
   'Ends the turn\'s work and sets up what the user sees under your reply: the card of asks, or the done card. ' +
   'Call it once, when the work is finished. ';
 
-export const ONE_REPLY_DESCRIPTION = ONE_REPLY_WHAT + ONE_REPLY_REPLY + ONE_REPLY_FIELDS;
+export const ONE_REPLY_DESCRIPTION = ONE_REPLY_WHAT + ONE_REPLY_REPLY + END_TURN_OWN_JOBS + ONE_REPLY_FIELDS;
 export const CODEX_ONE_REPLY_DESCRIPTION = ONE_REPLY_WHAT + CODEX_END_TURN_HOW + ONE_REPLY_REPLY.replace('your final message', 'your final answer') + ONE_REPLY_FIELDS;
 
 export function endTurnDescription(provider: 'claude' | 'codex', bulletReplies: boolean, oneReply = false): string {

@@ -7,7 +7,7 @@ import type { FlyConnect } from '../../src/fly-connect.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { tick } from '../helpers/fakes.ts';
 
-function make(over: { on?: boolean; canSeal?: boolean; state?: string; published?: boolean; full?: boolean; refuse?: boolean; url?: string; kept?: boolean } = {}) {
+function make(over: { on?: boolean; canSeal?: boolean; state?: string; published?: boolean; full?: boolean; refuse?: boolean; url?: string; kept?: boolean; sizes?: boolean } = {}) {
   const did: string[] = [];
   let sent: Record<string, unknown> = {};
   const shared = new Set<string>();
@@ -15,6 +15,7 @@ function make(over: { on?: boolean; canSeal?: boolean; state?: string; published
   const clock = new FakeClock();
   const deps: CloudRunnerDeps = {
     on: () => over.on ?? true,
+    sizes: () => over.sizes ?? true,
     call: async (_kind, fn, args) => {
       did.push(fn);
       if (fn === 'cloudHost:cloud') return { canSeal: over.canSeal ?? true, full: over.full ?? false, ...(over.state ? { runner: { runnerId: 'cloud-1', state: over.state } } : {}) };
@@ -63,6 +64,20 @@ test('what would fail is found before the Fly sign-in is spent, and a failed one
   await assert.rejects(again.cloud.create('o1'), /^Error: no$/);
   await assert.rejects(again.cloud.create('o1'), /^Error: no$/, 'not left as being set up');
   await assert.rejects(make({ refuse: true, kept: true }).cloud.create('o1'), /remove it in your Fly account/);
+});
+
+test('a size goes to a backend that takes one, and an older one is never asked for more than small', async () => {
+  const s = make();
+  await s.cloud.create('o1', false, 'large');
+  assert.equal(s.sent().size, 'large');
+  assert.equal((await s.cloud.state()).sizes, true);
+  const old = make({ sizes: false });
+  assert.ok(!('sizes' in (await old.cloud.state())));
+  await assert.rejects(old.cloud.create('o1', false, 'medium'), /only make a small one/);
+  await assert.rejects(s.cloud.create('o1', false, 'huge'), /small, medium or large/);
+  assert.ok(!old.did.includes('createApp o1'), 'the Fly sign-in is still there to use');
+  await old.cloud.create('o1', false, 'small');
+  assert.ok(!('size' in old.sent()));
 });
 
 test('refused with the experiment off; only the runner named is deleted', async () => {

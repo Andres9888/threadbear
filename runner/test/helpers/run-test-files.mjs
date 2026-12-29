@@ -26,6 +26,8 @@
 //   --test-timeout=<ms>  --test-force-exit  --test-concurrency=<n>
 //   --file-limit=<ms>    a file's process still there after this long is
 //       killed, and the file fails by name (default 20 minutes; not on Windows)
+//   --memory-limit=<MB>  the same for one using more memory than this
+//       (default 4096; not on Windows)
 //   --times=<file>       read for the order, written with this run's times;
 //       <file>.failed keeps the files that failed, which go first next time
 //   --fail-fast=<file>   stop at the first file with a failing test, and
@@ -55,6 +57,7 @@ let concurrency = true;
 let times;
 let failFast;
 let fileLimit = 20 * 60_000;
+let memoryLimit = 4096;
 for (const arg of process.argv.slice(2)) {
   const [flag, value] = arg.startsWith('--') ? [arg.split('=')[0], arg.slice(arg.indexOf('=') + 1)] : ['', arg];
   if (flag === '--test-reporter') reporters.push(value);
@@ -64,6 +67,7 @@ for (const arg of process.argv.slice(2)) {
   else if (flag === '--test-force-exit' && !arg.includes('=')) forceExit = true;
   else if (flag === '--test-concurrency') concurrency = Number(value);
   else if (flag === '--file-limit') fileLimit = Number(value);
+  else if (flag === '--memory-limit') memoryLimit = Number(value);
   else if (flag === '--times') times = value;
   else if (flag === '--fail-fast' && arg.includes('=') && value) failFast = value;
   else if (flag === '') patterns.push(value);
@@ -83,7 +87,7 @@ if (process.execArgv.some((a) => filters.test(a)) || filters.test(process.env.NO
 }
 if (reporters.length === 0 && destinations.length === 0) reporters.push('spec');
 if (reporters.length === 1 && destinations.length === 0) destinations.push('stdout');
-if (reporters.length !== destinations.length || (timeout !== undefined && !(timeout > 0)) || !(fileLimit > 0)
+if (reporters.length !== destinations.length || (timeout !== undefined && !(timeout > 0)) || !(fileLimit > 0) || !(memoryLimit > 0)
   || (concurrency !== true && !(Number.isInteger(concurrency) && concurrency > 0))) {
   console.error('run-test-files.mjs: each --test-reporter needs a --test-reporter-destination, and the numbers must be numbers');
   process.exit(2);
@@ -217,29 +221,59 @@ if (process.platform === 'darwin') await useAppleGit();
 // Killed, the file fails by name, and the update or check runs it again alone.
 // Counted in looks rather than by the clock, so a Mac's sleep doesn't count.
 // SIGKILL, as a frozen process doesn't answer SIGTERM if it handles it.
-function killFrozenFiles() {
-  const LOOKS = 20;
-  const seen = new Map();
+//
+// And one that takes too much memory: when a comparison of two big values
+// fails, Node 22 to 26 copies its working data for every line that differs, so
+// a failed deepEqual of two 8,000-item lists took 3.7 GB, and bigger ones
+// filled a 48 GB Mac (issue 201; nodejs/node#68107 is the fix). It's outside
+// the JS heap, so --max-old-space-size doesn't stop it, and macOS has no limit
+// a file's own process would inherit. Only the file's process is measured, not
+// what its tests start.
+//
+// One look at a time, and none holds this process open: on a busy Mac a slow
+// ps kept a run going after its files were done (a fork's check-up, Dec 2026).
+// One still going after a minute is given up on.
+const killedFor = new Map();
+function killStuckFiles() {
+  const every = Math.min(2000, fileLimit / 20);
+  const since = new Map();
+  let look = 0;
+  let ps;
+  let psAt = 0;
+  const kill = (pid, file, why) => {
+    killedFor.set(key(file), why);
+    console.error(`run-test-files.mjs: ${file} was ${why}, so its process was killed`);
+    try { process.kill(pid, 'SIGKILL'); } catch { /* it just ended */ }
+  };
   setInterval(() => {
-    execFile('ps', ['-A', '-o', 'pid=,ppid=,args='], { maxBuffer: 64 * 1024 * 1024 }, (error, out) => {
+    look++;
+    if (ps) {
+      if (performance.now() - psAt > 60_000) ps.kill('SIGKILL');
+      return;
+    }
+    psAt = performance.now();
+    ps = execFile('ps', ['-A', '-o', 'pid=,ppid=,rss=,args='], { maxBuffer: 64 * 1024 * 1024 }, (error, out) => {
+      ps = undefined;
       if (error) return;
       const now = new Set();
       for (const line of out.split('\n')) {
-        const m = /^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/.exec(line);
-        const file = m && Number(m[2]) === process.pid && files.find((f) => m[3].endsWith(` ${f}`));
+        const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s*$/.exec(line);
+        const file = m && Number(m[2]) === process.pid && files.find((f) => m[4].endsWith(` ${f}`));
         if (!file) continue;
         const pid = Number(m[1]);
+        const mb = Math.round(Number(m[3]) / 1024);
         now.add(pid);
-        seen.set(pid, (seen.get(pid) ?? 0) + 1);
-        if (seen.get(pid) <= LOOKS) continue;
-        console.error(`run-test-files.mjs: ${file} was still running after ${Math.round(fileLimit / 1000)} s, so its process was killed`);
-        try { process.kill(pid, 'SIGKILL'); } catch { /* it just ended */ }
+        if (!since.has(pid)) since.set(pid, look);
+        if (mb > memoryLimit) kill(pid, file, `using ${mb} MB of memory (the limit is ${memoryLimit} MB; a failed comparison of two big values can do this)`);
+        else if ((look - since.get(pid)) * every >= fileLimit) kill(pid, file, `still running after ${Math.round(fileLimit / 1000)} s`);
       }
-      for (const pid of seen.keys()) if (!now.has(pid)) seen.delete(pid);
+      for (const pid of since.keys()) if (!now.has(pid)) since.delete(pid);
     });
-  }, fileLimit / LOOKS).unref();
+    for (const h of [ps, ps.stdin, ps.stdout, ps.stderr]) h?.unref();
+  }, every).unref();
+  process.on('exit', () => ps?.kill('SIGKILL'));
 }
-if (process.platform !== 'win32') killFrozenFiles();
+if (process.platform !== 'win32') killStuckFiles();
 
 const stream = run({
   files: order.map(([f]) => f),
@@ -279,7 +313,7 @@ const namedIn = new Set();
 let namedNowhere = false;
 const endedHow = new Map();
 const noteEnd = (file, error) => {
-  const how = error?.signal ? `killed by ${error.signal}` : error?.exitCode ? `exit ${error.exitCode}` : undefined;
+  const how = killedFor.has(file) ? `killed for ${killedFor.get(file)}` : error?.signal ? `killed by ${error.signal}` : error?.exitCode ? `exit ${error.exitCode}` : undefined;
   if (how) endedHow.set(file, how);
 };
 const runFiles = new Set(order.map(([f]) => key(f)));

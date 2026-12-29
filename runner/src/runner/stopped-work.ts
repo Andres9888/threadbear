@@ -4,7 +4,7 @@
 // is the Runner; runner.ts puts them on its prototype.
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import type { BackgroundTask as ProtocolBackgroundTask } from '../protocol.ts';
+import type { BackgroundState, BackgroundTask as ProtocolBackgroundTask } from '../protocol.ts';
 import type { BackgroundTask } from '../adapters/types.ts';
 import type { ThreadState } from '../runner.ts';
 import { CARRY_ON_RESTART, STOPPED_CARRY_ON_MAX_AGE_MS, STOPPED_WORK_WAKES, STOPPED_WORK_WAKE_MAX_AGE_MS, stoppedWorkMessage } from './carry-on.ts';
@@ -131,6 +131,19 @@ export const stoppedWorkPart = {
     return out;
   },
 
+  // What each of an idle thread's jobs is doing, by task id (job-state.ts).
+  // Sent only when one changed, and never saved: it's looked at again.
+  setJobStates(this: Runner, threadId: string, states: Map<string, BackgroundState>): void {
+    const st = this.threads.get(threadId);
+    if (!st || st.rt.deleted) return;
+    const before = st.rt.jobStates;
+    const same = (before?.size ?? 0) === states.size && [...states].every(([id, s]) => before?.get(id)?.is === s.is && before.get(id)?.since === s.since);
+    if (same) return;
+    st.rt.jobStates = states;
+    // A turn that began during the look shows none of them.
+    if (!st.rt.turn) this.markSummaryDirty(st);
+  },
+
   // Claude turns the CLI has said nothing in for a while, for the frozen
   // CLI check (frozen-cli.ts). Not one waiting on Mike's approval: that's
   // quiet because of him, and the CLI is fine.
@@ -185,7 +198,10 @@ export const stoppedWorkPart = {
   // (while the wake grace runs) what just finished and is about to be read.
   background(this: Runner, st: ThreadState): ProtocolBackgroundTask[] {
     const { rt } = st;
-    const out: ProtocolBackgroundTask[] = rt.tasks.map((t) => ({ kind: t.kind, description: t.description || t.type }));
+    const out: ProtocolBackgroundTask[] = rt.tasks.map((t) => {
+      const state = rt.turn ? undefined : rt.jobStates?.get(t.id);
+      return { kind: t.kind, description: t.description || t.type, ...(state ? { state } : {}) };
+    });
     if (rt.wakeTimer) {
       // A grace with nothing recorded as finished (a task list the CLI
       // replaced wholesale) still says a result is on its way.

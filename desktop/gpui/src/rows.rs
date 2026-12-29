@@ -12,7 +12,7 @@ mod lab_review;
 pub(crate) mod list;
 pub(crate) mod markdown;
 mod note;
-mod parts;
+pub(crate) mod parts;
 mod person_wait;
 mod review_note;
 pub(crate) use markdown::reading_style;
@@ -37,7 +37,6 @@ use threadbear_core::reducer::{
     cost_text, duration, short_tokens, AgentHeader, Pending, PlanEntry, PlanStatus, PlanSummary,
     Row, RowContent, TextItem, TurnCompletion, TurnErrorKind, TurnOutcome, TurnTokens, UserMessage,
 };
-use threadbear_core::seek::{Seek, Stopped};
 
 /// A `thread:` link was clicked: the app opens that thread.
 pub struct OpenThreadRequest(pub String);
@@ -92,9 +91,14 @@ pub(crate) struct RowsState {
     pub(crate) lifted: HashSet<String>,
     /// Where to go once older pages have brought its row in: the pane is new
     /// each time a thread opens, with only the newest page.
-    pub(crate) pending_place: Option<Place>,
-    /// It stopped short of the event it was going to, for the app to say.
-    pub(crate) seek_stopped: Option<Stopped>,
+    pub(crate) pending_place: Option<ScrollMemory>,
+    /// The next try for an older page that failed.
+    pub(crate) older_retry: Option<Task<()>>,
+    /// The message a search is opening the thread at, the one it got to, and
+    /// one it stopped short of: its seq, the words, and why (thread/found.rs).
+    pub(crate) arrival: Option<crate::thread::found::Arrival>,
+    pub(crate) highlight: Option<crate::thread::found::Highlight>,
+    pub(crate) stopped: Option<(i64, Option<String>, threadbear_core::seek::Stopped)>,
     /// The row just put at the top of the view is to sit a third of the way
     /// down it, a frame from now (`ThreadPane::show_step`).
     pub(crate) lower_top_row: bool,
@@ -115,13 +119,10 @@ pub struct ScrollMemory {
     pub offset: f32,
 }
 
-/// A place in a thread that may be in an older page than the pane has.
-#[derive(Clone, Debug)]
-pub(crate) enum Place {
-    /// Where it was being read.
-    Read(ScrollMemory),
-    /// An event search found (`ThreadPane::open_at`).
-    Event(Seek),
+/// The page of an agent's or a schedule's message, among a thread's: by its
+/// row's id, as where the row is changes when older ones come in.
+pub(crate) fn message_key(row_id: &str) -> String {
+    format!("agent-{row_id}")
 }
 
 static SCROLL_MEMORY: LazyLock<Mutex<HashMap<String, ScrollMemory>>> =
@@ -363,6 +364,8 @@ impl ThreadPane {
             // The row with the find bar's picked match (thread/find.rs).
             .children(self.find_rail(&row.id, cx))
             .child(body)
+            // The message a search opened the thread at (thread/found.rs).
+            .children(self.found_mark(&row, cx))
             .context_menu(move |menu, window, cx| {
                 // An open tool or thinking row says Collapse, as a group does.
                 let open = weak
@@ -617,21 +620,30 @@ impl ThreadPane {
         cx: &mut Context<Self>,
     ) -> SelectableText {
         let links = threadbear_core::chips::web_links(&text);
-        let words = SelectableText::new(id, text);
-        if links.is_empty() {
-            return words;
-        }
-        let (weak, row_id) = (cx.weak_entity(), row_id.to_owned());
-        words.links(
-            links,
-            style::link_text(cx),
-            move |url, event, window, cx| {
+        let marks = self.found_marks(row_id, &text, cx);
+        let mut words = SelectableText::new(id, text);
+        let link_colour = style::link_text(cx);
+        if !links.is_empty() {
+            let (weak, row_id) = (cx.weak_entity(), row_id.to_owned());
+            words = words.links(links.clone(), link_colour, move |url, event, window, cx| {
                 let command = event.modifiers.secondary(cx);
                 let _ = weak.update(cx, |this, cx| {
                     this.follow_link(&url, &row_id, command, window, cx)
                 });
-            },
-        )
+            });
+        }
+        if marks.is_empty() {
+            return words;
+        }
+        // The links' colour again, as highlights take the place of it.
+        let links = links.into_iter().map(|r| {
+            let colour = HighlightStyle {
+                color: Some(link_colour),
+                ..Default::default()
+            };
+            (r, colour)
+        });
+        words.highlights(combine_highlights(links, marks).collect::<Vec<_>>())
     }
 
     /// A message just sent lifting off the composer into the thread: Return
@@ -844,11 +856,11 @@ impl ThreadPane {
         if body.is_empty() {
             return None;
         }
-        let doc = self.markdown_state(&format!("agent-{ix}"), &body, cx);
+        let doc = self.markdown_state(&message_key(&row.id), &body, cx);
         let text_style = self.reading_style(cx);
         // Its links' own menus and cards, as a reply's (reply_links.rs).
         let text = self
-            .linked_text(&doc, &format!("agent-{ix}"), cx)
+            .linked_text(&doc, &message_key(&row.id), cx)
             .selectable(true)
             .style(text_style)
             .shared_code_block_highlighter(code_blocks(cx));

@@ -36,7 +36,7 @@ export const LIVE_MIN_MS = 20_000;
 /** What a contribution's `needs` and `uses` can name, and a script's `features`. */
 export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
-  'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'picture', 'badge', 'summary', 'show', 'sections',
+  'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'picture', 'badge', 'summary', 'show', 'sections',
   'afterTurn', 'replaces',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links',
 ];
@@ -67,7 +67,7 @@ const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
 // single one between words, which is fine), and a tab is drawn as four.
 const GAP = /[^\S\n]{20}|(?:\t *){8}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 
-type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press' | 'turn';
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
 
 type PluginRead = { script: string; cacheMs: number; live: boolean };
@@ -82,6 +82,8 @@ export type PluginContribution = {
   prompt?: string;
   url?: string;
   run?: string[];
+  /** panel: `run` is the server its page comes from, which the runner starts and ends (plugin-servers.ts). */
+  server?: boolean;
   read?: PluginRead;
   /** afterTurn: only after a turn that changed a file one of these matches. */
   edited?: string[];
@@ -371,7 +373,18 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   if (c.url !== undefined) out.url = readPage(c.url, what, false);
   // A page isn't read by being opened, so its badge and the rest are by itself.
   if (c.read !== undefined) out.read = { ...readRead(c.read, what, readFile), ...(out.url === undefined ? {} : { live: true }) };
-  else if (portIsRead(out.url!)) throw new BadPluginUi(`${what} needs a read to say its {port}`);
+  if (c.server !== undefined) {
+    if (!isObject(c.server)) throw new BadPluginUi(`${what}'s server is an object with a run`);
+    // Anything it asks for that we'd leave undone would be shown as nothing.
+    const odd = Object.keys(c.server).find((k) => k !== 'run');
+    if (odd) throw new BadPluginUi(`Needs a newer Threadbear, one that knows what ${what}'s server asks with ${shownLine(odd, 40) ?? '?'}`);
+    if (out.read) throw new BadPluginUi(`${what} has a server, so Threadbear knows its port and it needs no read`);
+    if (out.url === undefined || !portIsRead(out.url)) throw new BadPluginUi(`${what}'s server needs a url with its port, like "http://localhost:{port}"`);
+    out.run = readWords(c.server.run, `${what}'s server`);
+    if (!out.run.slice(1).some((w) => w.includes('{port}'))) throw new BadPluginUi(`${what}'s server isn't told its port: put {port} in its run`);
+    if (out.run[0]!.includes('{port}')) throw new BadPluginUi(`${what}'s server can't have {port} in which program it runs, only in what it's told`);
+    out.server = true;
+  } else if (!out.read && portIsRead(out.url!)) throw new BadPluginUi(`${what} needs a read or a server to say its {port}`);
   return out;
 }
 
@@ -385,6 +398,9 @@ function readRead(v: unknown, what: string, readFile: ReadFile): PluginRead {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new BadPluginUi(`${what}'s cacheMs is a number`);
   return { script: v.script, cacheMs: Math.min(MAX_CACHE_MS, Math.max(MIN_CACHE_MS, Math.floor(ms))), live: v.live === true };
 }
+
+/** A panel's server as it's shown: its port is ours to fill in, so it isn't a word to quote. */
+export const serverLine = (words: string[]) => commandLine(words).replaceAll("'{port}'", '{port}');
 
 /** When an afterTurn runs. */
 export function afterWhat(c: Pick<PluginContribution, 'edited'>): string {
@@ -420,9 +436,16 @@ function reachOf(ui: PluginUi): PluginReach[] {
       const told = c.tell === 'always' ? ', and tell the agent what it says' : c.tell === 'failures' ? ', and tell the agent if it fails' : '';
       add('turn', [c.id, c.title, c.edited ?? [], c.tell, ...c.run!], `Run “${name}” ${afterWhat(c)}${told}:`, commandLine(c.run!));
     } else if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press “${name}”:`, c.prompt);
-    else if (c.run) add('press', [c.id, c.title, ...c.run], `Run, when you press “${name}”,`, commandLine(c.run));
+    else if (c.run && c.kind === 'button') add('press', [c.id, c.title, ...c.run], `Run, when you press “${name}”,`, commandLine(c.run));
     else if (c.url !== undefined && c.kind === 'button') add('open', [c.id, c.title, c.url], `Open, when you press “${name}”,`, c.url);
     else if (c.url !== undefined) {
+      if (c.server) {
+        add('serve', [c.id, c.title, ...c.run!], `Start, when you press “Start ${name}”, and leave running until you stop it,`, serverLine(c.run!));
+        // Not the yes to a page at a port of the plugin's own choosing, which
+        // a later version could then swap this for without asking.
+        add('page', [c.id, c.url], `Show the page it serves${c.url.includes('{threadId}') ? ", and tell it which of your threads you're in" : ''}`, c.url);
+        continue;
+      }
       const which = portIsRead(c.url) ? 'Show this page from this computer, at whatever port it picks' : c.url.includes('{threadId}') ? 'Show this page' : 'Show the page';
       add('page', c.url, `${which}${c.url.includes('{threadId}') ? ", and tell it which of your threads you're in" : ''}`, c.url);
     }

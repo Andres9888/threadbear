@@ -253,6 +253,18 @@ class ModelsTest {
         assertEquals(mapOf("Which?" to "something else"), Answers.build(one, mapOf(0 to setOf("A")), "something else"))
     }
 
+    @Test fun aQuestionConvexRefusesAsAFieldNameGoesByItsNumber() {
+        val texts = listOf("Which?", "Write x\nThe safety check stopped it.", "Café?", "\$set", "_id", "", "x".repeat(1025))
+        val qs = texts.map { Question(it, options = listOf(QuestionOption("A"))) }
+        assertEquals(
+            mapOf("Which?" to "A", "1" to "A", "2" to "A", "3" to "A", "_id" to "A", "5" to "A", "6" to "A"),
+            Answers.forWire(qs, texts.associateWith { "A" }),
+        )
+        assertEquals(mapOf("2" to "A"), Answers.forWire(qs, mapOf("Café?" to "A")))
+        val digits = listOf("One\nTwo?", "0").map { Question(it, options = emptyList()) }
+        assertEquals(mapOf("0" to "No"), Answers.forWire(digits, mapOf("One\nTwo?" to "Yes", "0" to "No")))
+    }
+
     @Test fun waitingSendsDropOutOnceTheirMessageArrives() {
         val sent = NOW.toEpochMilli().toDouble()
         val waiting = listOf(

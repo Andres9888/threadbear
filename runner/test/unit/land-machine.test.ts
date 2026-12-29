@@ -8,6 +8,7 @@ import path from 'node:path';
 import {
   CARRIED_MAX_FAILS,
   CARRY_MS,
+  CHECK_HERE_MAX_MS,
   CHECK_MAX_MS,
   DEFAULT_LAND_RUN_LIMITS,
   OFFLINE_RETRY_MAX_MS,
@@ -229,6 +230,28 @@ test('land stops cleanly when check hits checkMaxMs timeout', async () => {
     assert.equal(code, 1);
     assert.match(cap.err.join('\n'), /The check timed out/);
     assert.ok(!fs.existsSync(path.join(main, 'a.txt')));
+  } finally {
+    Object.assign(landLimits, before);
+  }
+});
+
+test('with no check host set a check has the longer limit, and running out says which', async () => {
+  const { main } = makeRepo();
+  const a = makeBranch(main, 'a0000000');
+  commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
+  assert.ok(CHECK_HERE_MAX_MS < 2 * 3600_000, "it fits an agent's two hours");
+  const before = { ...landLimits };
+  // The hosts' limit is one this check would run past.
+  Object.assign(landLimits, { checkMaxMs: 250, checkHereMaxMs: CHECK_HERE_MAX_MS, checkWallMaxMs: 60_000 });
+  try {
+    const cap = capture();
+    assert.equal(await land({ ...a, check: 'sleep 1.5' }, { ...cap.opts, checkHere: true }), 0, cap.err.join('\n'));
+    commit(a.path, { 'b.txt': 'b\n' }, 'Add b');
+    // Its own limit stops it, and is the one named.
+    Object.assign(landLimits, { checkMaxMs: 60 * 60_000, checkHereMaxMs: 250 });
+    const late = capture();
+    assert.equal(await land({ ...a, check: 'sleep 30' }, { ...late.opts, checkHere: true }), 1);
+    assert.match(late.err.join('\n'), /The check timed out after 0 min/);
   } finally {
     Object.assign(landLimits, before);
   }

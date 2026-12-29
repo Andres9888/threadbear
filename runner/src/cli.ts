@@ -16,11 +16,12 @@ import type { Settings } from './settings.ts';
 import { backgroundFlag } from './protocol.ts';
 import { parseIsoTime, parseWhen as parseLater, relativeFuture } from './when.ts';
 import { DEV_HELP, formatModels, logsCommand, runDev } from './tb-dev.ts';
+import { createLogger } from './log.ts';
 import { findWorktreePatch, isInside } from './patches.ts';
 import { patchCheckCommand } from './patch-check.ts';
 import { pluginCommand } from './plugin-cli.ts';
 import { TRUST_ALL } from './patch-trust.ts';
-import { checkHostSet, checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
+import { checkHostSet, checkoutTop, git, land, landCheckRoot, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
 import { isInsideMacSandbox } from './sandbox-ready.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
 import { refreshMainInstalls } from './main-installs.ts';
@@ -38,7 +39,7 @@ import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-li
 import { buildExit, formatBuild, type BuildResult } from './archive-build.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
-import { untrustedGit } from './safe-git.ts';
+import { gitCopiesBlocked, untrustedGit } from './safe-git.ts';
 import { COUNCIL_LABEL, COUNCIL_NO_LAND } from './council.ts';
 import { folderCopiesRoot } from './folder-copy.ts';
 
@@ -524,9 +525,12 @@ async function resolveLandTarget(
 // Below Full access, `tb land` doesn't run landing checks in the agent's
 // shell, and inside a macOS Seatbelt sandbox (Codex's, or one the user
 // turned on in Claude's settings) it can't. For a limited thread's own
-// worktree, rebase/preflight locally and ask the runner via a commit-pinned
-// approval card (`threads.land`) to land it. Returns an exit code when
-// handled, or undefined to continue with an ordinary landing.
+// worktree, preflight locally and ask the runner via a commit-pinned approval
+// card (`threads.land`) to land it. A sandbox that keeps safe-git.ts from
+// making its copies leaves only rev-parse working, so there the preflight is
+// skipped and the runner's own checks say it all: a conflict is then found
+// after the approval, by the landing. Returns an exit code when handled, or
+// undefined to continue with an ordinary landing.
 async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, allowFormat?: string, full = false): Promise<number | undefined> {
   const threadId = process.env.THREADBEAR_THREAD_ID;
   const hasThreadKey = Boolean(process.env.THREADBEAR_THREAD_KEY);
@@ -585,13 +589,24 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
       console.error(`This thread is on ${whoami.mode ?? 'restricted access'}, so tb land cannot run landing checks for another checkout (${resolved.target.path}). Switch to Full access or run tb land from a terminal.`);
       return 1;
     }
-    const prep = await preflightLand(resolved.target, {
-      ...(allowFormat ? { allowFormat } : {}),
-    });
-    if (prep.status === 'upToDate') return 0;
-    if (prep.status === 'error') return prep.code;
-
-    console.log(`Waiting for approval in Threadbear to land ${resolved.target.branch} (${prep.commit.slice(0, 9)})...`);
+    let commit: string;
+    if (gitCopiesBlocked()) {
+      const head = await git(resolved.target.path, ['rev-parse', '--verify', 'HEAD']);
+      commit = head.stdout.trim();
+      if (!head.ok || !commit) {
+        console.error(`Couldn't read HEAD in ${resolved.target.path}, so nothing landed${head.stderr.trim() ? `: ${head.stderr.trim()}` : '.'}`);
+        return 1;
+      }
+      console.log(`This shell's sandbox keeps tb land from checking ${resolved.target.branch} first, so Threadbear is asked to land ${commit.slice(0, 9)} as it is, with an approval card if it can be.`);
+    } else {
+      const prep = await preflightLand(resolved.target, {
+        ...(allowFormat ? { allowFormat } : {}),
+      });
+      if (prep.status === 'upToDate') return 0;
+      if (prep.status === 'error') return prep.code;
+      commit = prep.commit;
+      console.log(`Waiting for approval in Threadbear to land ${resolved.target.branch} (${commit.slice(0, 9)})...`);
+    }
     const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
     const onStop = (s: NodeJS.Signals) => {
       client?.close();
@@ -601,13 +616,15 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
     try {
       const res = await client.call<{ ok: boolean; exitCode?: number; text?: string; denied?: boolean }>('threads.land', {
         threadId: callerId,
-        commit: prep.commit,
+        commit,
         ...(full ? { full: true } : {}),
         ...(allowFormat ? { allowFormat } : {}),
       });
       if (res.text) {
-        if (res.ok) process.stdout.write(res.text.endsWith('\n') ? res.text : res.text + '\n');
-        else process.stderr.write(res.text.endsWith('\n') ? res.text : res.text + '\n');
+        // It can hold the repo's own text: file names, commit subjects, what
+        // the check printed.
+        const text = forTerminal(res.text);
+        (res.ok ? process.stdout : process.stderr).write(text.endsWith('\n') ? text : text + '\n');
       }
       return res.ok ? 0 : (res.exitCode ?? 1);
     } catch (e) {
@@ -615,7 +632,7 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
         console.error('This runner is too old for landing approval cards. Click Land in Threadbear or switch this thread to Full access.');
         return 1;
       }
-      console.error((e as Error).message);
+      console.error(forTerminal((e as Error).message));
       return 1;
     } finally {
       for (const s of signals) process.removeListener(s, onStop);
@@ -632,6 +649,13 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     return 1;
   }
   const { target, from } = resolved;
+  // The yes was for the worktree the runner has on record. With no answer from
+  // the runner the checkout is worked out from its .git, which is the thread's
+  // to change, and could name another repo with a check of the thread's own.
+  if (expectCommit && !resolved.ownWorktree) {
+    console.error(`An approved commit is only landed from the thread's own worktree as the runner has it on record, and it couldn't say that's ${target.path}, so nothing ran. Run tb land again.`);
+    return 1;
+  }
   // Each red workflow is said once, though the landing asks twice.
   const saidRed = new Set<string>();
   const envCheckFrom = expectCommit ? process.env.THREADBEAR_LAND_CHECK_FROM : undefined;
@@ -640,12 +664,16 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     : undefined;
   const checkFrom = safeEnvCheckFrom ?? path.relative(realpath(target.path), realpath(from));
   const checkSource = expectCommit ? (checkFrom ? path.join(target.mainCheckout, checkFrom) : target.mainCheckout) : from;
+  const checkAt = async (dir: string) => (await findWorktreePatch(dir, undefined, undefined, undefined, TRUST_ALL, true))?.check;
   const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true) : undefined;
-  const sealedRoot = expectCommit ? path.join(cfg.home, 'runner', 'land-check') : undefined;
+  const sealedRoot = expectCommit ? landCheckRoot(cfg.home) : undefined;
   const mainAt = async () => {
     const r = await untrustedGit(target.mainCheckout, ['rev-parse', '--verify', 'refs/heads/main']);
     return r.ok ? r.stdout.trim() : undefined;
   };
+  // What this prints goes to the thread that asked, so git's own words go where
+  // the runner that ran this writes (THREADBEAR_LOG, in what it passes on).
+  const gitSaid = (what: string, words: string) => createLogger(cfg.logFile).warn("an approved landing's git failed", { threadId: process.env.THREADBEAR_THREAD_ID, commit: expectCommit, error: what, detail: words });
   const before = dryRun ? undefined : await mainAt();
   const code = await land(target, {
     dryRun,
@@ -656,10 +684,11 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     // read the patch's check command string from mainCheckout (preserving any
     // subfolder `checkFrom`), while executing that command inside a fresh
     // fsck-verified clone under `sealedRoot` (inside cfg.home, write-denied by
-    // Seatbelt) on the branch's tree.
-    readCheck: async () => (await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true))?.check,
+    // Seatbelt) on the branch's tree. A branch that names no check (it
+    // dropped worktree.json, say) lands through main's: silence isn't a pass.
+    readCheck: async () => (await checkAt(checkSource)) ?? (expectCommit ? undefined : await checkAt(path.join(target.mainCheckout, checkFrom))),
     ...(allowFormat ? { allowFormat } : {}),
-    ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
+    ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, gitSaid, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
     // The whole check, no step skipped for having passed before.
     full,
     again,

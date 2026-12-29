@@ -21,6 +21,13 @@
 			remoteGlobalIDString = BB0000000000000000000702;
 			remoteInfo = NotificationService;
 		};
+		BB0000000000000000000D02 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BB0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BB0000000000000000000701;
+			remoteInfo = Threadbear;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -43,6 +50,7 @@
 		BB0000000000000000000114 /* Threadbear.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Threadbear.entitlements; sourceTree = "<group>"; };
 		BB0000000000000000000103 /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000115 /* NotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationService.entitlements; sourceTree = "<group>"; };
+		BB0000000000000000000104 /* ThreadbearUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ThreadbearUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -79,6 +87,11 @@
 			path = NotificationService;
 			sourceTree = "<group>";
 		};
+		BB0000000000000000000605 /* ThreadbearUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ThreadbearUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -99,6 +112,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BB0000000000000000000809 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -107,6 +127,7 @@
 			children = (
 				BB0000000000000000000601 /* Threadbear */,
 				BB0000000000000000000603 /* NotificationService */,
+				BB0000000000000000000605 /* ThreadbearUITests */,
 				BB0000000000000000000504 /* Config */,
 				BB0000000000000000000102 /* ThreadbearKit */,
 				BB0000000000000000000502 /* Products */,
@@ -118,6 +139,7 @@
 			children = (
 				BB0000000000000000000101 /* Threadbear.app */,
 				BB0000000000000000000103 /* NotificationService.appex */,
+				BB0000000000000000000104 /* ThreadbearUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -181,6 +203,27 @@
 			productReference = BB0000000000000000000103 /* NotificationService.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		BB0000000000000000000703 /* ThreadbearUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BB0000000000000000000A04 /* Build configuration list for PBXNativeTarget "ThreadbearUITests" */;
+			buildPhases = (
+				BB0000000000000000000808 /* Sources */,
+				BB0000000000000000000809 /* Frameworks */,
+				BB0000000000000000000810 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BB0000000000000000000E02 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BB0000000000000000000605 /* ThreadbearUITests */,
+			);
+			name = ThreadbearUITests;
+			productName = ThreadbearUITests;
+			productReference = BB0000000000000000000104 /* ThreadbearUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -196,6 +239,10 @@
 					};
 					BB0000000000000000000702 = {
 						CreatedOnToolsVersion = 27.1;
+					};
+					BB0000000000000000000703 = {
+						CreatedOnToolsVersion = 27.1;
+						TestTargetID = BB0000000000000000000701;
 					};
 				};
 			};
@@ -220,6 +267,7 @@
 			targets = (
 				BB0000000000000000000701 /* Threadbear */,
 				BB0000000000000000000702 /* NotificationService */,
+				BB0000000000000000000703 /* ThreadbearUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -233,6 +281,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		BB0000000000000000000807 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BB0000000000000000000810 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -256,6 +311,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BB0000000000000000000808 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -263,6 +325,11 @@
 			isa = PBXTargetDependency;
 			target = BB0000000000000000000702 /* NotificationService */;
 			targetProxy = BB0000000000000000000D01 /* PBXContainerItemProxy */;
+		};
+		BB0000000000000000000E02 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BB0000000000000000000701 /* Threadbear */;
+			targetProxy = BB0000000000000000000D02 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -287,7 +354,7 @@
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.0.10;
+				MARKETING_VERSION = 1.0.11;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
@@ -310,7 +377,7 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.0.10;
+				MARKETING_VERSION = 1.0.11;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				VALIDATE_PRODUCT = YES;
@@ -433,6 +500,38 @@
 			};
 			name = Release;
 		};
+		BB0000000000000000000C05 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4DTAZSZL6B;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mikecann.threadbear.UITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Threadbear;
+			};
+			name = Debug;
+		};
+		BB0000000000000000000C06 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4DTAZSZL6B;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mikecann.threadbear.UITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Threadbear;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -459,6 +558,15 @@
 			buildConfigurations = (
 				BB0000000000000000000C03 /* Debug */,
 				BB0000000000000000000C04 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BB0000000000000000000A04 /* Build configuration list for PBXNativeTarget "ThreadbearUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BB0000000000000000000C05 /* Debug */,
+				BB0000000000000000000C06 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

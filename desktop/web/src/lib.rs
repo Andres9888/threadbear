@@ -261,6 +261,9 @@ mod elsewhere {
         pub fn hidden(&self) -> bool {
             true
         }
+        pub fn last_input_was_click(&self) -> bool {
+            false
+        }
         pub fn muted(&self) -> bool {
             false
         }

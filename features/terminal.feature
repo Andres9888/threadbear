@@ -170,6 +170,73 @@ Feature: The Terminal
     Then the Terminal says "This thread's folder isn't on this Mac any more, so this terminal is in your home folder."
     And the Terminal offers to start a shell
 
+  # #142: a project's page had the shared home shell, in ~.
+  @terminal.panel @projects.page @windows-pending
+  Scenario: A project's page has a shell of its own, in the project's folder
+    Given the project "Walkies" has a folder of its own
+    And the thread "Rename the Settings tabs" works in a folder of its own
+    When I open the project "Walkies"
+    And I press ⌘J
+    Then the Terminal is showing a shell in the folder of the project "Walkies"
+    And the Terminal has the keyboard
+    When I type "TB_KEPT=still-here" and press Return in the Terminal
+    And I open the thread "Rename the Settings tabs"
+    Then the Terminal offers to start a shell
+    When I open the project "Threadbear"
+    Then the Terminal says "This project's folder isn't on this Mac, so this terminal is in your home folder."
+    When I open the project "Walkies"
+    Then the Terminal is showing a shell in the folder of the project "Walkies"
+    When I type "echo kept-$TB_KEPT" and press Return in the Terminal
+    Then the Terminal shows the line "kept-still-here"
+
+  @terminal.panel @projects.page
+  Scenario: A project's page over a thread has the project's shell, and the thread keeps its own
+    Given the project "Walkies" has a folder of its own
+    And the thread "Rename the Settings tabs" works in a folder of its own
+    When I open the thread "Rename the Settings tabs"
+    And I press ⌘J
+    Then the Terminal is showing a shell in the thread's folder
+    When I open the project "Walkies"
+    Then the Terminal offers to start a shell
+    When I start a shell from the empty Terminal
+    Then the Terminal is showing a shell in the folder of the project "Walkies"
+    And 2 shells are running
+    When I open the thread "Rename the Settings tabs"
+    Then the Terminal is showing a shell in the thread's folder
+
+  @terminal.lifecycle @projects.page
+  Scenario: Archiving a project stops its shell
+    Given the project "Walkies" has a folder of its own
+    When I open the project "Walkies"
+    And I press ⌘J
+    Then the Terminal is showing a shell in the folder of the project "Walkies"
+    When the project "Walkies" is archived
+    Then no shell is left running
+    And the Terminal says "This project is archived, so this terminal is in your home folder."
+
+  @terminal.lifecycle @projects.page
+  Scenario: Deleting a project stops its shell
+    Given the project "Walkies" has a folder of its own
+    When I open the project "Walkies"
+    And I press ⌘J
+    Then the Terminal is showing a shell in the folder of the project "Walkies"
+    When the project "Walkies" is deleted
+    Then no shell is left running
+    And no project page is open
+
+  # New Shell went back to the last shell's folder, which may not be the
+  # project's any more.
+  @terminal.lifecycle @projects.page
+  Scenario: New Shell on a project's page starts in the folder the project has now
+    Given the project "Walkies" has a folder of its own
+    When I open the project "Walkies"
+    And I press ⌘J
+    And I type "exit" and press Return in the Terminal
+    Then the Terminal says the shell has exited
+    When the project "Walkies" moves to another folder
+    And I press New Shell in the Terminal
+    Then the shell of the project "Walkies" is running in the folder it has now
+
   @terminal.lifecycle
   Scenario: A shell starts only when one's asked for
     Given the thread "Rename the Settings tabs" works in a folder of its own

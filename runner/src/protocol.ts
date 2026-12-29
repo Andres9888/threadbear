@@ -457,6 +457,9 @@ export type ShareAccess = 'off' | 'link';
 export type ThreadShare = {
   access: ShareAccess;
   slug: string; // the link is <website>/s/<slug>
+  // false: shared without its pictures. Absent only from a runner of a release
+  // from before it (a draining one's threads), which shares them.
+  pictures?: boolean;
   updatedAt: string;
 };
 
@@ -759,6 +762,14 @@ export type BackgroundTask = {
   kind: BackgroundKind;
   description: string;
   finished?: boolean;
+  state?: BackgroundState;
+};
+
+// What a job left running is really doing (job-state.ts works it out). Left
+// off when it can't be told, and a client then says "1 job" as before.
+export type BackgroundState = {
+  is: 'queued' | 'working' | 'quiet';
+  since: string;
 };
 
 // Agents are still working for this thread: sub-agents, or a workflow's
@@ -1068,7 +1079,7 @@ export type EventBody =
   // card was started in this new thread (threads.carryOn), for the app to link.
   // reply: on the note a Codex thread gets for the message that woke it.
   // turnedAway: "Back to waiting", with the message as on turn.completed.
-  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string; reply?: MailReply; turnedAway?: string }
+  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string; reply?: MailReply; turnedAway?: string }
   | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.

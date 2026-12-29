@@ -107,6 +107,27 @@ Feature: Live pages
     Then the local page in the pane is titled "Party invite ready"
     And nothing was opened in the browser
 
+  # Mike, 28 Dec: clicking the shows on a page of Netflix picks did nothing.
+  # The page is sealed, and could put what it holds in a link, so a click
+  # asks with the whole address, and a script alone gets nowhere.
+  @livepages.page @live-pages @web-runtime
+  Scenario: A link clicked in a page opens in the browser once I've seen where it goes
+    Given the web runtime is installed
+    When I open the Live pages page
+    And I pick the live page "Launch party invite"
+    Then the local page in the pane is titled "Party invite ready"
+    When the panel's page clicks its own link "#map" by itself
+    Then no link is asked about
+    When I click the panel page's link "#map"
+    Then I'm asked "Open maps.example?" about "https://maps.example/courtyard?at=six"
+    When I answer no
+    Then nothing was opened in the browser
+    When I click the panel page's link "#rsvp"
+    Then I'm asked "Open rsvp.example?" about "https://rsvp.example/party"
+    When I answer yes
+    Then "https://rsvp.example/party" was opened in the browser
+    And the local page in the pane is titled "Party invite ready"
+
   @livepages.page @live-pages
   Scenario: A page whose file has gone can only be taken off the list
     When I open the Live pages page
@@ -149,13 +170,13 @@ Feature: Live pages
     And the right rail has no "This project's live pages" button
 
   @livepages.anything @live-pages
-  Scenario: Open Anything finds a page by its title once something is typed
+  Scenario: Open Anything finds a page by its title, in its Live pages tab
     When I press "k" with "cmd"
     Then the Open Anything box is up
-    And the box has no "Live pages" group
     When I type "rsvp" in the Open Anything box
     Then the box lists "Walk sharing RSVP | Walkies · Shared" under "Live pages"
-    When I press the down arrow until the box's pick is "Walk sharing RSVP"
+    When I click the box's "Live pages" tab
+    And I press the down arrow until the box's pick is "Walk sharing RSVP"
     And I press Return in the Open Anything box
     Then the sidebar shows the "livepages" view
     And the main panel shows the live page "Walk sharing RSVP" from "walk-rsvp.html"
@@ -166,7 +187,8 @@ Feature: Live pages
     When I open the thread "Rename the Settings tabs"
     And I press "k" with "cmd"
     And I type "release notes 0.4 preview" in the Open Anything box
-    And I press the down arrow until the box's pick is "Release notes 0.4 preview"
+    Then the box's tab is "Live pages"
+    When I press the down arrow until the box's pick is "Release notes 0.4 preview"
     And I press ⌘Return in the Open Anything box
     Then the open thread is "Rename the Settings tabs"
     And the page file "release-notes.html" is open in a tab beside the thread

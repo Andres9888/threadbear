@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SearchOnce, unlisted, type Found } from './search-once.ts';
+import { SearchOnce, searchArgs, unlisted, type Found, type Hit } from './search-once.ts';
 
-type Row = { threadId: string; view?: string };
+type Row = { threadId: string; view?: string; hit?: Hit };
 function setup(t: import('node:test').TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const asked: { text: string; answer: (...rows: (string | Row)[]) => Promise<void>; fail: () => Promise<void> }[] = [];
@@ -167,6 +167,23 @@ test("its open page's row takes the place of the answer's, with no question", as
   assert.equal(found(), now);
   pause(60_000);
   assert.equal(asked.length, 1);
+});
+
+test('where the words are stays with the thread when its row is swapped, and goes with the words', async (t) => {
+  const { search, asked, found, pause } = setup(t);
+  const hit: Hit = { seq: 7, line: 'the dentist', who: 'you', at: '2026-12-01T00:00:00Z' };
+  search.want('dentist');
+  pause();
+  await asked[0]!.answer({ threadId: 't', hit }, 'named');
+  search.fresher({ threadId: 't', view: 'den' });
+  assert.deepEqual([...found().hits], [['t', hit]]);
+  search.want('dentists');
+  assert.equal(found().hits.size, 0);
+});
+
+test('only a backend that knows how is asked where the words are', () => {
+  assert.deepEqual(searchArgs('k', 'dentist', 185), { token: 'k', text: 'dentist', everywhere: true, why: true });
+  for (const old of [184, undefined]) assert.deepEqual(searchArgs('k', 'dentist', old), { token: 'k', text: 'dentist', everywhere: true });
 });
 
 test('offline: it says so rather than searching for ever, and asks once the connection is back', async (t) => {

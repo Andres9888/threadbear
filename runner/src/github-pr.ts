@@ -93,9 +93,10 @@ export type PrView = {
 
 export type PrFiles = Pick<PrView, 'files' | 'filesError' | 'filesCut'>;
 
-// A name gh takes as a repo: GitHub's own rules, and never starting with a
-// "-" that gh would read as a flag.
-const NAME = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/;
+// A name gh takes as a repo: GitHub's own rules, never starting with a "-"
+// that gh would read as a flag, and never a "." or ".." that a web address
+// reads as a step up.
+const NAME = /^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]*$/;
 const PR_URL = /^https:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/pull\/(\d+)(?:[/?#]|$)/i;
 
 export function parsePrUrl(url: string): PrRef | undefined {

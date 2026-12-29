@@ -15,9 +15,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from './log.ts';
 import type { GenerateParams, ModelFailure, ModelResult } from './models/index.ts';
 import { findTaskChangesProblem, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
-import { readTaskFields, type NewTask, type ProjectTask, type TaskChange, type TaskFields } from './project-tasks-store.ts';
+import { getFieldsDigest, readTaskFields, type NewTask, type ProjectTask, type TaskChange, type TaskFields } from './project-tasks-store.ts';
 import { listMemberships } from './task-activity.ts';
-import { localDay } from './task-autofill.ts';
+import { getDefaultDue, localDay } from './task-autofill.ts';
 import { askWords } from './thread-ask.ts';
 
 const SAY_MAX = 1200;
@@ -58,8 +58,6 @@ export type TaskAskDeps = {
   // The task's latest comments, oldest first.
   comments(taskId: string): Promise<string[]>;
   apply(changes: TaskChange[], adds: NewTask[]): { undo: TaskChange[]; added: ProjectTask[] };
-  // Ready tasks is on, so a "when ..." title is brought back by itself.
-  ready(): boolean;
   // runner.json's tasks.alwaysDue: a task never goes without a date.
   alwaysDue(): boolean;
 };
@@ -173,7 +171,7 @@ function pickOthers(task: ProjectTask, all: readonly ProjectTask[], text: string
   };
 }
 
-export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'projects' | 'isPrivate' | 'ready' | 'alwaysDue'>, task: ProjectTask, text: string, turns: readonly AskTurn[], comments: readonly string[]): string {
+export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'projects' | 'isPrivate' | 'alwaysDue'>, task: ProjectTask, text: string, turns: readonly AskTurn[], comments: readonly string[]): string {
   const today = localDay(d.now());
   const projects = d.projects().filter((p) => !d.isPrivate(p.id));
   const titles = new Map(projects.map((p) => [p.id, p.title]));
@@ -181,7 +179,7 @@ export function buildTaskAskPrompt(d: Pick<TaskAskDeps, 'now' | 'tasks' | 'proje
   const hidden = new Set(all.filter((t) => isPrivateTask(t, d.isPrivate)).map((t) => t.id));
   const others = pickOthers(task, all, text, d.isPrivate);
   const lists = [...new Set(others.open.map((t) => t.list).filter((l): l is string => !!l))];
-  const undated = `Undated conditions: put the condition in the title ("Look at the video again once the launch is out", using when, once or after), shortening the rest of the title rather than the condition if it's over the limit, set list to Backlog and state to todo${d.ready() ? ', and say it comes back when they mention that in Threadbear' : ', and say they will need to bring it back themselves'}. ${d.alwaysDue() ? 'Also set due to a sensible day to look again, two to four weeks from now, and say which. Every task you add needs a due as well: the day they name, else a sensible one.' : 'Set due to null.'}`;
+  const undated = `Undated conditions: put the condition in the title ("Look at the video again once the launch is out", using when, once or after), shortening the rest of the title rather than the condition if it's over the limit, set list to Backlog and state to todo, and say they will need to bring it back themselves. ${d.alwaysDue() ? 'Also set due to a sensible day to look again, two to four weeks from now, and say which. Every task you add needs a due as well: the day they name, else a sensible one.' : 'Set due to null.'}`;
   return [
     `Today is ${today.weekday} ${today.iso}.`,
     undated,
@@ -372,7 +370,8 @@ export function mergeChanges(keep: ProjectTask, drop: ProjectTask, tasks: Readon
     ...(Object.keys(set).length ? [change(keep, set)] : []),
     ...children.map((t) => change(t, { parentId: keep.id })),
     // Last, so its subtasks have left before it goes.
-    change(drop, { state: 'dropped' }, `Merged into #${keep.number}: ${keep.title}`),
+    // Held to what was read of it here, as it's all that went to the kept one.
+    { ...change(drop, { state: 'dropped' }, `Merged into #${keep.number}: ${keep.title}`), same: getFieldsDigest(drop), alone: true, into: keep.id },
   ];
 }
 
@@ -475,7 +474,9 @@ function readOffers(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>
 const nameDropped = (tasks: readonly ProjectTask[], open: ProjectTask): string => (tasks.length > 1 ? `${tasks.length} tasks` : tasks[0]!.id === open.id ? 'this one' : chip(tasks[0]!));
 
 // The new tasks it was told to add. Each is read as a change to a blank one.
-function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>): { adds: NewTask[]; bad: string[] } {
+// alwaysDueNowMs: the time now, when a task always gets a date: one it gave
+// none has the date automatic ones fall back to.
+function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>, alwaysDueNowMs: number | undefined): { adds: NewTask[]; bad: string[] } {
   const adds: NewTask[] = [];
   const bad = new Set<string>();
   const given = listGiven(v);
@@ -495,6 +496,7 @@ function readAdds(v: unknown, open: ProjectTask, ctx: Omit<SetContext, 'task'>):
     const projects = isObject(a) && a.projects !== undefined ? named : listMemberships(open).filter((id) => ctx.projects.has(id));
     adds.push({
       ...rest,
+      ...(alwaysDueNowMs === undefined || rest.due ? {} : { due: getDefaultDue(rest.list, alwaysDueNowMs) }),
       title,
       by: 'you',
       ...(state ? { state } : {}),
@@ -560,7 +562,7 @@ async function readAnswer(d: TaskAskDeps, asked: ProjectTask, prompt: string, ti
   const ctx = { projects: new Set(d.projects().map((p) => p.id).filter((id) => !d.isPrivate(id))), tasks, all: new Map(all.map((t) => [t.id, t])) };
   const others = listGiven(got.others).filter(isObject).map((o) => ({ tasks: o.tasks, set: o.set }));
   const { changes, bad, gave } = readGroups([{ tasks: taskId, set: got.set }, ...others], ctx);
-  const { adds, bad: badAdds } = readAdds(got.add, task, ctx);
+  const { adds, bad: badAdds } = readAdds(got.add, task, ctx, d.alwaysDue() ? d.now() : undefined);
   return { raw: res.value.trim(), said, changes, adds, bad: [...new Set([...bad, ...badAdds])], gave, offers: readOffers(got.offers, task, ctx), task, tasks, all: ctx.all };
 }
 

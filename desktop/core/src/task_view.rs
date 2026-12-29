@@ -540,20 +540,16 @@ pub fn when(task: &ProjectTask, sort: TaskSort, now_ms: i64) -> String {
         TaskSort::Due | TaskSort::DueReversed => task
             .due
             .as_deref()
-            .and_then(due_day)
+            .and_then(|due| say_due_day(due, &chrono::Local))
             .unwrap_or_else(|| since(added_ms(task))),
         _ => since(added_ms(task)),
     }
 }
 
-/// "2026-12-21" or a full ISO time as "21 Dec".
-fn due_day(due: &str) -> Option<String> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let month: usize = due.get(5..7)?.parse().ok()?;
-    let day: u32 = due.get(8..10)?.parse().ok()?;
-    Some(format!("{day} {}", MONTHS.get(month.checked_sub(1)?)?))
+/// "2026-12-21", or the day a time falls on in `zone`, as "21 Dec".
+fn say_due_day<Tz: chrono::TimeZone>(due: &str, zone: &Tz) -> Option<String> {
+    let day = crate::task_badge::due_day(due, zone)?;
+    Some(day.format("%-d %b").to_string())
 }
 
 #[cfg(test)]
@@ -978,5 +974,10 @@ mod tests {
         assert_eq!(when(&tasks[2], TaskSort::Changed, now), "1h");
         assert_eq!(when(&tasks[1], TaskSort::Due, now), "21 Dec");
         assert_eq!(when(&tasks[2], TaskSort::Due, now), "2d");
+        let perth = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        assert_eq!(
+            say_due_day("2026-12-20T18:00:00Z", &perth).as_deref(),
+            Some("21 Dec")
+        );
     }
 }

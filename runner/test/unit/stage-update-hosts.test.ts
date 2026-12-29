@@ -290,7 +290,7 @@ test("the repo's toolchain pins are for rust-toolchain.toml's version, every par
 // unchecked, and none builds the app with a Rust rustup picks.
 test('no script pipes a download into a shell or asks rustup for a floating channel, and app builds use the pinned cargo', () => {
   const root = path.join(import.meta.dirname, '..', '..', '..');
-  const files = ['desktop/scripts', 'scripts', 'runner/scripts', 'app', 'runner/box'].flatMap((dir) => {
+  const files = ['desktop/scripts', 'scripts', 'runner/scripts', 'app'].flatMap((dir) => {
     const abs = path.join(root, dir);
     return fs.existsSync(abs) ? fs.readdirSync(abs, { recursive: true }).map(String).filter((f) => /\.(sh|mjs|zsh)$|Dockerfile$/.test(f)).map((f) => path.join(dir, f)) : [];
   });
@@ -368,6 +368,12 @@ test('make-bundle.sh public release clears checkout/origin and writes the tag ve
   const plist = fs.readFileSync(path.join(bundle, 'Contents', 'Info.plist'), 'utf8');
   assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>2026\.11\.27<\/string>/);
   assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>20261127<\/string>/);
+  // macOS ends an app that touches Bluetooth without saying why, and a page in
+  // a web panel gets Chromium to by asking for a passkey (28 Dec 2026). Read by
+  // plutil: a key in a comment, or a plist that doesn't parse, says nothing.
+  const why = spawnSync('plutil', ['-extract', 'NSBluetoothAlwaysUsageDescription', 'raw', path.join(bundle, 'Contents', 'Info.plist')], { encoding: 'utf8' });
+  assert.equal(why.status, 0, why.stdout + why.stderr);
+  assert.ok(why.stdout.trim());
   const build = JSON.parse(fs.readFileSync(path.join(bundle, 'Contents', 'Resources', 'build.json'), 'utf8')) as {
     checkout: string;
     origin: string;

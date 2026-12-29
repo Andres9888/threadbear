@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { ProjectTask, Status } from './project-tasks.ts';
-import { applySavedView, describeBadgePills, findSavedView, getViewChoice, getViewClock, listBadgePills, listSettledPills, matchesView, readTaskViews, resolveFilter, showsAgentAdded, showsClosed, type ViewClock } from './task-views.ts';
+import { applySavedView, describeBadgePills, findSavedView, getViewChoice, listBadgePills, listSettledPills, matchesView, readTaskViews, resolveFilter, showsAgentAdded, showsClosed } from './task-views.ts';
+import { getViewClock, type ViewClock } from './days.ts';
 import { VIEW_DEFAULT } from './task-view.ts';
 
 type Case = {

@@ -1,4 +1,5 @@
 import type { SpareWeek } from './spare-week.ts';
+import { startedFromOutside } from './from-outside.ts';
 import { sameOwnerSaid } from './owner-said.ts';
 import type { SharedPools } from './shared-pools.ts';
 import { HELD_EXTRA } from './schedule-check.ts';
@@ -57,7 +58,7 @@ import { agentsStillWorking, ErrorCode, LIMITS, MISSING_LOGIN_PREFIX, PROTOCOL_V
 import { cliName, providerName, providersForHello } from './providers.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { ceilingMode, leavesPlan, lowerMode, PLAN_EXIT_REFUSED, raises } from './access.ts';
-import type { ArchivedBy, MailReply, ArchiveVerdict, UnarchiveVerdict, LibrarianStatus, LooseEnd, Project, Schedule } from './protocol.ts';
+import type { ArchivedBy, BackgroundState, MailReply, ArchiveVerdict, UnarchiveVerdict, LibrarianStatus, LooseEnd, Project, Schedule } from './protocol.ts';
 import type { ProjectTask } from './project-tasks-store.ts';
 import { Projects } from './projects.ts';
 import type { Settings } from './settings.ts';
@@ -149,10 +150,10 @@ import {
   webPage,
 } from './patches.ts';
 import { cutSafely } from './safe-cut.ts';
-import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, FOLDER_CACHE_MS, LIVE_POLL_MS, LIVE_SHARE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART } from './runner/timings.ts';
-export { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, LIVE_POLL_MS, LIVE_SHARE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART };
-import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, SILENT_WAKE_CAP_NOTE, SILENT_WAKE_GAVE_UP_NOTE, SILENT_WAKE_MAX, SILENT_WAKE_MESSAGE, SILENT_WAKE_REASON, STOPPED_WORK_WAKES, UNREAD_SHELLS_WAKE, WROTE_INSTEAD, isCarryOn, isSilentWakeNudge, isUnreadShellsNudge, isWakeNudge, unreadShellsMessage } from './runner/carry-on.ts';
-export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, WROTE_INSTEAD };
+import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, FOLDER_CACHE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART } from './runner/timings.ts';
+export { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART };
+import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, SILENT_WAKE_CAP_NOTE, SILENT_WAKE_GAVE_UP_NOTE, SILENT_WAKE_MAX, SILENT_WAKE_MESSAGE, SILENT_WAKE_REASON, STOPPED_WORK_WAKES, UNREAD_SHELLS_WAKE, WROTE_INSTEAD, isCarryOn, isSilentWakeNudge, isUnreadShellsNudge, isWakeNudge, unreadShellsMessage } from './runner/carry-on.ts';
+export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, WROTE_INSTEAD };
 import { askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { askedLine, cleanTitle, oneLine, scheduledMessageId, titleFrom };
 import { antigravityBestGroupRoom, antigravityRunsBothGroups, effortTitle, explicitModelKind, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, viewForModel, type AntigravityModelGroup } from './runner/models.ts';
@@ -613,20 +614,14 @@ export type Turn = {
   part?: number;
 };
 
-export type TurnHold = 'save' | 'setup' | 'broken' | 'token' | 'handover' | 'cloud';
+export type TurnHold = 'handover' | 'cloud';
 
 export type Runtime = {
   // On its way to another runner (runner/moves.ts): no turn starts.
   moving?: ThreadMoving;
-  // Box mode (runner/moves.ts holdTurns): no turn starts while any of these
-  // holds it: 'save', a box's thread saved to sleep or be archived, until
-  // the backend says it may run again (box-save.ts SaveHold); 'broken', a
-  // box that can't use its folder (box-mode.ts, degraded);
-  // the box is resumed or sent something; 'setup', a restored worktree's
-  // setup still running; 'token', its cloud token refused, until a newer
-  // one comes (holdForToken). Not box mode's: 'cloud', waiting to start on
-  // the owner's cloud runner (cloud-starts.ts). Messages wait in the queue
-  // meanwhile.
+  // No turn starts while any of these holds it (runner/moves.ts holdTurns):
+  // 'cloud', waiting to start on the owner's cloud runner (cloud-starts.ts);
+  // 'handover', going to the next release. Messages wait in the queue meanwhile.
   holds?: Set<TurnHold>;
   // kickQueue couldn't start what's at the front of the queue (a receipt or
   // the turn's first event couldn't be written): only queueRetry tries it
@@ -642,9 +637,6 @@ export type Runtime = {
   // Retries a queue whose start failed (retryQueueSoon) so a transient write
   // failure like ENOSPC recovers on its own without manual resends.
   queueRetry?: TimerHandle;
-  // A restored worktree's setup running (setUpRestored): a writer a
-  // stopping save waits for.
-  restoreSetup?: Promise<void>;
   session?: AgentSession;
   // Silent-wake nudges sent since the last non-runner message (capped at
   // SILENT_WAKE_MAX, separate from stoppedWorkWakes), and whether the last
@@ -776,6 +768,8 @@ export type Runtime = {
   // review findings, and later reconcileWaits passes respect the stop until
   // another turn starts or Mike writes.
   reviewPausedByStop?: boolean;
+  // What each job left running is doing, by task id (job-state.ts).
+  jobStates?: Map<string, BackgroundState>;
   // Shell jobs the last turn started and then ended without end_turn, on a
   // CLI that wakes when they end: the agent is waiting on them mid-work
   // (OpenCode's "end your response; you will be resumed"), so the thread
@@ -912,14 +906,6 @@ function withView(views: string[] | undefined, view: string | undefined, whole =
 }
 
 export type RunnerDeps = {
-  // Box mode (src/box-mode.ts): the one thread this runner exists for
-  // (Runner.boxThread), known before start loads anything from disk.
-  boxThread?: string;
-  // What holds that thread's turns from the moment it loads, before any
-  // recovery or carry-on: 'setup', its restored worktree's setup still to
-  // run (Runner.setUpRestored lets it go); 'broken', a box in its degraded
-  // state (box-mode.ts).
-  boxHolds?: TurnHold[];
   // A message that answers the thread's open card (`answers`, which only
   // the app, the phone and the website send: an agent's are taken out,
   // rpc-gate.ts), with that card's asks. For an answer the runner acts on
@@ -1200,15 +1186,6 @@ export class Runner {
   appCanAllow?: () => boolean;
   // This runner's name, for what such a refusal says (main.ts sets it).
   ownName?: string;
-  // Box mode (src/box-mode.ts): the one thread this runner exists for. Any
-  // other new thread is refused (makeThread), and that one only under its id.
-  boxThread?: string;
-  boxHolds: TurnHold[] = [];
-  // Box mode: told when a turn is refused with the box's cloud token, to say so
-  // to the backend and watch for a newer one (main.ts, box-token.ts).
-  onBoxTokenRefused?: (threadId: string) => void;
-  // Box mode: the version of the cloud token on the box (box.json's tokenSetAt), which a refusal records.
-  boxTokenSetAt?: () => number | undefined;
   listeners = new Set<(n: Notification) => void>();
   dirty = new Set<string>();
   summaryDirty = new Set<string>();
@@ -1234,6 +1211,8 @@ export class Runner {
   startingSpareId?: string;
   refusing?: string;
   startedAt = 0;
+  // What to tell a client that connects while the disk is full (main.ts).
+  diskFull?: () => string | undefined;
   startupNotices: { level: 'info' | 'warning' | 'error'; message: string }[] = [];
   // settleUnvouched has run: a handover's adopt can come before start.
   unvouchedSettled = false;
@@ -1315,8 +1294,6 @@ export class Runner {
   // While Mike's Add or Skip goes through: the vault's news of it is his card's, not Librarian's.
   private settlingRules = false;
   constructor(deps: RunnerDeps) {
-    if (deps.boxThread !== undefined) this.boxThread = deps.boxThread;
-    this.boxHolds = deps.boxHolds ?? [];
     this.threadKey = deps.threadKey;
     this.answered = deps.answered;
     this.ruleProposals = deps.ruleProposals;
@@ -1328,13 +1305,9 @@ export class Runner {
     this.opencodeDbPath = deps.opencodeDbPath;
     this.screenshot = deps.screenshot ?? simctlScreenshot;
     this.panelsRoot = deps.panelsRoot;
-    // Older boxes recorded automatic approvals for their clones. Start a
-    // separate store so those don't become user approvals on restart.
-    const inBox = this.boxThread !== undefined;
     this.patchTrust = deps.patchTrust ?? new PatchTrust({
-      file: path.join(deps.config.home, inBox ? 'box-patch-trust.json' : 'patch-trust.json'),
-      always: inBox ? [] : [ownCheckout()],
-      exactPatches: inBox,
+      file: path.join(deps.config.home, 'patch-trust.json'),
+      always: [ownCheckout()],
       offThread: deps.offThread,
     });
     this.offThread = deps.offThread;
@@ -1409,16 +1382,6 @@ export class Runner {
       this.limitRecheck.start();
     }
     let { records, broken, unread } = this.store.loadAll();
-    // A box runs its one thread: any other record on disk is left alone
-    // (not loaded, recovered, carried on or rebuilt), and said.
-    if (this.boxThread !== undefined) {
-      const mine = (id: string) => id === this.boxThread;
-      const others = [...records.map((r) => r.id), ...broken, ...unread].filter((id) => !mine(id));
-      if (others.length) this.log.warn("box: left alone thread records that aren't its own", { threads: others });
-      records = records.filter((r) => mine(r.id));
-      broken = broken.filter(mine);
-      unread = unread.filter(mine);
-    }
     // Which worktrees the always-trust doesn't reach, before anything below
     // can read a patch or start a CLI (runner/moves.ts): every thread on
     // disk, a draining runner's included, and before a record that can't be
@@ -1437,6 +1400,8 @@ export class Runner {
         if (rec) records.push(rec);
       } catch (e) {
         this.log.error("couldn't rebuild a thread's record", { threadId: id, error: String(e) });
+        // Still there, so tried again like those, and not deleted from Convex as gone.
+        this.unread.push(id);
       }
     }
     // Left on disk, not loaded (store.ts, retiredHelper).
@@ -1464,14 +1429,19 @@ export class Runner {
         typeof rec.lastSeq === 'number' &&
         Number.isInteger(rec.lastSeq) &&
         rec.lastSeq >= 0;
-      if (!archivedQuiet) rec.lastSeq = this.store.log(rec.id).lastSeq;
+      if (!archivedQuiet) {
+        try {
+          rec.lastSeq = this.store.log(rec.id).lastSeq;
+        } catch (e) {
+          // Taken in and recovered once it can be, as one whose record can't
+          // be read: one left mid-turn here would say it's running for good.
+          this.log.error("couldn't read a thread's log, so it's left for now and tried again", { threadId: rec.id, error: String(e) });
+          this.unread.push(rec.id);
+          continue;
+        }
+      }
       const st: ThreadState = { rec, rt: newRuntime(Date.parse(rec.lastActivityAt) || 0) };
       if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
-      // A box's restored thread: nothing starts (recovery, a carry-on, a
-      // wake) until its worktree's setup has run (setUpRestored).
-      if (this.boxHolds.length && rec.id === this.boxThread) st.rt.holds = new Set(this.boxHolds);
-      // A box's thread still waiting for a cloud token when it stopped waits again.
-      if (rec.waitingForToken && rec.id === this.boxThread) (st.rt.holds ??= new Set()).add('token');
       if (rec.cloudStart) (st.rt.holds ??= new Set()).add('cloud');
       this.threads.set(rec.id, st);
       this.promoteLegacyReview(st);
@@ -2587,6 +2557,8 @@ export class Runner {
   // Sent to each client after its hello.
   noticesForNewClient(): { level: 'info' | 'warning' | 'error'; message: string }[] {
     const out = this.clock.now() - this.startedAt < STARTUP_NOTICE_MS ? [...this.startupNotices] : [];
+    const full = this.diskFull?.();
+    if (full) out.push({ level: 'warning', message: full });
     if (!fs.existsSync(this.cfg.claudePath)) {
       out.push({ level: 'error', message: `The claude CLI isn't at ${this.cfg.claudePath}, so no Claude turn can start. Install Claude Code, or set claudePath in runner.json.` });
     }
@@ -2864,6 +2836,25 @@ export class Runner {
     const st = this.threads.get(threadId);
     if (!st || this.adapters[st.rt.sessionProvider ?? st.rec.provider]?.wakesAfterTasks === false) return false;
     return st.rt.tasks.length > 0 || Boolean(st.rec.subagents?.some((a) => a.status === 'running'));
+  }
+
+  // Whether a thread was started from outside (an email, a tool), or by a
+  // thread that was: search_threads always refuses it, so its session isn't
+  // given the tool (main.ts, archiveToolsFor). Only what this runner has
+  // loaded is read; the tool's own check at each call (threadbear-mcp.ts,
+  // heldBack) follows the rest.
+  startedOutside(threadId: string): boolean {
+    const seen = new Set<string>();
+    const visit = (id: string | undefined): boolean => {
+      if (!id || seen.has(id) || seen.size > 256) return false;
+      seen.add(id);
+      const rec = this.threads.get(id)?.rec;
+      if (!rec) return false;
+      if (rec.outsideAt !== undefined || (rec.startedBy && startedFromOutside(rec.startedBy))) return true;
+      const by = rec.startedBy;
+      return Boolean(by) && [by!.threadId, ...(by!.kind === 'schedule' ? [by!.scheduledBy, ...(by!.editedBy ?? [])] : [])].some(visit);
+    };
+    return visit(threadId);
   }
 
   get(threadId: string): ThreadSummary {
@@ -5618,10 +5609,7 @@ export class Runner {
         this.log.error('could not move a thread off a login at its limit', { threadId: st.rec.id, error: String(e) });
       }
     }
-    // In a box, its one login's cloud token was refused: the thread waits for a newer one (box-token.ts).
-    if (signedOut && this.boxThread === st.rec.id && this.onBoxTokenRefused) {
-      this.holdForToken(st, signedOut);
-    } else if (signedOut) {
+    if (signedOut) {
       try {
         this.onSignedOut(st);
       } catch (e) {
@@ -7767,7 +7755,7 @@ export class Runner {
     if (rec.panelRequest && !this.opensCommand(st, rec.panelRequest.panel)) s.panelRequest = { ...rec.panelRequest };
     // A record from 28 Oct may say "people" (sharing with specific people,
     // since dropped): that's not shared.
-    if (rec.share) s.share = { access: rec.share.access === 'link' ? 'link' : 'off', slug: rec.share.slug, updatedAt: rec.share.updatedAt };
+    if (rec.share) s.share = { access: rec.share.access === 'link' ? 'link' : 'off', slug: rec.share.slug, pictures: !rec.sharePicturesOff, updatedAt: rec.share.updatedAt };
     // Only for the card it was checked for: a new turn's card waits for its own.
     if (rec.looseEnds && this.looseEndsCard(st) === rec.looseEnds.seq) s.looseEnds = { seq: rec.looseEnds.seq, ends: rec.looseEnds.ends.map((e) => ({ ...e })), at: rec.looseEnds.at };
     if (rt.moving) s.moving = { ...rt.moving };
@@ -7801,12 +7789,20 @@ export class Runner {
   // (docs/protocol/runners.md, "Sharing"). The mirror carries it to Convex, which
   // serves the link. The slug stays when sharing goes off, so sharing
   // again brings the same link back, as a doc's sharing does; newLink
-  // makes a fresh one, which stops the old link for good.
-  share(threadId: string, args: { access: ShareAccess; newLink?: boolean }): { thread: ThreadSummary } {
+  // makes a fresh one, which stops the old link for good. pictures: false
+  // leaves its pictures out, and stays so until it's said otherwise. Said
+  // without `access`, that changes nothing else: a switch pressed on a sheet
+  // that hadn't heard sharing stopped would put the link back.
+  share(threadId: string, args: { access?: ShareAccess; newLink?: boolean; pictures?: boolean }): { thread: ThreadSummary } {
     const st = this.mustGet(threadId);
-    if (args.access !== 'off' && args.access !== 'link') throw new RpcError(ErrorCode.badParams, 'access is "off" or "link"');
+    const access = args.access ?? (args.pictures === undefined || args.newLink ? undefined : st.rec.share?.access);
+    if (access !== 'off' && access !== 'link') throw new RpcError(ErrorCode.badParams, args.access === undefined && args.pictures !== undefined ? "This thread isn't shared." : 'access is "off" or "link"');
+    // Packed for a move: the copy going has the sharing as it was, so this
+    // would look done here and be undone there.
+    if (movingPacked(st.rt.moving)) throw new RpcError(ErrorCode.busy, 'That thread is moving to another runner. Change its sharing once the move is done.');
     const slug = !st.rec.share || args.newLink ? crypto.randomBytes(16).toString('base64url') : st.rec.share.slug;
-    st.rec.share = { access: args.access, slug, updatedAt: this.isoNow() };
+    st.rec.share = { access, slug, updatedAt: this.isoNow() };
+    if (args.pictures !== undefined) st.rec.sharePicturesOff = args.pictures ? undefined : true;
     this.markDirty(st);
     return { thread: this.summary(st) };
   }

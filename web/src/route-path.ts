@@ -22,9 +22,13 @@ function decode(s: string): string | undefined {
 }
 
 // A message in a thread, with the words that found it. After the #, so the
-// words searched for never go to the server with the page's address.
+// words searched for never go to the server with the page's address. Only what
+// parseAt keeps of them, from a start of any length a browser takes: a whole
+// pasted log makes an address it refuses, and half an emoji can't be written in one.
+const WORDS_FROM = 1_000;
 export function messagePath(threadId: string, seq: number, words?: string): string {
-  return `/t/${encodeURIComponent(threadId)}#m=${seq}${words ? `&q=${encodeURIComponent(words)}` : ''}`;
+  const q = searchWords((words ?? '').slice(0, WORDS_FROM)).join(' ');
+  return `/t/${encodeURIComponent(threadId)}#m=${seq}${q ? `&q=${encodeURIComponent(q)}` : ''}`;
 }
 
 function parseAt(hash: string): At | undefined {

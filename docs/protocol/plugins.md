@@ -41,7 +41,8 @@ for clients. `ui` is a path inside the plugin folder:
     { "id": "seed", "kind": "button", "title": "Seed", "run": ["npm", "run", "seed"] },
     { "id": "release", "kind": "button", "title": "Release it", "prompt": "Release the approved version.",
       "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 900000 }, "needs": ["button.read"] },
-    { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:6006" },
+    { "id": "book", "kind": "panel", "title": "Storybook", "url": "http://localhost:{port}",
+      "server": { "run": ["npx", "--no", "--", "storybook", "dev", "--ci", "-p", "{port}"] }, "needs": ["panel.server"] },
     { "id": "stats", "kind": "panel", "title": "Stats", "icon": "gauge.with.dots.needle.33percent",
       "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } },
     { "id": "types", "kind": "afterTurn", "title": "Typecheck", "run": ["npx", "tsc", "--noEmit"],
@@ -59,7 +60,7 @@ for clients. `ui` is a path inside the plugin folder:
 - `needs` lists features the contribution can't do without: without one it's
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
-  `panel.read`, `panel.url.read`, `panel.url.port`, `picture`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
+  `panel.read`, `panel.url.read`, `panel.url.port`, `panel.server`, `picture`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
   `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
   kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
@@ -75,6 +76,8 @@ for clients. `ui` is a path inside the plugin folder:
   `"url": "http://localhost:{port}"`, and the answer's `port` (1024 to 65535) goes there.
   Without one the panel isn't there. Only the port, of `localhost` or `127.0.0.1`: the rest
   is as written, and is what's allowed.
+- A web page panel can have its own `server` instead, which Threadbear starts at a port it
+  picks ("A panel with a server").
 - `replaces` is what it takes over from a patch, by the patch's own ids: the file's name,
   then the title in small letters with hyphens (`checks.runner-typecheck`). While the
   plugin gives a thread the one, the patch doesn't give it the other, whether or not the
@@ -110,6 +113,34 @@ a patch's hook does.
   The access is looked at again as each one is about to run. A button stands for the check
   that turn set off: a newer version's, or the thread in another checkout, doesn't have it.
 
+### A panel with a server
+
+`server` is a dev server or a Storybook the panel's page comes from. Its `run` is a list of
+words like any command's, with `{port}` where it's told its port, and the panel's `url` has
+`{port}` for its port. The plugin says nothing about ports, folders or whether it's up:
+
+- **Start.** Until it's running the thread has a **Start <title>** button
+  (`plugin.<plugin id>.<id>:start`) and no panel. The press comes back once something answers
+  on the port, or with what it printed if it ended first, or stopped, after three minutes of
+  nothing. The button is busy meanwhile, and two threads pressing it share one start.
+- **One for each checkout**, run at its top, so a thread in a worktree sees that worktree's
+  code. Its port (21000 to 23999) is worked out from the checkout and the panel, so it's the
+  same one next time unless something else has it.
+- **Stop.** While it's up the button is **Stop <title>** (`…:stop`), which ends it and
+  everything it started: asked first, made to after three seconds.
+- **It outlives the runner**, which restarts for every update: what's running is written down
+  in `<home>/plugin-servers/`, with what it prints in a `.log` beside it. One found there
+  after a restart is ended only if it's the very program that was started, by when it started.
+- **It ends by itself** when its plugin is turned off, removed or blocked, no longer has the
+  panel or starts it with other words; when no thread that isn't archived has it; and before
+  the worktree it's in is cleaned up. That's looked at every minute, and as a plugin changes, but not while a runner that's being replaced is
+  still finishing its threads' turns.
+- What it may run is asked again just before it does, with the port in the words and from the
+  folder it runs in: still on, and none of the plugin's own files.
+- It runs only when you press Start, so it can be on for every project. What you allow is the
+  whole command, by its panel's id and title (`serve`).
+- Not on Windows yet, and the page is this computer's: nothing on the phone or the website.
+
 ### The page
 
 `page`, a JSON file in the plugin, is what its page says it's for. All of it is optional:
@@ -118,7 +149,9 @@ a patch's hook does.
 {
   "icon": "arrow.triangle.branch", "color": "green",
   "about": "Lists every worktree beside your thread and marks the ones with work to land.",
-  "use": [{ "icon": "sidebar.right", "text": "Open Worktrees on the right of a thread" }],
+  "pictures": [{ "file": "pictures/beside-a-thread.png", "text": "Worktrees beside a thread" }],
+  "use": [{ "text": "Open **Worktrees** on the right of a thread" }],
+  "how": ["It reads `git worktree list` every few minutes while a thread shows it."],
   "sample": { "worktrees": { "summary": "2 with work not on main", "items": [{ "title": "fix-login", "detail": "3 ahead of main", "tone": "attention" }] } }
 }
 ```
@@ -128,11 +161,30 @@ a patch's hook does.
   a tick, a cross, a warning, a shield, a padlock or the like, or one of Threadbear's own
   (`task.`, `bear.`), which would look like Threadbear vouching for it: it's left out, and
   `tb plugin check` says so.
-- `about` is a paragraph, at most 600 characters. `use` is how it's used, at most three
-  lines of 140 characters.
-- `sample` gives a panel, by its id, made-up rows for the picture of it in a thread: at
+- `pictures` are screenshots, at most four, each with what it shows in at most 140
+  characters: a big one, and the rest small under it to swap in. A still PNG, JPEG or WebP
+  in the plugin's own folder, named as one, at most 1 MB, 16 million pixels and 8,192 on a side, and no
+  two the same file. The runner looks at each and sends `{ path, width, height, text }`, with
+  `path` where it is on this computer.
+- `about` is what it's for: a paragraph, at most 600 characters. `use` is how it's used:
+  at most three steps of 140 characters. `how` is how it works: at most three paragraphs
+  of 400 characters. In all three, `` `code` `` and `**bold**` are drawn so, and nothing
+  else is markup.
+- `sample` gives a panel, by its id, made-up rows for the picture of it in a thread that's
+  drawn where there are no `pictures` (and by a Threadbear from before those): at
   most eight, with `title`, `detail`, `trailing`, `section`, `icon` and `tone`, and a
   `summary` and `badge`. A link, a file or a switch in one is dropped.
+
+One from the directory has no `pictures` until its files are here, which is once you open
+its page (`plugins.look`): the list itself has only its words. An icon in a line of `use` was drawn beside it before 28 Dec
+2026, and isn't now.
+
+A plugin in a clone has `repoAt` beside its `page`, `{ name, url }`: the GitHub repo its
+folder was cloned from, with the folder's own page on it. It's read from the `origin` in the
+clone's own `.git/config`, never from what the plugin says. It's a link, not a name to go
+by: a folder you unzipped can say any repo there. A `.git` that's a file or a link, as a
+worktree's is, gives none: it could name one of your private repos. Nor does a home folder
+that's kept in git, for what's under it, or one from the directory, which has its own link.
 
 It's read as data, at most 64 KB, as plain text. A part that can't be used is left out,
 and a page that can't be read is a plain page: neither turns the plugin off, and `tb
@@ -207,7 +259,8 @@ a changed one waits, and `fullWhy` says what makes it so.
 A Limited plugin is approved by what it can **reach**, not by its version. `reach`
 is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` (a
 command, a message, a page or a host, whole and as written), and `key`
-identifies it. Kinds: `run` (each command, by its words), `turn` (each `afterTurn`, by its id,
+identifies it. Kinds: `run` (each command, by its words), `serve` (each panel's server, by its
+id, title and words), `turn` (each `afterTurn`, by its id,
 title, `edited`, `tell` and words, as the agent is told its title), `git`, `thread` (each
 field), `links` (each host), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
@@ -223,9 +276,12 @@ trusting what it runs, as with any script in the project. A long stretch of blan
 command or a message is refused too, as it could push the rest off the screen. A button's command gets
 no thread key, starts a program and never one of the shell's own commands, and
 finds programs as you do rather than in the project first. A Limited plugin is at
-most 1,000 files and 10 MB, and so is one that's only suggested. A press within
+most 1,000 files and 10 MB, and so is one that's only suggested. One whose folder is
+deleted (its repo took it out, say) adds nothing to threads until it's back, and its page
+says the folder isn't there. A press within
 five seconds of a button becoming something else is refused, as it names only the
-button and may have meant what it was.
+button and may have meant what it was (a panel's Start turning into Stop is the
+exception: only a double click's second is passed over there).
 
 It's on for the projects you turn it on for (`projects`: main checkouts, their
 worktrees counting as them), and in a thread working elsewhere that's in a Threadbear
@@ -396,7 +452,8 @@ waiting?: { digest: string; version?: string; later?: true };   // a version tha
 held?: { digest: string; version?: string };      // one you went back from
 versions?: { digest: string; version?: string; at: number; how: 'you' | 'itself' | 'back'; running?: boolean; gone?: boolean }[]; // newest first, 10 at most; gone: can't go back to it
 readProblem?: string;         // its last read failed: why
-page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, use?: { icon?, text }[], sample?: { panel, title, icon?, badge?, summary?, items }[] }
+repoAt?: { name: string; url: string };   // "The page": the GitHub repo its folder was cloned from
+page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, pictures?: { path, width, height, text }[], use?: { icon?, text }[], how?: string[], sample?: { panel, title, icon?, badge?, summary?, items }[] }
 ```
 
 `detail` says in a few words how it comes to do anything (`reads while it's open`,
@@ -404,7 +461,7 @@ page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, u
 doesn't know.
 
 `suggested`: `{ repo, repoName, own?, projects?, everywhere?, path, dir, why?, name, title?, version?, description?,
-access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, digest?, problem? }[]`, from
+access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, repoAt?, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of the repos your threads
 are in (not archived ones) and your projects have, without the ones already added:
 

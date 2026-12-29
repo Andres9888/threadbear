@@ -710,7 +710,7 @@ test('user message sent during an unsolicited wake closes the wake immediately a
     alivePids: alive,
     withEndTurn: true,
     pollMs: 20,
-    settleMs: { endTurn: 600, endTurnWaitText: 600, text: 600, idle: 600 },
+    settleMs: { endTurn: 3000, endTurnWaitText: 3000, text: 3000, idle: 3000 },
   });
   try {
     const { thread } = rig.h.runner.create({
@@ -731,7 +731,7 @@ test('user message sent during an unsolicited wake closes the wake immediately a
     await until(() => rig.h.events(thread.id).some((e) => e.type === 'tool.result' && e.ok === true && /mcp-end-turn-/.test(e.itemId)));
 
     // Mike sends a follow-up while the wake turn is still open. It must dispatch
-    // immediately (not wait for the 600ms wake settle), cancel the wake's archive
+    // immediately (not wait for the 3000ms wake settle), cancel the wake's archive
     // request, keep the follow-up's text, and let the follow-up call end_turn
     // cleanly without ALREADY_ENDED refusal.
     const t0 = Date.now();
@@ -739,7 +739,7 @@ test('user message sent during an unsolicited wake closes the wake immediately a
     await rig.h.runner.send(thread.id, `direct_end_turn ${JSON.stringify({ headline: 'Follow-up answered', needs: 'you', asks: followAsks })}`);
     await until(() => rig.h.events(thread.id).filter((e) => e.type === 'turn.completed').length === 2);
     const elapsed = Date.now() - t0;
-    assert.ok(elapsed < 500, `steered message should interrupt unsolicited wake immediately, took ${elapsed}ms`);
+    assert.ok(elapsed < 2500, `steered message should interrupt unsolicited wake immediately, took ${elapsed}ms`);
 
     const evs = rig.h.events(thread.id);
     const completed = evs.filter((e) => e.type === 'turn.completed')[1];

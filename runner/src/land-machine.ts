@@ -99,6 +99,11 @@ export const CARRIED_MAX_FAILS = 2;
 
 // Explicit timeouts for every active landing phase.
 export const CHECK_MAX_MS = 45 * 60_000;
+// With no check host set, the check runs on the machine someone's working on,
+// for one landing by itself: the unit tests alone took 29 to 33 minutes on
+// three forks' busy Macs in a week (Dec 2026), and 45 ran out. Each step has
+// limits of its own there (check.sh), and it fits an agent's two hours.
+export const CHECK_HERE_MAX_MS = 90 * 60_000;
 export const CHECK_WALL_MAX_MS = 4 * 3600_000;
 export const WAIT_LOCK_MAX_MS = 3 * 3600_000;
 export const WAIT_LOCK_WALL_MAX_MS = 12 * 3600_000;

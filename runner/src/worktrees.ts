@@ -18,15 +18,19 @@ import { realPath } from './platform.ts';
 import { plainShell } from './system-tools.ts';
 import type { WorktreePatch } from './patches.ts';
 import { inBackground } from './background.ts';
-import { mainCheckoutOf as linkedMainCheckout } from './patch-trust.ts';
+import { peekRunnerJson } from './config.ts';
+import { mainCheckoutOf as linkedMainCheckout, worktreeCommonDir } from './patch-trust.ts';
 import { dotDirOf } from './worktree-json.ts';
 import { untrustedGit, verifyGitObjects } from './safe-git.ts';
+import { changedFiles, landingFiles, writeAttributes } from './land-files.ts';
+import { atomicWriteFileSync } from './fsutil.ts';
 import { isHeldUnvouched, recordLandedMain } from './main-vouch.ts';
-import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
+import { carryAcross, formatChanges, formatsFile, crossings, mergeAcross, remakeOwn, TooManyConfigs, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
 import { fingerprintFromFiles, folderEntries } from './patch-repos.ts';
 import { EXPOSURE_SLACK_MS, exposure } from './patch-exposure.ts';
 import { LAND_TIMES_FILE, failedBefore, isCarried, isPidAlive, joinQueue, leaveQueue, newQueueEntryId, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
 import {
+  CHECK_HERE_MAX_MS,
   CHECK_MAX_MS,
   CHECK_WALL_MAX_MS,
   MAX_CHECK_ROUNDS,
@@ -100,10 +104,10 @@ export const gitLimits = { timeoutMs: 5 * 60_000 };
 // runs from inside a git hook) are dropped, so -C always wins, and the
 // repo's own config can't start an fsmonitor program (safe-git.ts). Killed
 // past gitLimits, which makes it a failure (`ok: false`).
-export function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<GitResult> {
+export function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}, signal?: AbortSignal): Promise<GitResult> {
   const env = Object.fromEntries(Object.entries(extraEnv).filter((v): v is [string, string] => v[1] !== undefined));
   const network = ['fetch', 'push', 'clone'].includes(args[0] ?? '') ? 'remote' as const : undefined;
-  return untrustedGit(cwd, args, { env, network, timeoutMs: gitLimits.timeoutMs });
+  return untrustedGit(cwd, args, { env, network, timeoutMs: gitLimits.timeoutMs, signal });
 }
 
 // What git worktree remove would refuse without --force, asked through
@@ -151,8 +155,8 @@ export async function removeWorktree(mainCheckout: string, where: string, ready:
   return git(mainCheckout, ['worktree', 'remove', '--force', where]);
 }
 
-async function gitOut(cwd: string, args: string[], extraEnv?: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const r = await git(cwd, args, extraEnv);
+async function gitOut(cwd: string, args: string[], extraEnv?: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string | undefined> {
+  const r = await git(cwd, args, extraEnv, signal);
   return r.ok ? r.stdout.trim() : undefined;
 }
 
@@ -799,6 +803,12 @@ export type LandOptions = {
   // may write there) where each `expectCommit` landing creates a fresh
   // throwaway clone and deletes it in `finally`. Defaults to `os.tmpdir()`.
   sealedRoot?: string;
+  // Told git's own words when an `expectCommit` landing can't copy the user's
+  // repo or read its main checkout, with what failed: for the runner's log.
+  // `out` and `err`, which go to the thread, only say what failed: the thread
+  // may be able to write the repo's git config, and git can quote a file that
+  // includes.
+  gitSaid?: (what: string, words: string) => void;
   // Main checkout's trusted worktree setup command, run inside the fresh
   // sealed clone after `prepare()` and before `runCheck()`.
   setup?: string;
@@ -820,41 +830,51 @@ export type PrepareLandResult =
 export async function patchFolderChanges(cwd: string, commit: string): Promise<string[] | undefined> {
   const r = await git(cwd, ['diff', '-z', '--no-renames', '--name-only', `refs/heads/${MAIN}...${commit}`]);
   if (!r.ok) return undefined;
-  return r.stdout.split('\0').filter((f) => f && /(^|\/)\.threadbear(\/|$)/i.test(f));
+  return r.stdout.split('\0').filter(inPatchFolder);
 }
+
+export const inPatchFolder = (file: string): boolean => /(^|\/)\.threadbear(\/|$)/i.test(file);
 
 // Computes formatChanges for a branch ahead of `base` as it will look after
 // rebasing onto `base` (using `merge-tree --write-tree` when behind `base`),
 // so main-only formatter config edits aren't blamed on the branch (#2) and
 // both-sides edits / new main recipes produce the exact post-rebase id (#17).
 // Falls back to `mergeBase..commit` in read-only sandboxes where `merge-tree`
-// cannot write objects (`readOnlyFallback: true`).
+// cannot write objects (`readOnlyFallback: true`). Throws only for more than
+// `maxConfigs` config files (TooManyConfigs).
 export async function previewFormatChanges(
   cwd: string,
   base: string,
   commit: string,
+  opts: { signal?: AbortSignal; maxConfigs?: number } = {},
 ): Promise<{ entries: Awaited<ReturnType<typeof formatChanges>>['entries']; configs: string[]; id: string; readOnlyFallback: boolean } | undefined> {
-  const mergeBase = (await gitOut(cwd, ['merge-base', base, commit])) ?? base;
+  const changes = (from: string, to: string) => formatChanges(cwd, from, to, opts).catch((e: unknown) => {
+    if (e instanceof TooManyConfigs) throw e;
+    return undefined;
+  });
+  const mergeBase = (await gitOut(cwd, ['merge-base', base, commit], {}, opts.signal)) ?? base;
   if (mergeBase !== base) {
-    const mt = await git(cwd, ['merge-tree', '--write-tree', base, commit]);
+    const mt = await git(cwd, ['merge-tree', '--write-tree', base, commit], {}, opts.signal);
     if (mt.ok) {
       const mergedTree = mt.stdout.split('\n')[0]?.trim();
       if (mergedTree && /^[0-9a-f]{40,64}$/.test(mergedTree)) {
-        const fc = await formatChanges(cwd, base, mergedTree).catch(() => undefined);
+        const fc = await changes(base, mergedTree);
         return fc ? { ...fc, readOnlyFallback: false } : undefined;
       }
     }
     const readOnly = !mt.ok && /read-only|permission denied|operation not permitted|insufficient permission|unable to create|unable to write/i.test(mt.stderr);
-    const fc = await formatChanges(cwd, mergeBase, commit).catch(() => undefined);
+    const fc = await changes(mergeBase, commit);
     return fc ? { ...fc, readOnlyFallback: readOnly } : undefined;
   }
-  const fc = await formatChanges(cwd, base, commit).catch(() => undefined);
+  const fc = await changes(base, commit);
   return fc ? { ...fc, readOnlyFallback: false } : undefined;
 }
 
 // Read-only preflight for `tb land` below Full access (no lock file created,
-// no rebase writing working-tree files). Works inside Codex's read-only
-// sandbox (or any macOS Seatbelt one) even when main changed `.threadbear/`.
+// no rebase writing working-tree files), in the thread's own shell. Works
+// where the sandbox keeps it from writing in the repo, but not from making
+// safe-git.ts's copies: restrictedLand asks gitCopiesBlocked first. Never in
+// the runner, which isn't in the sandbox, before the user has said yes.
 export async function preflightLand(t: LandTarget, opts: Pick<LandOptions, 'out' | 'err' | 'allowFormat'> = {}): Promise<PrepareLandResult> {
   const out = opts.out ?? ((l: string) => process.stdout.write(l + '\n'));
   const err = opts.err ?? ((l: string) => process.stderr.write(l + '\n'));
@@ -961,15 +981,16 @@ async function verifyPinnedAllowed(t: LandTarget, expected: string, err: (line: 
 }
 
 // Best-effort cleanup of orphaned throwaway sealed-check directories left by
-// SIGKILL'd landings older than 24 hours.
-function sweepStaleSealedRuns(root: string): void {
+// SIGKILL'd landings, or a runner that stopped while it made a card, older
+// than 24 hours. Without blocking: the runner sweeps too, before a card.
+async function sweepStaleSealedRuns(root: string): Promise<void> {
   try {
     const cutoff = Date.now() - 24 * 60 * 60_000;
-    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    for (const entry of await fs.promises.readdir(root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !entry.name.startsWith('run-')) continue;
       const full = path.join(root, entry.name);
       try {
-        if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
+        if ((await fs.promises.stat(full)).mtimeMs < cutoff) await fs.promises.rm(full, { recursive: true, force: true });
       } catch {
         // Ignore racing cleanup.
       }
@@ -977,6 +998,93 @@ function sweepStaleSealedRuns(root: string): void {
   } catch {
     // Root may not exist yet.
   }
+}
+
+// Where the copies for an approved landing, and for its card before that, are
+// made: under the runner's home, where no thread below Full access may write.
+export const landCheckRoot = (home: string): string => path.join(home, 'runner', 'land-check');
+
+// Whether `common` is the git folder `mainCheckout`'s repo keeps for all its
+// checkouts. Compared as folders, not worked out from where the main checkout
+// is: main can be checked out in a linked worktree itself, or in one of a bare
+// repo.
+async function isCommonDirOf(common: string | undefined, mainCheckout: string, signal?: AbortSignal): Promise<boolean> {
+  const own = await commonDirOf(mainCheckout, signal);
+  return !!common && !!own && realpath(common) === realpath(own);
+}
+
+// Whether the folder at `dir` is itself a worktree git made of `mainCheckout`'s
+// repo, right now.
+export async function isCheckoutOf(dir: string, mainCheckout: string, signal?: AbortSignal): Promise<boolean> {
+  const real = realFolder(dir);
+  return isCommonDirOf(real && worktreeCommonDir(real), mainCheckout, signal);
+}
+
+// The repo's git folder, as the checkout in `cwd` has it.
+async function commonDirOf(cwd: string, signal?: AbortSignal): Promise<string | undefined> {
+  return gitOut(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], {}, signal);
+}
+
+// A repo of the runner's own in a fresh folder under `root`, standing alone
+// (no `--shared`, no alternates), that has `commits` with everything they
+// reach and nothing else: no tags (#10), no config, no stale locks or caches
+// from another time (#13/#16/#19). Copied from the main checkout's object
+// store, never through a worktree's own .git, which is its thread's to change.
+//
+// What it holds is what those ids mean, whatever the store says. The git that
+// takes the copy in works out each object's id from its bytes, so a forged
+// loose object or pack (one commit's id on another's bytes, #8) arrives under
+// its real id and the one asked for is missing. A walk from `commits` then
+// fails unless all they reach is there. The fetch does that walk too, but not
+// when the store says it's shallow, which takes one file in its .git, and
+// history cut short can put the merge base somewhere else. So a copy that came
+// out shallow is refused before the walk, which would stop where it says.
+//
+// `error` is for whoever asked, who may be a thread that can write the repo's
+// git config: git's own words, which can quote a file that includes, are only
+// in `detail`. The caller removes the copy (removeSealedCopy); one it couldn't
+// is swept.
+export async function sealedCopy(
+  mainCheckout: string,
+  root: string | undefined,
+  commits: string[],
+  signal?: AbortSignal,
+): Promise<{ ok: true; dir: string } | { ok: false; error: string; detail?: string }> {
+  const common = await commonDirOf(mainCheckout, signal);
+  if (!common) return { ok: false, error: `git couldn't read ${mainCheckout}` };
+  const parent = root ?? os.tmpdir();
+  fs.mkdirSync(parent, { recursive: true });
+  if (root) await sweepStaleSealedRuns(root);
+  const dir = path.join(parent, `run-${crypto.randomUUID()}`);
+  let made = false;
+  try {
+    fs.mkdirSync(dir);
+    const run = (args: string[]) => git(dir, args, {}, signal);
+    const failed = (error: string, r: GitResult) => ({ ok: false as const, error, detail: (r.stderr || r.stdout).trim() });
+    // The source repo's object format (SHA-1 or SHA-256, #23).
+    const init = await run(['init', '-q', '--template=', ...(commits.some((c) => c.length === 64) ? ['--object-format=sha256'] : [])]);
+    if (!init.ok) return failed("a repo for the copy couldn't be made", init);
+    for (const key of ['fetch.fsckObjects', 'transfer.fsckObjects']) {
+      const set = await run(['config', '--local', key, 'true']);
+      if (!set.ok) return failed("the copy couldn't be set to check what it's given", set);
+    }
+    const fetched = await run(['fetch', '-q', '--no-tags', '--no-recurse-submodules', common, ...new Set(commits)]);
+    if (!fetched.ok) return failed(`git couldn't take a verified copy from ${common}`, fetched);
+    const cut = `${common} doesn't have all of the history (a shallow clone hasn't)`;
+    if (fs.lstatSync(path.join(dir, '.git', 'shallow'), { throwIfNoEntry: false })) return { ok: false, error: cut };
+    const whole = await run(['rev-list', '--objects', '--quiet', ...new Set(commits)]);
+    if (!whole.ok) return failed(cut, whole);
+    made = true;
+    return { ok: true, dir };
+  } finally {
+    if (!made) await removeSealedCopy(dir);
+  }
+}
+
+// On Windows what a stopped git had started can still be writing there for a
+// moment, so it's tried a few times; what's left is sweepStaleSealedRuns'.
+export async function removeSealedCopy(dir: string): Promise<void> {
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
 }
 
 // Copies only safe committer identity (`user.name`, `user.email`) from the
@@ -1077,6 +1185,7 @@ async function landPinned(
     err(lines.join('\n'));
     return 1;
   };
+  const gitSaid = opts.gitSaid ?? (() => {});
   const expected = opts.expectCommit!;
   if (!(await verifyPinnedAllowed(t, expected, err))) return 1;
 
@@ -1130,31 +1239,17 @@ async function landPinned(
       return fail(`${MAIN} moved after approval (expected ${opts.expectBase.slice(0, 9)}, found ${realMain.slice(0, 9)}), so nothing ran. Run tb land again.`);
     }
 
-    const parentRoot = opts.sealedRoot ?? os.tmpdir();
-    fs.mkdirSync(parentRoot, { recursive: true });
-    if (opts.sealedRoot) sweepStaleSealedRuns(opts.sealedRoot);
-    runDir = path.join(parentRoot, `run-${crypto.randomUUID()}`);
-    fs.mkdirSync(runDir, { recursive: true });
-
-    // Standalone repo (NO `--shared`, NO `alternates`) matching the source
-    // repo's object format (SHA-1 or SHA-256, #23), with strict fsck on fetch
-    // + explicit object-hash verification so swapped loose objects in
-    // `<common>/objects` cannot execute unapproved bytes (#8), no source tags
-    // are imported (#10), and no stale locks or poisoned caches persist (#13/#16/#19).
-    const objectFormat = (await gitOut(t.mainCheckout, ['rev-parse', '--show-object-format'])) || (expected.length === 64 ? 'sha256' : 'sha1');
-    const initArgs = ['init', '-q', '--template=', ...(objectFormat === 'sha256' ? ['--object-format=sha256'] : [])];
-    if (!(await git(runDir, initArgs)).ok) {
-      return fail(`Couldn't initialize sealed checkout at ${runDir}, so nothing landed.`);
-    }
-    await git(runDir, ['config', '--local', 'fetch.fsckObjects', 'true']);
-    await git(runDir, ['config', '--local', 'transfer.fsckObjects', 'true']);
-    await copyLocalGitIdentity(t.mainCheckout, runDir);
-
+    // Made as the copy the card was read from (sealedCopy), so a swapped loose
+    // object in the repo can't execute unapproved bytes (#8), with every
+    // object about to be checked out hashed once more here.
     const fetchTargets = realMain === expected ? [realMain] : [realMain, expected];
-    const fetchedIn = await git(runDir, ['fetch', '-q', '--no-tags', '--no-recurse-submodules', common, ...fetchTargets]);
-    if (!fetchedIn.ok) {
-      return fail(`Couldn't verify and fetch commits into sealed checkout: ${firstLine(fetchedIn.stderr || fetchedIn.stdout)}`);
+    const copy = await sealedCopy(t.mainCheckout, opts.sealedRoot, fetchTargets);
+    if (!copy.ok) {
+      if (copy.detail) gitSaid(copy.error, copy.detail);
+      return fail(`Couldn't verify and fetch commits into sealed checkout: ${copy.error}${copy.detail ? " (the runner's log has what git said)" : ''}`);
     }
+    runDir = copy.dir;
+    await copyLocalGitIdentity(t.mainCheckout, runDir);
     try {
       await verifyGitObjects(runDir, fetchTargets, false);
     } catch (e) {
@@ -1164,6 +1259,15 @@ async function landPinned(
     if (!(await git(runDir, ['update-ref', `refs/heads/${MAIN}`, realMain])).ok) {
       return fail(`Couldn't sync ${MAIN} in sealed checkout, so nothing landed.`);
     }
+
+    // What the card said could change, worked out just as it was then: from
+    // these two commits, with nothing but the approved one's .gitattributes
+    // checked out. Two names the disk takes for one could make a full checkout
+    // read others, and the list longer than the card's.
+    const unread = (e: unknown) => gitSaid("couldn't work out what an approved landing would change", String((e as { detail?: string }).detail || e));
+    const shown = await writeAttributes(runDir, expected).then(() => landingFiles(copy.dir, realMain, expected)).catch(unread);
+    if (!shown) return fail(`Couldn't work out what landing ${expected.slice(0, 9)} would change, so nothing landed.`);
+
     const pinnedBranch = 'tb-land-pinned';
     if (!(await git(runDir, ['checkout', '-q', '-f', '-B', pinnedBranch, expected])).ok) {
       return fail(`Couldn't check out approved commit ${expected.slice(0, 9)} in sealed checkout, so nothing landed.`);
@@ -1179,6 +1283,7 @@ async function landPinned(
       (l) => err(rewriteMsg(l)),
       opts.despiteRed ? undefined : opts.hold,
       opts.allowFormat,
+      gitSaid,
     );
     if (typeof ready === 'number') {
       // If prepare() dropped all branch commits as already on main (exit 0),
@@ -1189,9 +1294,16 @@ async function landPinned(
     const checked = ready.commit;
     const main = ready.base;
 
-    const patchAfter = await patchFolderChanges(runDir, checked);
-    if (!patchAfter || patchAfter.length) {
+    // What it does change, before anything of the branch's runs. All of it has
+    // to have been on the card, or be what a format commit the card named makes.
+    const changes = await changedFiles(runDir, main, checked).catch(unread);
+    if (!changes) return fail(`Couldn't work out what landing ${expected.slice(0, 9)} would change, so nothing landed.`);
+    if (changes.some(inPatchFolder)) {
       return fail(`The prepared commit touches .threadbear/ patch files, so nothing landed.`);
+    }
+    const unshown = changes.filter((f) => !shown.files.includes(f) && !shown.crosses.some((c) => formatsFile(c.entry, f)));
+    if (unshown.length) {
+      return fail(`Landing ${expected.slice(0, 9)} would also change ${unshown.slice(0, 5).join(', ')}${unshown.length > 5 ? ` (+${unshown.length - 5} more)` : ''}, which its card didn't show, so nothing landed. Rebase ${t.branch} on ${MAIN} yourself (git rebase ${MAIN}, or git merge ${MAIN} if it has a merge on it), then run tb land again for a card that does.`);
     }
 
     let check: string | undefined;
@@ -1210,7 +1322,7 @@ async function landPinned(
       const problem = await findUnusedExportsProblem(sealedTarget, ready, check);
       if (problem) return fail(rewriteMsg(problem));
       if (opts.setup) {
-        const setupRes = await runCheck(opts.setup, runDir, opts.shell, {}, landLimits.checkMaxMs, landLimits.checkWallMaxMs);
+        const setupRes = await runCheck(opts.setup, runDir, opts.shell, {}, checkLimitMs(opts.checkHere), landLimits.checkWallMaxMs);
         if (!setupRes.ok) {
           return fail(
             `Worktree setup failed in sealed checkout${setupRes.code !== undefined ? ` (exit ${setupRes.code})` : ''}, so ${MAIN} wasn't touched. The last lines of its output:`,
@@ -1221,7 +1333,7 @@ async function landPinned(
       }
       out(`Running the check: ${check}`);
       setRunning(common, { startedAt: Date.now(), branches: [t.branch], pid: process.pid, entries: [] });
-      const r = await runCheck(check, runDir, opts.shell, { ...(opts.full ? { THREADBEAR_CHECK_FRESH: '1' } : {}) }, landLimits.checkMaxMs, landLimits.checkWallMaxMs);
+      const r = await runCheck(check, runDir, opts.shell, { ...(opts.full ? { THREADBEAR_CHECK_FRESH: '1' } : {}) }, checkLimitMs(opts.checkHere), landLimits.checkWallMaxMs);
       setRunning(common, undefined);
       const intact = r.ok &&
         (await gitOut(runDir, ['rev-parse', 'HEAD'])) === checked &&
@@ -1280,16 +1392,21 @@ async function landPinned(
     // verify object integrity, fast-forward main, and confirm the checked-out
     // bytes on disk match the sealed clone (#8).
     const fetchedOut = await git(t.mainCheckout, ['fetch', '-q', '--no-tags', runDir, checked]);
+    // Of the user's repo, git's own words go only to the runner's log.
+    const failSaid = (why: string, words: string): number => {
+      gitSaid(why, words.trim());
+      return fail(`${why} (the runner's log has what git said).`);
+    };
     if (!fetchedOut.ok) {
-      return fail(`Couldn't copy checked commit ${checked.slice(0, 9)} from sealed checkout into ${t.mainCheckout}: ${firstLine(fetchedOut.stderr || fetchedOut.stdout)}`);
+      return failSaid(`Couldn't copy checked commit ${checked.slice(0, 9)} from sealed checkout into ${t.mainCheckout}`, fetchedOut.stderr || fetchedOut.stdout);
     }
     try {
       await verifyGitObjects(t.mainCheckout, [checked], false);
     } catch (e) {
-      return fail(`Object verification failed in ${t.mainCheckout} before moving ${MAIN}: ${(e as Error).message}`);
+      return failSaid(`Object verification failed in ${t.mainCheckout} before moving ${MAIN}`, (e as Error).message);
     }
 
-    const unready = await mainNotReady(t.mainCheckout);
+    const unready = await mainNotReady(t.mainCheckout, gitSaid);
     if (unready) return fail(unready);
     const before = await gitOut(t.mainCheckout, ['rev-parse', `refs/heads/${MAIN}`]);
     if (!before || before !== realMain) {
@@ -1313,7 +1430,7 @@ async function landPinned(
         );
       }
       if (/fast-forward/i.test(text)) return fail(`${MAIN} moved while this ran, so nothing landed. Run tb land again.`);
-      return fail(`git merge --ff-only ${t.branch} failed in ${t.mainCheckout}, so nothing landed: ${firstLine(text)}`);
+      return failSaid(`git merge --ff-only ${t.branch} failed in ${t.mainCheckout}, so nothing landed`, text);
     }
     const after = await gitOut(t.mainCheckout, ['rev-parse', `refs/heads/${MAIN}`]);
     const logged = await gitOut(t.mainCheckout, ['reflog', '-1', '--format=%H', `refs/heads/${MAIN}`]);
@@ -1338,14 +1455,14 @@ async function landPinned(
     out(ready.commits);
     if (opts.push) {
       try {
-        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile, out, home: opts.home });
+        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile, out, home: opts.home, checkHere: opts.checkHere });
       } catch (e) {
         out(`Landed, but ${MAIN} wasn't pushed to GitHub: ${(e as Error).message}`);
       }
     }
     return 0;
   } finally {
-    if (runDir) fs.rmSync(runDir, { recursive: true, force: true });
+    if (runDir) await removeSealedCopy(runDir);
     await release();
   }
 }
@@ -1424,6 +1541,12 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
     return 1;
   }
   const common = path.resolve(t.path, commonRel);
+  // The landing lock, and what a landing leaves for the next, go in `common`:
+  // a worktree whose .git names another repo by now isn't this one's to land.
+  if (opts.expectCommit && !((await isCommonDirOf(common, t.mainCheckout)) && (await isCheckoutOf(t.path, t.mainCheckout)))) {
+    err(`${t.path} isn't a worktree of ${t.mainCheckout} any more (its .git names ${common}), so nothing ran.`);
+    return 1;
+  }
   const gitDir = path.resolve(t.path, (await gitOut(t.path, ['rev-parse', '--git-dir'])) ?? commonRel);
   const timesFile = path.join(common, LAND_TIMES_FILE);
   const asked = Date.now();
@@ -1786,17 +1909,35 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
 // there before anything else, even if this one couldn't (the worktree was
 // busy or had changes). Otherwise that tb land would rebase the original
 // again, and a commit made empty on purpose would land twice.
-const landedForDir = (common: string): string => path.join(common, 'threadbear-land-done');
+//
+// A thread may be able to write there, and what lands for it is run by the
+// runner, which can write more. So the folder has to be a real one, not a link
+// to somewhere else, and a note is only ever a plain file in it: one is put
+// over whatever has its name, never written through it, and nothing else is
+// removed.
+function landedForDir(common: string): string | undefined {
+  const dir = path.join(common, 'threadbear-land-done');
+  return fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : undefined;
+}
+
+// Asked again as it goes: git runs between reading a note and this.
+function dropLandedFor(common: string, commit: string): void {
+  const dir = landedForDir(common);
+  if (dir && fs.lstatSync(path.join(dir, commit), { throwIfNoEntry: false })?.isFile()) fs.rmSync(path.join(dir, commit), { force: true });
+}
 
 function writeLandedFor(common: string, commit: string, landed: string): void {
   try {
-    fs.mkdirSync(landedForDir(common), { recursive: true });
-    fs.writeFileSync(path.join(landedForDir(common), commit), landed);
+    fs.mkdirSync(path.join(common, 'threadbear-land-done'), { recursive: true });
+    const dir = landedForDir(common);
+    if (!dir) return;
+    atomicWriteFileSync(path.join(dir, commit), landed);
     // Old ones go: a branch moved on long since won't match them.
     const old = Date.now() - 7 * 24 * 3600_000;
-    for (const f of fs.readdirSync(landedForDir(common))) {
-      const file = path.join(landedForDir(common), f);
-      if (fs.statSync(file).mtimeMs < old) fs.rmSync(file, { force: true });
+    for (const f of fs.readdirSync(dir)) {
+      if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(f)) continue;
+      const st = fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false });
+      if (st?.isFile() && st.mtimeMs < old) fs.rmSync(path.join(dir, f), { force: true });
     }
   } catch {
     // moveGoneBranch still tries.
@@ -1805,36 +1946,25 @@ function writeLandedFor(common: string, commit: string, landed: string): void {
 
 // Whether a note says `commit` landed, as something now on main.
 async function landedFor(cwd: string, common: string, commit: string, main: string): Promise<boolean> {
-  let landed: string;
-  try {
-    landed = fs.readFileSync(path.join(landedForDir(common), commit), 'utf8').trim();
-  } catch {
-    return false;
-  }
+  const dir = landedForDir(common);
+  const landed = (dir && readPlainFile(path.join(dir, commit))?.trim()) ?? '';
   return /^[0-9a-f]{40,64}$/.test(landed) && (await git(cwd, ['merge-base', '--is-ancestor', landed, main])).ok;
 }
 
 async function recoverLandedFor(t: LandTarget, common: string, out: (line: string) => void): Promise<void> {
   const head = await gitOut(t.path, ['rev-parse', 'HEAD']);
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) return;
-  const file = path.join(landedForDir(common), head);
-  let landed: string;
-  try {
-    landed = fs.readFileSync(file, 'utf8').trim();
-  } catch {
-    return;
-  }
+  const dir = landedForDir(common);
+  const landed = dir && readPlainFile(path.join(dir, head))?.trim();
+  if (!landed) return;
   // A note left by an older tb land for a commit that landed as it was:
   // the branch is already there.
-  if (landed === head) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
+  if (landed === head) return dropLandedFor(common, head);
   if ((await gitOut(t.path, ['rev-parse', '--abbrev-ref', 'HEAD'])) !== t.branch) return;
   if (!(await git(t.path, ['merge-base', '--is-ancestor', landed, `refs/heads/${MAIN}`])).ok) return;
   if ((await git(t.path, ['reset', '-q', '--keep', landed])).ok) {
     out(`An earlier tb land of ${t.branch} landed while its tb was stopped; the branch is moved to what landed.`);
-    fs.rmSync(file, { force: true });
+    dropLandedFor(common, head);
   }
 }
 
@@ -2049,7 +2179,7 @@ async function leaveStack(t: LandTarget, gitDir: string, own: string, top: strin
 async function recoverDetached(t: LandTarget, gitDir: string, out: (line: string) => void, err: (line: string) => void): Promise<number | undefined> {
   let m: { branch?: string; own?: string; top?: string } | undefined;
   try {
-    m = JSON.parse(fs.readFileSync(detachedMarker(gitDir), 'utf8'));
+    m = JSON.parse(readPlainFile(detachedMarker(gitDir)) ?? '');
   } catch {
     return undefined;
   }
@@ -2300,6 +2430,7 @@ export const landLimits: {
   aloneGraceMs: number;
   longWaitMs: number;
   checkMaxMs: number;
+  checkHereMaxMs: number;
   checkWallMaxMs: number;
   waitMaxMs: number;
   waitWallMaxMs: number;
@@ -2313,6 +2444,7 @@ export const landLimits: {
   aloneGraceMs: 30_000,
   longWaitMs: 90 * 60_000,
   checkMaxMs: CHECK_MAX_MS,
+  checkHereMaxMs: CHECK_HERE_MAX_MS,
   checkWallMaxMs: CHECK_WALL_MAX_MS,
   waitMaxMs: WAIT_LOCK_MAX_MS,
   waitWallMaxMs: WAIT_LOCK_WALL_MAX_MS,
@@ -2320,6 +2452,8 @@ export const landLimits: {
   offlineRetryDelaysMs: OFFLINE_RETRY_DELAYS_MS,
   maxRounds: MAX_CHECK_ROUNDS,
 };
+// How long a check may take: longer with no check host set (LandOptions.checkHere).
+const checkLimitMs = (here: boolean | undefined): number => (here ? landLimits.checkHereMaxMs : landLimits.checkMaxMs);
 
 // A passing check prints nothing of its own, so on 9 Nov finding out where
 // landings spent their time meant scraping transcripts and running timed
@@ -2513,6 +2647,7 @@ async function prepare(
   err: (line: string) => void,
   hold?: LandOptions['hold'],
   allowFormat?: string,
+  gitSaid?: LandOptions['gitSaid'],
 ): Promise<number | { hasMerge: boolean; base: string; commit: string; commits: string }> {
   const fail = (...lines: string[]): number => {
     err(lines.join('\n'));
@@ -2522,7 +2657,7 @@ async function prepare(
   const head = await gitOut(t.path, ['rev-parse', '--abbrev-ref', 'HEAD']);
   if (head === undefined) return fail(`${t.path} isn't a git checkout, so there's nothing to land.`);
   if (head !== t.branch) return fail(`The worktree at ${t.path} is on ${head}, not ${t.branch}. Check out ${t.branch} there, then run tb land again.`);
-  const notReady = await mainNotReady(t.mainCheckout);
+  const notReady = await mainNotReady(t.mainCheckout, gitSaid);
   if (notReady) return fail(notReady);
 
   // 1. Nothing uncommitted: it wouldn't land, and a rebase could trip on it.
@@ -2764,6 +2899,10 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
   const scanner = path.join(import.meta.dirname, 'unused-exports.mjs');
   const result = await runCheck('--tracked', t.path, [process.execPath, scanner, '--root', t.path], {}, 60_000, 120_000);
   if (result.ok) return;
+  // Out of time says the Mac is busy, not that an export is unused: on 28 Dec
+  // two landings were refused under a scan that had already printed its pass.
+  // check.sh runs the same scan, so it decides.
+  if (result.stopped) return;
   // A newer scanner may already be on main while this runner catches up.
   // Only the full check can decide a disagreement between versions.
   const source = await gitOut(t.path, ['show', `${ready.commit}:runner/src/unused-exports.mjs`]);
@@ -2773,7 +2912,7 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
     const parserVersion = (text: string) => /"oxc-parser"\s*:\s*"([^"]+)"/.exec(text)?.[1];
     if (parserVersion(packages) !== parserVersion(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8'))) return;
   }
-  return `Unused exports check failed before the full check${result.stopped ? ' (timed out)' : ''}. Nothing landed.\n${result.text.trim()}`;
+  return `Unused exports check failed before the full check. Nothing landed.\n${result.text.trim()}`;
 }
 
 // The few quick tests that break landings most (runner/test/quick-guards.txt
@@ -2851,13 +2990,14 @@ async function stillAsAsked(t: LandTarget, ready: { base: string; commit: string
 // Whether `dir`'s node_modules is what its package-lock.json asks for, by the
 // copy of it npm leaves there. The full check installs them first; the quick
 // tests don't, and a worktree's are often the main checkout's, linked.
+// check.sh's packages_match is the same rule: change both.
 function packagesInstalled(dir: string): boolean {
   try {
-    type Packages = Record<string, { version?: string; optional?: boolean }>;
+    type Packages = Record<string, { version?: string; integrity?: string; optional?: boolean }>;
     const read = (f: string) => (JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { packages: Packages }).packages;
     const asked = read('package-lock.json');
     const installed = read('node_modules/.package-lock.json');
-    return Object.entries(installed).every(([k, p]) => asked[k] && asked[k].version === p.version) &&
+    return Object.entries(installed).every(([k, p]) => asked[k] && asked[k].version === p.version && (!p.integrity || !asked[k].integrity || p.integrity === asked[k].integrity)) &&
       Object.entries(asked).every(([k, p]) => !k || installed[k] || p.optional);
   } catch {
     return false;
@@ -3451,7 +3591,7 @@ async function landLocked(
   // failure was (setAside).
   let lastFailed: QueueEntry[] | undefined;
   const runLimits = (): LandRunLimits => ({
-    checkMaxMs: landLimits.checkMaxMs,
+    checkMaxMs: checkLimitMs(opts.checkHere),
     offlineMaxMs: landLimits.offlineMaxMs,
     offlineRetryDelaysMs: landLimits.offlineRetryDelaysMs,
     maxRounds: landLimits.maxRounds,
@@ -3621,7 +3761,7 @@ async function landLocked(
         t.path,
         opts.shell,
         { ...groupEnv, ...(opts.full ? { THREADBEAR_CHECK_FRESH: '1' } : {}) },
-        runState.kind === 'checking' ? runState.timeoutMs : landLimits.checkMaxMs,
+        runState.kind === 'checking' ? runState.timeoutMs : checkLimitMs(opts.checkHere),
         landLimits.checkWallMaxMs,
       );
       setRunning(common, undefined);
@@ -3665,7 +3805,7 @@ async function landLocked(
         if (!(await back())) return fail(`The check timed out, so nothing landed. ${stuck}`);
         if (carried) return fail(committedMeanwhile);
         return fail(
-          `The check timed out after ${Math.round(landLimits.checkMaxMs / 60_000)} min${group.length ? ` (checking ${group.length + 1} landings together)` : ''}, so ${MAIN} wasn't touched. The last lines of its output:`,
+          `The check timed out after ${Math.round(checkLimitMs(opts.checkHere) / 60_000)} min${group.length ? ` (checking ${group.length + 1} landings together)` : ''}, so ${MAIN} wasn't touched. The last lines of its output:`,
           '',
           ...r.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES),
           '',
@@ -4062,7 +4202,7 @@ async function landLocked(
     // Never a reason to fail the landing, which is done.
     if (opts.push) {
       try {
-        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile: times.file, out, ...(opts.home ? { home: opts.home } : {}) });
+        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile: times.file, out, ...(opts.home ? { home: opts.home } : {}), checkHere: opts.checkHere });
       } catch (e) {
         out(`Landed, but ${MAIN} wasn't pushed to GitHub: ${(e as Error).message}`);
       }
@@ -4098,6 +4238,7 @@ async function pushMain(a: {
   timesFile: string;
   out: (line: string) => void;
   home?: string;
+  checkHere?: boolean;
 }): Promise<void> {
   const { mainCheckout: mc, out } = a;
   // Nobody's there to answer a password or host key prompt.
@@ -4180,10 +4321,11 @@ async function pushMain(a: {
     out(`Running the check on the merge: ${a.check}`);
     setRunning(a.common, { startedAt: Date.now(), branches: [`GitHub's ${MAIN}`], pid: process.pid, entries: [] });
     // To the check hosts as a group's goes, never this Mac for one person's
-    // THREADBEAR_CHECK_HOST.
+    // THREADBEAR_CHECK_HOST: here only with none in runner.json either.
+    const onThisMac = a.checkHere && !(a.home && checkHostSet({}, peekRunnerJson(a.home)));
     // From the root, as a landing's own check runs (checkFrom is only where
     // the patch was read from).
-    const r = await runCheck(a.check, dir, a.shell, { THREADBEAR_CHECK_GROUP: '1' }, landLimits.checkMaxMs, landLimits.checkWallMaxMs);
+    const r = await runCheck(a.check, dir, a.shell, { THREADBEAR_CHECK_GROUP: '1' }, checkLimitMs(onThisMac), landLimits.checkWallMaxMs);
     // A check that changed files or moved HEAD didn't check `fold` itself,
     // as for a landing (Codex, 17 Nov).
     const intact = (await gitOut(dir, ['rev-parse', 'HEAD'])) === fold &&
@@ -4238,10 +4380,17 @@ async function pushMain(a: {
 // rebase, merge or cherry-pick in progress would move a detached HEAD and
 // then set main without what landed (12 Nov: a sync with GitHub, by hand,
 // lost a landing that way).
-export async function mainNotReady(mainCheckout: string): Promise<string | undefined> {
-  const head = await gitOut(mainCheckout, ['symbolic-ref', '-q', 'HEAD']);
+// `gitSaid`, if given, is told git's own words, which are then not in the
+// answer (LandOptions).
+export async function mainNotReady(mainCheckout: string, gitSaid?: LandOptions['gitSaid']): Promise<string | undefined> {
+  const ref = await git(mainCheckout, ['symbolic-ref', '-q', 'HEAD']);
+  const head = ref.ok ? ref.stdout.trim() : undefined;
   const gitDirRel = await gitOut(mainCheckout, ['rev-parse', '--git-dir']);
-  if (!gitDirRel) return `Git couldn't read the main checkout at ${mainCheckout}, so tb land can't move ${MAIN} there.`;
+  if (!gitDirRel) {
+    const why = `Git couldn't read the main checkout at ${mainCheckout}, so tb land can't move ${MAIN} there`;
+    gitSaid?.(why, ref.stderr.trim());
+    return `${why}.`;
+  }
   const gitDir = path.resolve(mainCheckout, gitDirRel);
   const busy: [string, string][] = [
     ['rebase-merge', 'a rebase'],
@@ -4257,6 +4406,12 @@ export async function mainNotReady(mainCheckout: string): Promise<string | undef
   const found = busy.find(([f]) => fs.existsSync(path.join(gitDir, f)));
   if (found) {
     return `The main checkout at ${mainCheckout} is in the middle of ${found[1]} (${path.join(gitDir, found[0])}), so tb land can't move ${MAIN} there and nothing landed. Someone may be syncing it with GitHub: let them finish or abort it (git status there says which), then run tb land again.`;
+  }
+  // With -q, git says nothing when HEAD is detached: words mean it failed.
+  if (!ref.ok && ref.stderr.trim()) {
+    const why = `Git couldn't read which branch the main checkout at ${mainCheckout} is on, so nothing landed`;
+    gitSaid?.(why, ref.stderr.trim());
+    return gitSaid ? `${why}.` : `${why}: ${ref.stderr.trim()}`;
   }
   if (head !== `refs/heads/${MAIN}`) {
     const what = head ? head.replace(/^refs\/heads\//, '') : 'a detached HEAD';
@@ -4615,16 +4770,22 @@ export async function worktreeGone(w: WorktreeRecord): Promise<false | 'gone' | 
 // admin folder that names it back, of this repo (patch-trust.ts checks
 // that the same way for trust).
 function isWorktreeItself(w: WorktreeRecord): boolean {
+  const real = realFolder(w.path);
+  const main = real && linkedMainCheckout(real);
+  return Boolean(main) && realpath(main!) === realpath(w.mainCheckout);
+}
+
+// The real path of a folder that's there itself: undefined for a link, or
+// anything else.
+function realFolder(dir: string): string | undefined {
   try {
-    if (!tfs.lstatSync(w.path).isDirectory()) return false;
+    if (!tfs.lstatSync(dir).isDirectory()) return undefined;
   } catch {
-    return false;
+    return undefined;
   }
-  const real = realpath(w.path);
+  const real = realpath(dir);
   // No link in its last part, however the folders above it are reached.
-  if (real !== path.join(realpath(path.dirname(w.path)), path.basename(w.path))) return false;
-  const main = linkedMainCheckout(real);
-  return main !== undefined && realpath(main) === realpath(w.mainCheckout);
+  return real === path.join(realpath(path.dirname(dir)), path.basename(dir)) ? real : undefined;
 }
 
 // The start of a small file, without waiting: undefined when it isn't a

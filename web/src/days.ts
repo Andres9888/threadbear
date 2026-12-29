@@ -1,7 +1,7 @@
 // Days as text ("2026-12-25"), for a saved view's date ops (task-views.ts)
 // and the month calendar that picks one (day-calendar.tsx): reading and
 // moving them, the calendar's weeks and quick picks, and how a chip says
-// them. No clock or time zone in here: "today" is passed in. No React, so
+// them, and the day a due time falls on. Now is always passed in. No React, so
 // the tests run it bare: node --test web/src/days.test.ts
 export const DAY_MS = 86_400_000;
 
@@ -30,7 +30,7 @@ const FIRST = dayNumber(0, 1, 1);
 const LAST = dayNumber(9999, 12, 31);
 
 // A day number as text, kept to the years four digits can say.
-const writeDay = (day: number) => new Date(Math.min(LAST, Math.max(FIRST, day)) * DAY_MS).toISOString().slice(0, 10);
+export const writeDay = (day: number) => new Date(Math.min(LAST, Math.max(FIRST, day)) * DAY_MS).toISOString().slice(0, 10);
 
 const readParts = (day: string) => day.split('-').map(Number) as [number, number, number];
 const numberOf = (day: string) => dayNumber(...readParts(day));
@@ -118,4 +118,33 @@ export function sayDay(day: string, today: string): string | undefined {
   if (day === addDays(today, 1)) return 'Tomorrow';
   const [, m, d] = readParts(day);
   return `${WEEKDAYS[countFromMonday(at)].slice(0, 3)} ${d} ${MONTHS[m - 1].slice(0, 3)}`;
+}
+
+// When matching happens: now, and the offset from UTC that turns a time into
+// a local day, as the Mac's Clock.
+export type ViewClock = { nowMs: number; offsetMinutes: number };
+
+// The browser's clock for matching: now, and the local offset from UTC then.
+export function getViewClock(nowMs: number): ViewClock {
+  return { nowMs, offsetMinutes: -new Date(nowMs).getTimezoneOffset() || 0 };
+}
+
+export const dayOfMs = (ms: number, clock: ViewClock) => Math.floor((ms + clock.offsetMinutes * 60_000) / DAY_MS);
+
+// The day a task is due where the clock is, as the Mac's due_day: a time
+// with an offset (RFC 3339) is the local day it falls on, anything else the
+// day its first ten letters say.
+export function findDueDay(due: string, clock: ViewClock): number | undefined {
+  const m = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|([+-])(\d{2}):(\d{2}))$/.exec(due);
+  if (m) {
+    const day = findPlainDay(m[1]);
+    const [h, mi, s] = [Number(m[2]), Number(m[3]), Number(m[4])];
+    if (day !== undefined && h < 24 && mi < 60 && s <= 60 && (m[6] === undefined || (Number(m[7]) < 24 && Number(m[8]) < 60))) {
+      const offset = m[6] === undefined ? 0 : (m[6] === '-' ? -1 : 1) * (Number(m[7]) * 60 + Number(m[8]));
+      const fraction = /\.(\d{1,3})/.exec(due.slice(19))?.[1] ?? '';
+      const ms = day * DAY_MS + ((h * 60 + mi - offset) * 60 + Math.min(s, 59)) * 1000 + Number(fraction.padEnd(3, '0'));
+      return dayOfMs(ms, clock);
+    }
+  }
+  return findPlainDay(due.slice(0, 10));
 }

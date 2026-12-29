@@ -1,0 +1,31 @@
+{
+  "release": "2026-12-28",
+  "highlights": [
+    {
+      "kind": "fixed",
+      "audience": "public",
+      "title": "Open a web link beside your thread",
+      "text": "On a Mac, right-click a web link in a reply or in Highlights and choose Open in Panel, and the page now opens next to the thread. Before, it went to your browser anyway. Press Back to close it.",
+      "media": {
+        "type": "clip",
+        "src": "link-in-panel.mp4",
+        "alt": "In Highlights, Open in Panel on a localhost link opens a pottery shop’s home page beside the thread, then Back returns to Highlights.",
+        "poster": "link-in-panel.webp",
+        "width": 1690,
+        "height": 1640
+      }
+    }
+  ],
+  "added": [
+    "Agents can save the files attached to an email, up to 15 MB each, if you’ve connected Gmail in Settings > Connectors."
+  ],
+  "changed": [
+    "Agents end their turn while a job of theirs runs in the background, rather than checking on it over and over."
+  ],
+  "fixed": [
+    {
+      "text": "Answers from your phone, the website or another Mac go through when the question has a line break or a curly quote in it.",
+      "credit": "David Clark"
+    }
+  ]
+}

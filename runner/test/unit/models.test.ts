@@ -439,46 +439,43 @@ test('titles: naming an older thread also sends the start of its first reply', a
   assert.match(asked[0].prompt, /The sidebar counts threads that are running/);
 });
 
-test('titles: regenerateTitle names a thread again from all of it, over a name set by hand', async () => {
-  type Ask = { cwd?: string; prompt: string };
-  const asked: Ask[] = [];
-  let reply: Record<string, unknown> = { ok: true, value: '"Upload retries after a crash."', model: HAIKU };
-  let meanwhile = (): void => {};
-  const models = { generate: async (p: Ask) => (asked.push(p), meanwhile(), reply as never) };
+test('titles: Regenerate title names a thread from what is in it now, even over a typed one', async () => {
+  const asked: { cwd?: string; prompt: string }[] = [];
+  let answer: Record<string, unknown> = { ok: true, value: 'Title: "Move sign-in to passkeys."', model: HAIKU };
+  let during = () => {};
+  const models = { generate: async (p: { cwd?: string; prompt: string }) => { asked.push(p); during(); return answer as never; } };
   const h = makeHarness(undefined, {}, { models });
-  const { thread } = h.runner.create({ text: 'look at uploads', title: 'Given', accountId: 'claude-3' });
+  const { thread } = h.runner.create({ text: 'fix the login button', title: 'Login button', accountId: 'claude-3' });
   await tick();
   const s = h.adapter.last;
   s.init();
-  s.text('m1:0', 'Uploads now resume after a crash.');
+  s.text('m1:0', 'Sign-in uses passkeys now.');
   s.result();
   await tick();
-  h.runner.update({ threadId: thread.id, title: 'Mine' });
+  h.runner.update({ threadId: thread.id, title: 'Typed by hand' });
   asked.length = 0;
+  const title = () => h.runner.get(thread.id).title;
 
-  const r = await h.runner.regenerateTitle(thread.id);
-  assert.equal(r.thread.title, 'Upload retries after a crash');
-  assert.equal(h.runner.get(thread.id)!.title, 'Upload retries after a crash');
+  assert.equal((await h.runner.regenerateTitle(thread.id)).thread.title, 'Move sign-in to passkeys');
+  assert.equal(title(), 'Move sign-in to passkeys');
   assert.equal(asked.length, 1);
-  assert.equal(asked[0]!.cwd, thread.cwd, 'the folder goes along, for private folders');
-  assert.match(asked[0]!.prompt, /Current title: Mine/);
-  assert.match(asked[0]!.prompt, /First message:\nlook at uploads/);
-  assert.match(asked[0]!.prompt, /Agent: Uploads now resume after a crash\./);
-  assert.throws(() => h.runner.update({ threadId: thread.id, title: 'An agent', titleBy: 'agent' }), /named this thread/, "it counts as the user's own name");
+  assert.equal(asked[0]!.cwd, thread.cwd, 'so a private folder is refused');
+  for (const words of [/Typed by hand/, /fix the login button/, /Agent: Sign-in uses passkeys now\./]) assert.match(asked[0]!.prompt, words);
+  assert.throws(() => h.runner.update({ threadId: thread.id, title: 'An agent', titleBy: 'agent' }), /named this thread/, "it's the user's own now");
 
-  // No answer, or nothing usable in it: the name stays, with the reason.
-  reply = { ok: false, reason: 'private', message: 'This thread is in a private folder.' };
-  await assert.rejects(h.runner.regenerateTitle(thread.id), /private folder/);
-  reply = { ok: true, value: '', model: HAIKU };
-  await assert.rejects(h.runner.regenerateTitle(thread.id), /Try again/);
-  assert.equal(h.runner.get(thread.id)!.title, 'Upload retries after a crash');
+  // Nothing to use: the title stays, and it says why.
+  await assert.rejects(h.runner.regenerateTitle(thread.id), /same title again/);
+  answer = { ok: false, reason: 'private', message: 'This folder is private.' };
+  await assert.rejects(h.runner.regenerateTitle(thread.id), /This folder is private/);
+  answer = { ok: true, value: '  ', model: HAIKU };
+  await assert.rejects(h.runner.regenerateTitle(thread.id), /didn't come up with a title/);
+  assert.equal(title(), 'Move sign-in to passkeys');
 
-  // Renamed while the model thinks: that name wins.
-  reply = { ok: true, value: 'Too late', model: HAIKU };
-  meanwhile = () => void h.runner.update({ threadId: thread.id, title: 'Typed meanwhile' });
+  // One typed while the model thinks wins.
+  answer = { ok: true, value: 'Too late', model: HAIKU };
+  during = () => { h.runner.update({ threadId: thread.id, title: 'Typed meanwhile' }); };
   await assert.rejects(h.runner.regenerateTitle(thread.id), /renamed meanwhile/);
-  assert.equal(h.runner.get(thread.id)!.title, 'Typed meanwhile');
-  await assert.rejects(h.runner.regenerateTitle('nope'), (e: RpcError) => e.code === ErrorCode.threadNotFound);
+  assert.equal(title(), 'Typed meanwhile');
 });
 
 test('titles: cleanTitle tidies what a model says', () => {

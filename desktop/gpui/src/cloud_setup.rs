@@ -13,20 +13,103 @@ use crate::style::{self, px};
 use crate::tips::Tip as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::dialog::DialogEntrance;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use threadbear_core::cloud::{self, Mark, Press, Row, Setup, STEPS};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use threadbear_core::cloud::{self, Body, Mark, Page, Press, Row, Setup, Size, STEPS};
 
 const CLOSE_TIP: &str = "Close. It opens again where you left it";
+
+/// The bear's picture at the foot of the steps, in points: its files are
+/// twice this, all in one frame, standing on its bottom edge.
+const BEAR: (f32, f32) = (166., 124.);
+/// Shorter than this, the window has no room for it under the steps.
+const BEAR_NEEDS: f32 = 400.;
+
+/// What the bear's up to at each step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bear {
+    Cloud,
+    Map,
+    Plug,
+    Coins,
+    Keys,
+    Spanner,
+    Asleep,
+    Dizzy,
+}
+
+impl Bear {
+    fn at(setup: &Setup) -> Bear {
+        if setup.card.mark == Mark::Trouble {
+            return Bear::Dizzy;
+        }
+        match setup.at {
+            0 => Bear::Cloud,
+            1 => Bear::Map,
+            2 => Bear::Plug,
+            3 => Bear::Coins,
+            4 => Bear::Keys,
+            5 => Bear::Spanner,
+            _ => Bear::Asleep,
+        }
+    }
+
+    /// Every picture, in the order of `Bear`.
+    fn pictures() -> &'static [Arc<Image>] {
+        static BEARS: OnceLock<Vec<Arc<Image>>> = OnceLock::new();
+        BEARS.get_or_init(|| {
+            [
+                &include_bytes!("../../../shared/art/cloud/what.png")[..],
+                &include_bytes!("../../../shared/art/cloud/where.png")[..],
+                &include_bytes!("../../../shared/art/cloud/connect.png")[..],
+                &include_bytes!("../../../shared/art/cloud/pays.png")[..],
+                &include_bytes!("../../../shared/art/cloud/logins.png")[..],
+                &include_bytes!("../../../shared/art/cloud/create.png")[..],
+                &include_bytes!("../../../shared/art/cloud/ready.png")[..],
+                &include_bytes!("../../../shared/art/cloud/trouble.png")[..],
+            ]
+            .into_iter()
+            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())))
+            .collect()
+        })
+    }
+
+    fn image(self) -> Arc<Image> {
+        Bear::pictures()[self as usize].clone()
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Bear::Cloud => "The green bear working on a laptop, sitting on a cloud",
+            Bear::Map => "The green bear reading a map with a pin in it",
+            Bear::Plug => "The green bear plugging a cable into a cloud",
+            Bear::Coins => "The green bear dropping a coin in a jar",
+            Bear::Keys => "The green bear holding up a ring of keys",
+            Bear::Spanner => "The green bear in a hard hat, tightening a bolt on a machine",
+            Bear::Asleep => "The green bear asleep on a cloud",
+            Bear::Dizzy => "The green bear, dizzy, beside a machine that broke down",
+        }
+    }
+}
 
 struct SetupWindow {
     app: WeakEntity<Threadbear>,
     focus: FocusHandle,
     focused: bool,
-    _changes: Subscription,
+    /// The other provider's name, on the pages that ask for one.
+    provider: Entity<InputState>,
+    /// The page the keyboard was last put right for.
+    page: Page,
+    bear: Option<Bear>,
+    /// When the bear last wobbled: at each new step, and when it's poked.
+    wobbled: Option<Instant>,
+    _changes: [Subscription; 2],
 }
 
 impl Threadbear {
@@ -44,11 +127,37 @@ impl Threadbear {
         self.cloud.setup = Some(for_thread);
         self.load_cloud(cx);
         let app = cx.entity();
+        let (typed, page) = (self.cloud.picks.provider.clone(), self.cloud.picks.page);
+        let provider = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Which provider? Hetzner, say")
+                .default_value(typed)
+        });
         let view = cx.new(|cx| SetupWindow {
             app: app.downgrade(),
             focus: cx.focus_handle(),
             focused: false,
-            _changes: cx.observe(&app, |_, _, cx| cx.notify()),
+            page,
+            bear: None,
+            wobbled: None,
+            _changes: [
+                cx.observe(&app, |_, _, cx| cx.notify()),
+                cx.subscribe(
+                    &provider,
+                    |this: &mut SetupWindow, input, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let name = input.read(cx).value().to_string();
+                            this.app
+                                .update(cx, |t, cx| {
+                                    t.cloud.picks.provider = name;
+                                    cx.notify();
+                                })
+                                .ok();
+                        }
+                    },
+                ),
+            ],
+            provider,
         });
         let app = app.downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -92,11 +201,12 @@ impl Threadbear {
     /// What it shows, while it's open.
     pub(crate) fn cloud_setup_shown(&self) -> Option<Setup> {
         let for_thread = self.cloud.setup?;
-        Some(cloud::setup(
-            &self.cloud.answer,
-            &self.cloud.picks,
-            for_thread,
-        ))
+        let mut setup = cloud::setup(&self.cloud.answer, &self.cloud.picks, for_thread);
+        // Nowhere for an agent to do it.
+        if self.own_checkout().is_none() {
+            setup.links.retain(|l| l.press != Press::Go(Page::Agent));
+        }
+        Some(setup)
     }
 }
 
@@ -106,21 +216,46 @@ impl Render for SetupWindow {
             self.focused = true;
             self.focus.focus(window, cx);
             crate::web_panels::keyboard_to_app(window);
+            // Decoded now, or each step's bear is gone for a frame or two
+            // while GPUI reads its picture the first time.
+            for picture in Bear::pictures() {
+                picture.clone().get_render_image(window, cx);
+            }
         }
         let shown = self.app.upgrade().and_then(|app| {
             let t = app.read(cx);
             Some((
                 t.cloud_setup_shown()?,
+                t.cloud.picks.page,
                 t.cloud.busy.clone(),
                 t.cloud.error.clone(),
             ))
         });
         // On its way out.
-        let Some((setup, busy, error)) = shown else {
+        let Some((setup, page, busy, error)) = shown else {
             return div().into_any_element();
         };
+        if self.page != page {
+            self.page = page;
+            // To the name on a page that asks for one, and off it after.
+            if matches!(page, Page::Request | Page::Agent) {
+                self.provider.update(cx, |p, cx| p.focus(window, cx));
+                crate::web_panels::keyboard_to_app(window);
+            } else {
+                self.focus.focus(window, cx);
+                crate::web_panels::keyboard_to_app(window);
+            }
+        }
+        let bear = Bear::at(&setup);
+        if self.bear != Some(bear) {
+            // Not on opening: the window's own entrance is enough.
+            if self.bear.replace(bear).is_some() {
+                self.wobble(cx);
+            }
+        }
         // The same height at every step, so its buttons stay where they are.
-        let height = px(400.).min((window.viewport_size().height - px(80.)).max(px(200.)));
+        let height = px(420.).min((window.viewport_size().height - px(80.)).max(px(200.)));
+        let bear = (height >= px(BEAR_NEEDS)).then(|| self.render_bear(bear, cx));
         h_flex()
             .id("cloud-setup")
             .track_focus(&self.focus)
@@ -130,13 +265,13 @@ impl Render for SetupWindow {
             .text_size(px(style::size::LABEL))
             .line_height(px(18.))
             .text_color(style::label_text(cx))
-            .child(render_steps(&setup, cx))
+            .child(render_steps(&setup, bear, cx))
             .child(self.render_step(&setup, busy.as_ref(), error, cx))
             .into_any_element()
     }
 }
 
-fn render_steps(setup: &Setup, cx: &App) -> AnyElement {
+fn render_steps(setup: &Setup, bear: Option<AnyElement>, cx: &App) -> AnyElement {
     let mut rail = v_flex()
         .id("cloud-setup-steps")
         .flex_none()
@@ -201,10 +336,179 @@ fn render_steps(setup: &Setup, cx: &App) -> AnyElement {
                 .child(*name),
         );
     }
-    rail.into_any_element()
+    rail.when_some(bear, |s, bear| {
+        s.child(div().flex_1()).child(bear).pb(px(12.))
+    })
+    .into_any_element()
 }
 
 impl SetupWindow {
+    fn wobble(&mut self, cx: &App) {
+        if !cx.reduce_motion() {
+            self.wobbled = Some(Instant::now());
+        }
+    }
+
+    fn render_bear(&self, bear: Bear, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("cloud-setup-bear")
+            .test_support()
+            .role(Role::Image)
+            .aria_label(bear.label())
+            .flex_none()
+            .w(px(BEAR.0))
+            .h(px(BEAR.1))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.wobble(cx);
+                cx.notify();
+            }))
+            .child(crate::home_page::wobbling(bear.image(), BEAR, self.wobbled))
+            .into_any_element()
+    }
+
+    /// Fly, the one there is, and how big a machine.
+    fn render_provider(&self, size: Option<Size>, busy: bool, cx: &App) -> AnyElement {
+        let secondary = style::secondary_text(cx);
+        let fly = h_flex()
+            .id("cloud-provider-fly")
+            .gap(px(11.))
+            .px(px(13.))
+            .py(px(10.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(style::accent(cx))
+            .child(crate::composer_card::radio_circle(true, cx))
+            .child(
+                v_flex().child(div().font_medium().child("Fly.io")).child(
+                    div()
+                        .text_color(secondary)
+                        .child("In your own Fly account, in the region nearest you."),
+                ),
+            );
+        let paid = |what: String| div().text_color(secondary).child(what);
+        let col = v_flex().gap(px(8.)).child(fly);
+        let Some(picked) = size else {
+            return col.child(paid(Size::Small.cost())).into_any_element();
+        };
+        let mut sizes = h_flex()
+            .id("cloud-sizes")
+            .a11y_role(Role::RadioGroup)
+            .aria_label("Machine size")
+            .gap(px(8.));
+        for size in Size::ALL {
+            let (app, on) = (self.app.clone(), size == picked);
+            sizes = sizes.child(
+                v_flex()
+                    .id(SharedString::from(format!("cloud-size-{}", size.id())))
+                    .test_support()
+                    .role(Role::RadioButton)
+                    .aria_label(size.name())
+                    .aria_selected(on)
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(11.))
+                    .py(px(8.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(if on {
+                        style::accent(cx)
+                    } else {
+                        style::hairline(cx)
+                    })
+                    .child(div().font_medium().child(size.name()))
+                    .child(div().text_color(secondary).child(size.machine()))
+                    .child(div().text_color(secondary).child(size.rate()))
+                    .tip(format!(
+                        "{} shared CPUs and memory, {}",
+                        size.machine(),
+                        size.rate()
+                    ))
+                    .when(!busy, |s| {
+                        s.cursor_pointer()
+                            .hover(|s| s.bg(style::chip_hover_fill(cx)))
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |t, cx| t.pick_cloud_size(size, cx)).ok();
+                            })
+                    }),
+            );
+        }
+        col.child(paid("Machine size".to_owned()).pt(px(4.)))
+            .child(sizes)
+            .child(paid(
+                "You pay Fly while it's awake, plus US$1.50 a month for its disk.".to_owned(),
+            ))
+            .into_any_element()
+    }
+
+    /// The provider's name, and what goes out with it.
+    fn render_ask(&self, words: &[String], cx: &App) -> AnyElement {
+        v_flex()
+            .gap(px(12.))
+            .child(
+                div()
+                    .id("cloud-provider-name")
+                    .tip("The provider's name")
+                    .child(Input::new(&self.provider).small()),
+            )
+            .child(
+                v_flex()
+                    .px(px(13.))
+                    .py(px(11.))
+                    .gap(px(4.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(style::hairline(cx))
+                    .bg(cx.theme().background)
+                    .children(words.iter().enumerate().map(|(ix, w)| {
+                        div()
+                            // A title, then its words.
+                            .when(ix == 0 && words.len() > 1, |s| s.font_medium())
+                            .child(w.clone())
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The quieter ways on, after a question they answer.
+    fn render_links(&self, setup: &Setup, busy: bool, cx: &App) -> AnyElement {
+        let mut line = h_flex()
+            .pt(px(11.))
+            .gap(px(14.))
+            .border_t_1()
+            .border_color(style::hairline(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(style::secondary_text(cx))
+                    .child("Want it somewhere else?"),
+            );
+        for (ix, link) in setup.links.iter().enumerate() {
+            let (app, press) = (self.app.clone(), link.press.clone());
+            line = line.child(
+                div()
+                    .id(("cloud-link", ix))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(link.label.clone())
+                    .flex_none()
+                    .text_color(style::accent(cx))
+                    .child(link.label.clone())
+                    .tip(link.tip.clone())
+                    .when(!busy, |s| {
+                        s.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(
+                            move |_, window, cx| {
+                                app.update(cx, |t, cx| {
+                                    t.press_cloud(None, press.clone(), window, cx)
+                                })
+                                .ok();
+                            },
+                        )
+                    }),
+            );
+        }
+        line.into_any_element()
+    }
+
     fn render_step(
         &self,
         setup: &Setup,
@@ -281,8 +585,17 @@ impl SetupWindow {
             .when(!card.orgs.is_empty(), |s| {
                 s.child(self.render_orgs(setup, busy.is_some(), cx))
             })
+            .map(|s| match &setup.body {
+                Body::Plain => s,
+                Body::Compare => s.child(render_compare(cx)),
+                Body::Provider(size) => s.child(self.render_provider(*size, busy.is_some(), cx)),
+                Body::Ask(words) => s.child(self.render_ask(words, cx)),
+            })
             .when(!setup.rows.is_empty(), |s| {
                 s.child(render_rows(&setup.rows, cx))
+            })
+            .when(!setup.links.is_empty(), |s| {
+                s.child(self.render_links(setup, busy.is_some(), cx))
             })
             .when_some(error, |s, e| {
                 s.child(
@@ -374,6 +687,54 @@ impl SetupWindow {
     }
 }
 
+/// This Mac beside Cloud: what the difference is.
+fn render_compare(cx: &App) -> AnyElement {
+    let side = |icon: &'static str, tint: Hsla, name: &'static str, text: &'static str| {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(5.))
+            .px(px(13.))
+            .py(px(12.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(style::hairline(cx))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .font_medium()
+                    .child(
+                        crate::icons::symbol(icon)
+                            .with_size(px(16.))
+                            .text_color(tint),
+                    )
+                    .child(name),
+            )
+            .child(div().text_color(style::secondary_text(cx)).child(text))
+    };
+    let accent = style::accent(cx);
+    h_flex()
+        .items_stretch()
+        .gap(px(10.))
+        .child(side(
+            "laptopcomputer",
+            style::secondary_text(cx),
+            "This Mac",
+            "Threads stop when it sleeps or you shut the lid.",
+        ))
+        .child(
+            side(
+                crate::icons::VIRTUAL_RUNNER,
+                accent,
+                cloud::NAME,
+                "Threads keep going, and you can check on them from your phone.",
+            )
+            .bg(accent.opacity(0.1))
+            .border_color(accent.opacity(0.5)),
+        )
+        .into_any_element()
+}
+
 fn render_rows(rows: &[Row], cx: &App) -> AnyElement {
     let secondary = style::secondary_text(cx);
     let mut list = v_flex().id("cloud-setup-rows");
@@ -439,6 +800,18 @@ impl Threadbear {
             self.cloud.error.as_deref(),
         );
         dump["step"] = STEPS.get(setup.at).copied().unwrap_or("Ready").into();
+        dump["links"] = (setup.links.iter())
+            .map(|l| l.label.clone())
+            .collect::<Vec<_>>()
+            .into();
+        dump["size"] = match setup.body {
+            Body::Provider(Some(size)) => size.name().into(),
+            _ => serde_json::Value::Null,
+        };
+        dump["words"] = match &setup.body {
+            Body::Ask(words) => words.join("\n").into(),
+            _ => serde_json::Value::Null,
+        };
         dump["rows"] = (setup.rows.iter())
             .map(|r| match r {
                 Row::Fact(name, text) => format!("{name}: {text}"),
@@ -470,7 +843,21 @@ impl Threadbear {
             self.close_cloud_setup(window, cx);
             return Ok(());
         }
+        if let Some(name) = cmd["size"].as_str() {
+            let size = (Size::ALL.into_iter().find(|s| s.name() == name))
+                .filter(|_| matches!(setup.body, Body::Provider(Some(_))))
+                .ok_or_else(|| format!("no size {name:?} to pick"))?;
+            self.pick_cloud_size(size, cx);
+            return Ok(());
+        }
+        if let Some(name) = cmd["provider"].as_str() {
+            self.cloud.picks.provider = name.to_owned();
+            cx.notify();
+            return Ok(());
+        }
         let busy = self.cloud.busy.is_some();
-        self.press_on_card(&setup.card, None, busy, cmd, window, cx)
+        let mut card = setup.card;
+        card.buttons.extend(setup.links);
+        self.press_on_card(&card, None, busy, cmd, window, cx)
     }
 }

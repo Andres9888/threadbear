@@ -77,6 +77,10 @@ pub struct AgentTab {
     pub handoff_at: Option<f64>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub popup: Option<bool>,
+    /// The browser it's in runs with no window, so there's none to bring
+    /// forward. An older BrowserBear doesn't say, and its pages all have one.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub windowless: Option<bool>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub opened_at: Option<f64>,
 }
@@ -98,6 +102,11 @@ impl AgentTab {
 
     pub fn working(&self) -> bool {
         self.state.as_deref() == Some("working")
+    }
+
+    /// There's a real window to bring forward, so Show window is offered.
+    pub fn has_window(&self) -> bool {
+        self.windowless != Some(true)
     }
 
     /// "Personal · me@example.com".
@@ -473,6 +482,13 @@ mod tests {
             (9222, 1, None)
         );
         assert!(agent_state(b"not json").is_none());
+    }
+
+    #[test]
+    fn a_page_has_a_window_unless_browserbear_says_it_hasnt() {
+        let state = agent_state(br#"{"windowless":true,"tabs":[{"tabId":1,"windowless":true},{"tabId":2,"windowless":false},{"tabId":3},{"tabId":4,"windowless":null}]}"#).unwrap();
+        let has: Vec<bool> = state.tabs.iter().map(AgentTab::has_window).collect();
+        assert_eq!(has, vec![false, true, true, true]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 // words searched for marked. New replies don't pull the view down from it until
 // the reader goes back to the end, by hand or with Go to latest.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { wordSpans, type At, type FindState } from './open-at';
+import { searchWords, wordSpans, type At, type FindState } from './open-at';
 import * as Icon from './icons';
 
 const WORDS = 'found-words';
@@ -35,6 +35,7 @@ function markWords(el: HTMLElement | null, words: string | undefined): Range[] {
   if (typeof Highlight === 'undefined' || !CSS.highlights) return [];
   const ranges: Range[] = [];
   if (el && words) {
+    const terms = searchWords(words);
     // A tool call's line, not what it printed.
     const from = el.querySelector('.tool-line') ?? el;
     const walk = document.createTreeWalker(from, NodeFilter.SHOW_TEXT);
@@ -42,7 +43,7 @@ function markWords(el: HTMLElement | null, words: string | undefined): Range[] {
       // Nor a draft's own labels ("Your edited email"), which nobody said.
       const label = node.parentElement?.closest('summary, .draft-head');
       if (label && label !== from && from.contains(label)) continue;
-      for (const [from, to] of wordSpans(node.nodeValue ?? '', words)) {
+      for (const [from, to] of wordSpans(node.nodeValue ?? '', terms)) {
         const range = document.createRange();
         range.setStart(node, from);
         range.setEnd(node, to);

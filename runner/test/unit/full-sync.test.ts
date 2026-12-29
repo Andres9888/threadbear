@@ -637,8 +637,8 @@ test('tb archive search asks Convex only from API 178 and on the owner key, as t
   }
 });
 
-test('the other computers are asked of only from API 181, or 182 on a runner key, once it has said so since the start, and never on a box key, its refusals as they come', async () => {
-  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [182, `tbr_${'a'.repeat(64)}`, undefined], [181, `tbr_${'a'.repeat(64)}`, 'tooOld'], [182, `tbb_${'a'.repeat(64)}`, 'off']] as const) {
+test('the other computers are asked of only from API 181, or 182 on a runner key, once it has said so since the start, its refusals as they come', async () => {
+  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [182, `tbr_${'a'.repeat(64)}`, undefined], [181, `tbr_${'a'.repeat(64)}`, 'tooOld']] as const) {
     const { sync, calls } = setup({ apiVersion: api });
     let heard = 0;
     (sync as unknown as { deps: { backendHeard?: () => void } }).deps.backendHeard = () => void (heard += typeof sync.archiveElsewhere() === 'string' ? 100 : 1);

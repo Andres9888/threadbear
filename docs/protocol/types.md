@@ -672,6 +672,22 @@ type BackgroundTask = {
                         // to start a turn of its own to read its result
                         // (the runner counts it for up to 15 s, until that
                         // turn starts)
+  state?: BackgroundState // what it's really doing, between turns. Absent
+                        // when the runner can't tell (Codex, Windows, a
+                        // monitor, output it can't read): clients then say
+                        // "1 job", never a guess
+}
+
+// Worked out every 30 s by the runner (job-state.ts, docs/protocol/updates.md,
+// "What a background job is doing"). Clients count the minutes from `since`
+// themselves, so it's sent only when it changes. A client treats an `is` it
+// doesn't know as absent
+type BackgroundState = {
+  is: "queued"          // waiting for a turn: on a shared build machine, or to land
+    | "working"         // it has written output or used the CPU lately
+    | "quiet"           // 30 minutes without either
+  since: string         // ISO: when it joined the line, started (or got its
+                        // turn), or was last seen doing anything
 }
 
 type ImageRef = {

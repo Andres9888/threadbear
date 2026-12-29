@@ -12,22 +12,8 @@
 // the owner key, and nothing changes for it.
 
 // keyId: the runnerKeys row, so what a key starts (an upload URL) dies with it.
-// A box key (docs/virtual-runners.md, decision 4) is a third kind: one box's
-// on a virtual runner, for one runnerId *and* one thread. It isn't a
-// runnerKeys row and doesn't count toward MAX_RUNNER_KEYS; the boxes row
-// keeps its hash, and a new box for the thread replaces it (boxes.ts
-// exchange), so the last box's key is refused from that moment.
-export type BoxScope = { id: string; threadId: string; keyHash: string };
-export type Caller = { owner: true; box?: undefined } | { owner: false; runnerId: string; keyId?: string; box?: undefined } | { owner: false; runnerId: string; box: BoxScope; keyId?: undefined };
+export type Caller = { owner: true } | { owner: false; runnerId: string; keyId?: string };
 export type RunnerKeyRow = { _id?: string; runnerId: string; revokedAt?: number };
-// The boxes row whose boxKeyHash matched. Its state says whether the key is
-// still good: a box being destroyed, gone or failed has none (the machine
-// clears the hash too, boxMachine.ts).
-export type BoxKeyRow = { _id: string; runnerId: string; threadId: string; boxKeyHash?: string; boxState: { kind: string } };
-export const BOX_KEY_DEAD: readonly string[] = ['destroying', 'gone', 'expired', 'failed'];
-// What a box key looks like (boxes.ts newBoxKey): only keys with this start
-// are looked up among boxes, so a runner key never is.
-export const BOX_KEY_PREFIX = 'tbb_';
 
 // Compared without stopping at the first difference, so the time a wrong
 // key takes says nothing about how much of it was right.
@@ -46,24 +32,11 @@ export function isOwnerKey(key: string, ownerKeys: (string | undefined)[]): bool
 
 // `row` is the runnerKeys row whose hash matches the key, if any. Null: not
 // a key this deployment knows (or a revoked one).
-// `box` is the boxes row whose boxKeyHash matches the key, if any.
-export function callerFrom(key: string, ownerKeys: string | undefined | (string | undefined)[], row: RunnerKeyRow | null | undefined, box?: BoxKeyRow | null): Caller | null {
+export function callerFrom(key: string, ownerKeys: string | undefined | (string | undefined)[], row: RunnerKeyRow | null | undefined): Caller | null {
   if (!key) return null;
   if (isOwnerKey(key, Array.isArray(ownerKeys) ? ownerKeys : [ownerKeys])) return { owner: true };
   if (row && !row.revokedAt) return { owner: false, runnerId: row.runnerId, ...(row._id ? { keyId: row._id } : {}) };
-  if (box && box.boxKeyHash && key.startsWith(BOX_KEY_PREFIX) && !BOX_KEY_DEAD.includes(box.boxState.kind)) {
-    return { owner: false, runnerId: box.runnerId, box: { id: box._id, threadId: box.threadId, keyHash: box.boxKeyHash } };
-  }
   return null;
-}
-
-/**
- * A box key reaches its one thread only. `threadId` is the thread the row
- * belongs to; a check that doesn't say (a schedule) is refused to a box.
- * Any other caller passes.
- */
-export function ownThreadOnly(c: Caller, threadId: string | undefined): boolean {
-  return c.owner || !c.box || (threadId !== undefined && threadId === c.box.threadId);
 }
 
 // A runner id as runner.json's sync.runnerId has it (ensureRunnerId makes 12
@@ -87,9 +60,9 @@ export function actsAs(c: Caller, runnerId: string): boolean {
  * put one on another runner (a schedule there is that Mac running what it
  * says, with the permissions it says).
  */
-export function mayWrite(c: Caller, incomingRunnerId: string, existingRunnerId: string | undefined, threadId?: string): boolean {
+export function mayWrite(c: Caller, incomingRunnerId: string, existingRunnerId: string | undefined): boolean {
   if (c.owner) return true;
-  return incomingRunnerId === c.runnerId && (existingRunnerId === undefined || existingRunnerId === c.runnerId) && ownThreadOnly(c, threadId);
+  return incomingRunnerId === c.runnerId && (existingRunnerId === undefined || existingRunnerId === c.runnerId);
 }
 
 /**
@@ -99,8 +72,8 @@ export function mayWrite(c: Caller, incomingRunnerId: string, existingRunnerId: 
  * nobody has yet would show once the owner made that thread, and what's
  * left under a gone one may be anyone's.
  */
-export function mayTouch(c: Caller, existingRunnerId: string | undefined, threadId?: string): boolean {
-  return c.owner || (existingRunnerId !== undefined && existingRunnerId === c.runnerId && ownThreadOnly(c, threadId));
+export function mayTouch(c: Caller, existingRunnerId: string | undefined): boolean {
+  return c.owner || (existingRunnerId !== undefined && existingRunnerId === c.runnerId);
 }
 
 /**
@@ -125,9 +98,9 @@ export function isThreadId(id: unknown): id is string {
  * own runner, so it can't pick up a pruned thread's messages or put rows
  * where another runner's thread is listed.
  */
-export function mayClaim(c: Caller, id: { claimedBy: string[]; leftovers: boolean; threadId?: string }): boolean {
+export function mayClaim(c: Caller, id: { claimedBy: string[]; leftovers: boolean }): boolean {
   if (c.owner) return true;
-  return !id.leftovers && id.claimedBy.every((r) => r === c.runnerId) && ownThreadOnly(c, id.threadId);
+  return !id.leftovers && id.claimedBy.every((r) => r === c.runnerId);
 }
 
 /**
@@ -147,16 +120,13 @@ export function mayUseStorage(c: Caller, uploader: string | undefined): boolean 
  * owner's Mac would take, phone.ts mainRunner) waits for the owner key, as
  * its text is whatever Mike said.
  */
-export function mayTake(c: Caller, cmd: { runnerId: string; threadId?: string }): boolean {
+export function mayTake(c: Caller, cmd: { runnerId: string }): boolean {
   if (c.owner) return true;
   // Said outright, not left to "no key is for any" (one made before that check would be).
-  if (cmd.runnerId === 'any' || cmd.runnerId !== c.runnerId) return false;
-  // A box: its own thread's commands, or its runner's own (only the owner
-  // and the phone queue those), never one naming another thread.
-  return !c.box || cmd.threadId === undefined || cmd.threadId === c.box.threadId;
+  return cmd.runnerId !== 'any' && cmd.runnerId === c.runnerId;
 }
 
-export function mayFinish(c: Caller, cmd: { runnerId: string; threadId?: string }): boolean {
+export function mayFinish(c: Caller, cmd: { runnerId: string }): boolean {
   return mayTake(c, cmd);
 }
 
@@ -200,7 +170,7 @@ export const ACCESS: Record<string, Access> = {
   revokeToken: 'owner',
   appendMessages: 'own',
   // The archive's text files (archive.ts): a runner's own threads only, and a
-  // runner key only once the owner allows it (allowTextUploads). Never a box's.
+  // runner key only once the owner allows it (allowTextUploads).
   textUploadUrl: 'own',
   addText: 'own',
   dropText: 'own',
@@ -214,7 +184,7 @@ export const ACCESS: Record<string, Access> = {
   clearRunnerArchive: 'owner',
   // An index segment's part, the runner's live segments and its put (stage
   // 3, piece B): a runner's own, a runner key's (API 179) only once the owner
-  // allows it, as its text. Never a box's.
+  // allows it, as its text.
   indexUploadUrl: 'own',
   liveSegments: 'own',
   putSegment: 'own',
@@ -223,7 +193,7 @@ export const ACCESS: Record<string, Access> = {
   movedIn: 'own',
   // The archive's search (API 178): every runner's text, so a runner key's
   // only once the owner lets its agents search (API 182, allowSearch;
-  // archiveSearch.ts searchGate). Never a box's.
+  // archiveSearch.ts searchGate).
   search: 'own',
   // A thread's text there, and which other computers have any (API 181): the same.
   readText: 'own',
@@ -303,6 +273,10 @@ export const ACCESS: Record<string, Access> = {
   // its desktop app; only the main Mac's key (and paired phones) writes.
   userPrefs: 'shared',
   setUserPrefs: 'owner',
+  // Whose Threadbear it is (API 193): only the main Mac looks for a name and
+  // picture. A runner key that could would put a face of its own on the phones.
+  profileMissing: 'owner',
+  fillProfile: 'owner',
   // Project tasks (API 122): each runner its own projects' tasks.
   projectTasks: 'own',
   projectTasksSince: 'own', // API 160: only what changed
@@ -366,26 +340,6 @@ export const ACCESS: Record<string, Access> = {
   moveFailed: 'own',
   // The main Mac's own uploads for a move that ended first (moves.ts).
   moveDropChunks: 'owner',
-  // boxes.ts (docs/virtual-runners.md): the main Mac makes and lists the
-  // virtual runners, starts a thread on one, sets a login's cloud token,
-  // mints a box's boot token and archives a box; a box says it has saved
-  // its thread. boxes:exchange takes a boot token, not a key.
-  runnerServices: 'owner',
-  setRunnerService: 'owner',
-  startThread: 'owner',
-  wakePastHours: 'owner',
-  setCloudToken: 'owner',
-  cloudTokens: 'owner',
-  // A box's own login's token (API 94): refused by a turn, and fetched again once set.
-  tokenRefused: 'own',
-  boxCloudToken: 'own',
-  // A box's read-only GitHub token for its own repo (decision 11).
-  gitToken: 'own',
-  mintBootToken: 'owner',
-  archiveBox: 'owner',
-  // Deleting an archived thread on a virtual runner, from the Mac app.
-  deleteThread: 'owner',
-  boxSaved: 'own',
   // cloudHost.ts (docs/cloud-runner.md): the owner's cloud runner is the
   // main Mac's to make and delete. cloudHost:exchange takes a boot token.
   setUpCloud: 'owner',
@@ -636,69 +590,9 @@ export function impossibleUsage(u: UsageDoc, now: number): boolean {
   return !fitted || fitted.windows.length !== u.windows.length || fitted.windows.some((w, i) => w.resetsAt !== u.windows[i]!.resetsAt);
 }
 
-/**
- * What a box key may call (docs/virtual-runners.md, decision 4): what its
- * runner needs to run its one thread, and nothing more. Each is also 'own'
- * or 'shared' in ACCESS, and each checks the thread as the function's own
- * rule says (ownThreadOnly). Not here, so refused: everything owner-only,
- * schedules, projects, logins and their readings (the service sets
- * a box's login), pools, shared memory (Mike's own notes, and a box runs
- * code nobody has read), presence, prune and machine figures. A new thread
- * from a box goes through fileRequest, which asks Mike with a card.
- */
-export const BOX_CALLS: ReadonlySet<string> = new Set([
-  'heartbeat',
-  'bye',
-  'upsertThreads',
-  'removeThreads',
-  'threadsOf',
-  'sharedThreads',
-  'appendMessages',
-  'messageHeads',
-  'appendBodies',
-  'replyImages',
-  'addReplyImage',
-  'shareImages',
-  'addShareImage',
-  'dropShareImages',
-  'addHeldPicture',
-  'iconUploadUrl',
-  'setThreadIndex',
-  'pendingCommands',
-  'takeCommand',
-  'finishCommand',
-  'fileRequest',
-  'runnerRequest',
-  'closeRequest',
-  'moves',
-  'move',
-  'moveInfo',
-  'moveReady',
-  'moveFrozen',
-  'moveChunkUrl',
-  'movePacked',
-  'moveChunks',
-  'moveClaim',
-  'moveDone',
-  'moveFailed',
-  'boxSaved',
-  'tokenRefused',
-  'boxCloudToken',
-  'gitToken',
-]);
-
-/**
- * The box calls that only read (queries): every other box call can make
- * work, so the box's attempt joins those that may hold work newer than its
- * save (lib.ts keyUsed). runner-access.test.ts checks this against the
- * functions themselves.
- */
-export const BOX_READS: ReadonlySet<string> = new Set(['threadsOf', 'sharedThreads', 'messageHeads', 'replyImages', 'shareImages', 'pendingCommands', 'runnerRequest', 'moves', 'move', 'moveChunks']);
-
-/** The gate at the top of every function. One not in ACCESS is owner-only; a box key has BOX_CALLS alone. */
+/** The gate at the top of every function. One not in ACCESS is owner-only. */
 export function mayCall(c: Caller, fn: string): boolean {
   if (c.owner) return true;
-  if (c.box && !BOX_CALLS.has(fn)) return false;
   return ACCESS[fn] === 'own' || ACCESS[fn] === 'shared';
 }
 

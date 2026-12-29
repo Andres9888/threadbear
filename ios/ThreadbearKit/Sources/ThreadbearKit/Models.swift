@@ -1227,6 +1227,10 @@ public enum BackendCompatibility {
     /// From 74 phone:search takes `everywhere`: threads in any list, matched
     /// by the librarian's search words and by any message's text too.
     public static let searchEverywhereAPIVersion = 74
+    /// From 185 it takes `why` and says which message has the words
+    /// (`SearchHit`). An older one refuses the whole question over it, and
+    /// its threads show under Inside threads without a line.
+    public static let searchWhyAPIVersion = 185
     /// From 17 phone:counts says how many threads are hibernating and
     /// archived, for the folded headings. Older backends don't have it, so
     /// those headings show no number until opened.
@@ -1338,6 +1342,10 @@ public enum BackendCompatibility {
 
     /// From 188 the Live pages page (`phone:livePages`, `phone:livePage`).
     public static let livePagesAPIVersion = 188
+
+    /// From 193 whose Threadbear it is (`phone:profile`), and choosing their
+    /// picture (`phone:setProfilePicture`).
+    public static let profileAPIVersion = 193
 
     /// Whether a done card row offers Start it in a new thread: from 166,
     /// and not on a thread's box on a virtual runner, which starts nothing
@@ -1549,6 +1557,23 @@ public struct UserPrefsPatch: Sendable, Equatable {
         if let accent { obj["accent"] = .string(accent) }
         if let dictationWords { obj["dictationWords"] = .array(dictationWords.map(JSONValue.string)) }
         return .object(obj)
+    }
+}
+
+/// Preferences changed here and not saved yet, with what they were before, for
+/// when they can't be.
+public struct UnsavedUserPrefs: Sendable, Equatable {
+    public private(set) var patch: UserPrefsPatch
+    public private(set) var baseline: UserPrefsPatch
+    public init(_ patch: UserPrefsPatch = UserPrefsPatch(), baseline: UserPrefsPatch = UserPrefsPatch()) {
+        self.patch = patch
+        self.baseline = baseline
+    }
+
+    /// Changed again since: the newer value of each, and the older one before.
+    public mutating func add(_ later: UnsavedUserPrefs) {
+        patch.merge(later.patch)
+        baseline.fillMissing(from: later.baseline)
     }
 }
 

@@ -18,6 +18,8 @@ export type Tab = {
   finish?: boolean;
   handoffs?: number;
   openedAt?: number;
+  /** Its browser runs with no window (an older BrowserBear never says). */
+  windowless?: boolean;
 };
 
 export type Heard = { cmd: string; args: Record<string, unknown>; thread?: string };

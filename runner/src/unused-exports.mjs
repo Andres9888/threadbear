@@ -188,7 +188,7 @@ function listSpelledPaths(expression, consts) {
  *   the paths spelled out inside it, taken from the file's own folder or any
  *   folder above it.
  * - runner/test/helpers/convex-memory.ts runs Convex files itself:
- *   `load('boxes')` is convex/boxes.ts, and with a second argument
+ *   `load('moves')` is convex/moves.ts, and with a second argument
  *   (`load('relay', RELAY)`) relay/convex/relay.ts.
  */
 function listLoads(parsed, src, file) {

@@ -17,7 +17,7 @@ import { onlyForApp } from './fly-key.ts';
 const API = 'https://api.fly.io';
 /** How long Fly keeps a sign-in open. */
 const SIGN_IN_MS = 15 * 60_000;
-/** The app's key lasts a year, as the box image's does; a new sign-in makes another. */
+/** The app's key lasts a year; a new sign-in makes another. */
 const APP_KEY_HOURS = 8760;
 
 type FlyOrg = { id: string; name: string; slug: string; personal: boolean; canPay: boolean };
@@ -51,6 +51,20 @@ export function flyAuthorization(token: string): string {
  */
 export function cloudAppName(orgId: string, runnerId: string, url: string): string {
   return 'threadbear-' + crypto.createHash('sha256').update(JSON.stringify([orgId, runnerId, url])).digest('hex').slice(0, 20);
+}
+
+// Fly keeps six regions and closes the rest by the end of March 2027, moving
+// what's there (https://community.fly.io/t/2027-region-consolidation/29308).
+// Its nearest can still be one that's closing, so that goes straight to where
+// Fly would move it. A new one it opens later is taken as it is.
+const CLOSING: Record<string, string> = {
+  syd: 'sin', gru: 'sjc', lax: 'sjc', dfw: 'iad', ord: 'iad', ewr: 'iad', yyz: 'iad', jnb: 'fra', ams: 'fra', arn: 'fra', cdg: 'fra',
+};
+
+/** The region to make a machine in, from the one Fly says is nearest. */
+export function openRegion(nearest: string | undefined): string {
+  if (!nearest || !/^[a-z0-9]{3}$/.test(nearest)) return 'iad';
+  return CLOSING[nearest] ?? nearest;
 }
 
 export class FlyConnect {
@@ -246,7 +260,7 @@ export class FlyConnect {
     if (this.login !== token) throw new Error('The Fly sign-in was cancelled.');
     this.login = undefined;
     this.set({ step: 'idle' });
-    return { app: name, org, region: near && /^[a-z0-9]{3}$/.test(near) ? near : 'iad', key: limited, keyExpiresAt, revoked };
+    return { app: name, org, region: openRegion(near), key: limited, keyExpiresAt, revoked };
   }
 
   // Whether Fly has ended it. Asked a second time, as a login left behind reaches the whole account.

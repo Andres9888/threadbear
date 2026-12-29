@@ -220,7 +220,7 @@ test('check.sh --part runs just the Linux steps or just the Mac ones, which toge
     }
     // Every step, skipped ones too, in exactly one part. And on a Mac, its
     // part checks the desktop app's macOS build, which the Linux host can't.
-    const macOnly = process.platform === 'darwin' ? ['desktop macos check', 'desktop macos check as installed'] : [];
+    const macOnly = process.platform === 'darwin' ? ['desktop macos lint', 'desktop macos check', 'desktop macos check as installed'] : [];
     assert.deepEqual(mac.steps.filter((x) => macOnly.includes(x)), macOnly, mac.out);
     assert.deepEqual([...lin.steps, ...mac.steps].filter((x) => !macOnly.includes(x)).sort(), [...whole.steps].sort());
     assert.notEqual(check(['--part', 'both']).status, 0);

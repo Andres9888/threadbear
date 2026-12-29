@@ -27,11 +27,9 @@ landing); one change they ask for by name can be cherry-picked.
 
 - Never read or copy OAuth tokens or Keychain credentials; only spawn the official
   `claude` and `codex` binaries under Mike's own logins. Exception: a login's year-long
-  token (`threadbear-token.json`) goes to that login's CLI, to Convex in the clear only when
-  Mike picks it on a cloud token card (`cloudTokens.useMac`), and to another runner only
-  sealed to that runner's key, when Mike switches on Use this Mac's Claude logins
-  (`login-share.ts`). A Make one cloud token goes only to `boxes:setCloudToken`, never to
-  disk or the log.
+  token (`threadbear-token.json`) goes to that login's CLI, never to Convex in the clear,
+  and to another runner only sealed to that runner's key, when Mike switches on Use this
+  Mac's Claude logins (`login-share.ts`).
 - Never kill processes you didn't start: T3 Code and other threads run the same CLIs.
 - Never restart the live runner (`deploy-runner.sh --now`, `install-runner.sh`,
   `tb restart` on it, `launchctl kickstart`, stopping its node): it ends your turn and
@@ -109,8 +107,8 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
 - Keep true: `docs/guide.md` (what a user sees or does); `docs/on-your-mac.md` (files
   outside the repo, timers, what it reads, network calls: a stranger's agent checks the
   code against it); `docs/forking.md` (where features live, anything of Mike's in the
-  code; what only his setup needs goes in his runner.json). Patches here show in every
-  fork: a chip for Mike's accounts needs a `when` only his Mac passes.
+  code; what only his setup needs goes in his runner.json). A patch or plugin here
+  shows in every fork: Mike's own go in `~/.threadbear`.
 - Rust in `desktop/`: `cd desktop && cargo fmt --all` before committing (light, fine
   here). Clippy runs with `-D warnings`; an exception is `#[expect(clippy::x, reason =
   "...")]`, never a bare `allow` (desktop/README.md, "Lints").
@@ -119,8 +117,8 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
 - TypeScript: a promise is awaited, ends in `.catch`, or is marked `void` only when its
   failure truly doesn't matter. Don't hand-edit `eslint-suppressions.json` (lint fails
   wrong counts): `npx eslint <file> --suppress-rule <rule>` adds, `--prune-suppressions` removes.
-- When Mike asks for a button or panel for a project, write a `.threadbear/patches/*.ts`
-  patch (docs/protocol/patches.md, "Patches") with Edit or Write, not the shell, so it's trusted.
+- When Mike asks for a button or panel for a project, make it a plugin
+  (docs/writing-plugins.md), never a new patch: patches are going (docs/plugins-plan.md).
 
 ## UI
 

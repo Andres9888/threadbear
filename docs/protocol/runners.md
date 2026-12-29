@@ -109,46 +109,12 @@ type RemoteThreads = {
 }
 type RemoteRunner = {
   id: string, name: string, icon?: string  // as RunnerInfo
-  online: boolean      // heard from in the last 3 minutes, a personal cloud
-                       // runner within wakeUntil, or a reachable box (below)
+  online: boolean      // heard from in the last 3 minutes, or a personal
+                       // cloud runner within wakeUntil
   wakeUntil?: number   // relay waits up to 100 s for work during a cold start
   lastSeenAt: string
   followProblem?: string
-  box?: { state: string, waiting?: true, unreachable?: true, unsure?: true,
-          service?: string, token?: "none" | "dead", login?: string } // one thread's box on a virtual
-                       // runner (Virtual runners), as its machine has it:
-                       // creating, starting, awake, saving, asleep, waking,
-                       // retiring, failed, destroying, gone (archived, its save kept)
-                       // or expired (it can't come back). Online in all but
-                       // destroying and expired, as a message starts or
-                       // wakes it. `waiting`: a message wants it woken but
-                       // its virtual runner has maxBoxes up, so it waits
-                       // (with the message) for one to sleep.
-                       // `unreachable`: it hasn't heartbeated for 5
-                       // minutes, but its provider still has it (show it
-                       // as not answering, not as gone). `unsure`: the
-                       // provider made more than one machine for it and
-                       // which holds its work isn't known yet; each message
-                       // tries the next (Box keys). An older runner
-                       // leaves them out. From API 94: `service`, its
-                       // virtual runner's id (`services` below), and
-                       // `needsToken` and `waitingForRoom` (with `waiting`)
-                       // among the states. `login` (an email) names the
-                       // Claude login its cloud token is for (even when
-                       // healthy, so the Mac resolves that login's models).
-                       // `token` says that login has no cloud token
-                       // ("none") or a refused one ("dead"): the thread
-                       // shows the token card until one is set.
-                       // A box's runner is never a machine to pick:
-                       // Runs on, Move to and Settings leave it out.
 }
-// From API 94 with the virtualRunners experiment on, and only on the
-// owner key's runner: the virtual runners (`boxes:runnerServices`), for
-// Runs on's entries after the machines. Left out otherwise. Switching the
-// experiment, or the backend reaching 94, takes effect in the watch at once:
-// they come (or go, with a remoteThreads.updated without them) then.
-type VirtualRunner = { id: string, name: string, provider: string }
-// RemoteThreads gains `services?: VirtualRunner[]`.
 // rpcUrl and tokenFile were the direct link between Macs (step 6 part 2),
 // taken out 13 Nov 2026. An app ignores them if an older runner sends them.
 type RemoteThread = { runnerId: string, threadId: string, title, cwd,
@@ -446,8 +412,7 @@ only way the app opens another runner's thread.
   none of them. A repeat for the same row answers with the thread already
   made. A thread still on a runner that's handing over is refused (busy,
   "This thread is moving to the updated runner. Try again in a moment.")
-  until it has moved. A virtual runner's box takes none: the main Mac and the backend refuse
-  it before it's queued. An agent's mark (`by: "agent"`) is kept, so that
+  until it has moved. An agent's mark (`by: "agent"`) is kept, so that
   runner refuses it. The row's text sits inside `carryOn` and the top-level text
   is empty so that a runner from before 166, which doesn't know `carryOn`,
   refuses the create ("nothing to send") rather than starting a plain thread
@@ -518,12 +483,9 @@ another runner's accounts or shared pools.
   methods on the allow-list (`convex/relay.ts` `CALLS`, checked again by
   the runner) can be called, and none that answers with file contents or
   tool output.
-- `threads.delete` (backend API 119), for a virtual runner's thread only (its box is gone once
-  it's archived, so the backend deletes its save, any kept box and its
-  rows).
 - **Everything else** about another runner's thread (editing a message,
   highlights, patches and panels, reviews, explain, a sub-agent, ticking an
-  ask, changing its folder or pool, putting it on Plan first) is `-32000` saying to do it on
+  ask, changing its folder or pool, putting it on Plan first, deleting it) is `-32000` saying to do it on
   that Mac.
 
 ## Asking another runner
@@ -692,6 +654,8 @@ nothing about it is decided in Convex.
 type ThreadShare = {
   access: "off" | "link"
   slug: string          // the link is <website>/s/<slug>: 16 random bytes, base64url
+  pictures: boolean     // false: shared without its pictures. Absent from an older runner,
+                        // which can't leave them out
   updatedAt: string
 }
 ```
@@ -722,6 +686,21 @@ type ThreadShare = {
   once the 7 Nov limits migration is done; a run that stops goes on from
   where it got to). A reply, icon or held picture on the same file moves
   to the copy with it.
+- `pictures: false` (backend API 191) shares the thread without its pictures.
+  The runner sends none up and drops any that had gone, and the backend goes
+  by the row: from when it says so, `share:view` gives none, the link's card
+  has none and `/share/image` answers none, whether or not the files have
+  gone yet, for Mike's token too. The page says "Private picture" where a
+  reply had one and under a message that came with some; one a tool handed
+  back isn't mentioned. What's written still shows: file names in tool lines,
+  a picture's path and alt text (they're in the message's text), and anything
+  said about it, and a picture written as a web address is still a link to
+  it. It stays through stopping, sharing again and a new link. A
+  runner that says nothing of `pictures` (a release from before, or an older
+  one the thread moved to) can't turn it back on: the backend keeps the row's
+  `false`. The apps show the switch only for a thread whose `share` has
+  `pictures`, as such a runner would ignore it, and `phone:share` and the
+  relay refuse it.
 - As the page is public and a path is only what the agent wrote, a file
   goes up only if it's really a PNG, JPEG, GIF or WebP by its bytes (the
   type sent is the one its bytes say, not its name's), isn't itself a
@@ -740,5 +719,5 @@ type ThreadShare = {
   is told as `THREADBEAR_MEDIA_DIR` (`mkdir -p` it first; it may not be
   there yet), and writes that path in its Markdown.
 - The thread's row on the mirror has `share: { access, slug }` (backend
-  API 8). An older backend gets the row without it, and gets it once a
+  API 8), and `pictures` from API 191. An older backend gets the row without it, and gets it once a
   heartbeat says it's new enough.

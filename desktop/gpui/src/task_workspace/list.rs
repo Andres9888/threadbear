@@ -2,8 +2,9 @@
 //! layout is a table (table.rs), and board cards keep their own description line.
 use super::*;
 use crate::project_tasks::list_color;
+use threadbear_core::inbox_priority::due_day;
 use threadbear_core::project_tasks::Priority;
-use threadbear_core::task_capture::{due_label, today, NaiveDate};
+use threadbear_core::task_capture::{due_label, today};
 
 pub(super) const SUBTASK_WIDTH: f32 = 52.;
 
@@ -113,11 +114,7 @@ impl Threadbear {
 
     pub(super) fn render_list_content(&self, line: &Line, title: Div, cx: &App) -> AnyElement {
         let task = line.task;
-        let due = task
-            .due
-            .as_deref()
-            .and_then(|s| s.get(..10))
-            .and_then(|day| day.parse::<NaiveDate>().ok());
+        let due = due_day(task.due.as_deref());
         // Fold counts share the date space on undated tasks, so the project
         // column stays aligned with rows that have only a thread count.
         let date_width = if due.is_none() && line.subtasks.is_some() {

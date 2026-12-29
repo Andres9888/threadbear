@@ -561,14 +561,17 @@ private extension ISO8601DateFormatter {
 /// line is grey: what the agent said inside keeps its colours, links too.
 struct WorkedView: View {
     let worked: WorkedTurn
-    @State private var open = Self.startOpen
+    /// Nil until it's tapped: open then if the thread was opened at a message in it.
+    @State private var open: Bool?
     @Environment(AppModel.self) private var model
+    @Environment(\.found) private var found
 
     /// For screenshots of what's inside (scripts/sim-shots.sh).
     private static let startOpen = ProcessInfo.processInfo.arguments.contains("-ThreadbearWorkedOpen")
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
+        let holds = found.map { place in worked.items.contains { $0.holds(place.seq) } } ?? false
+        DisclosureGroup(isExpanded: Binding { open ?? (Self.startOpen || holds) } set: { open = $0 }) {
             WorkedItems(worked: worked)
                 .padding(.top, 6)
                 .tint(model.accentColor)
@@ -595,13 +598,13 @@ struct WorkedItems: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .step(message.seq)
                     } else {
-                        MessageView(message: message, folds: message.folds)
+                        MessageView(message: message, folds: message.folds).foundRow(message.seq, folded: true)
                     }
                 case let .tools(run): ToolRunView(items: run)
                 case let .worked(inner): WorkedView(worked: inner)
                 case let .gap(gap): NoteRow(gap: gap)
-                case let .note(note): NoteRow(note: note)
-                case let .reply(message): WokenByRow(message: message, unread: false)
+                case let .note(note): NoteRow(note: note).foundRow(note.seq, folded: true)
+                case let .reply(message): WokenByRow(message: message, unread: false).foundRow(message.seq, folded: true)
                 }
             }
         }

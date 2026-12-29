@@ -68,7 +68,7 @@ export function reviewsCards(runner: Runner, st: ThreadState): boolean {
 }
 
 // What the reviewer is shown: the thread, why it's running, and the card.
-export function reviewPrompt(runner: Runner, st: ThreadState, card: CardForReview, input: string, tag = crypto.randomBytes(9).toString('hex')): string | undefined {
+function reviewPrompt(runner: Runner, st: ThreadState, card: CardForReview, input: string, tag = crypto.randomBytes(9).toString('hex')): string | undefined {
   const { rec } = st;
   const opening = runner.opening(rec.id, rec).text ?? '';
   const { mike, other, runnerWake } = latestMessages(runner, st);

@@ -26,8 +26,8 @@ async function setup() {
   const now = Date.now();
   await b.ctx.db.insert('tokens', { hash: await sha256(TOKEN), name: 'iphone', kind: 'phone', expiresAt: now + 100 * DAY, createdAt: now });
   await b.ctx.db.insert('runners', { runnerId: LAPTOP, name: 'Laptop', version: 'v', startedAt: 'x', draining: false, threadCount: 1, lastSeenAt: now, byOwner: true });
-  const sharedAs = (threadId: string, slug: string, access: 'link' | 'off') =>
-    call(b.ctx, sync.upsertThreads, { key: OWNER, threads: [{ threadId, runnerId: LAPTOP, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false, share: { slug, access } }] });
+  const sharedAs = (threadId: string, slug: string, access: 'link' | 'off', pictures?: boolean) =>
+    call(b.ctx, sync.upsertThreads, { key: OWNER, threads: [{ threadId, runnerId: LAPTOP, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false, share: { slug, access, ...(pictures === undefined ? {} : { pictures }) } }] });
   await sharedAs('T', 'slug-one', 'link');
   await sharedAs('U', 'slug-other', 'link');
   await call(b.ctx, sync.appendMessages, { key: OWNER, messages: [{ threadId: 'T', seq: 1, role: 'assistant', text: 'look', at: 'now' }] });
@@ -58,6 +58,60 @@ test('stopping sharing stops the picture at once, before the runner drops the pi
   assert.equal(await fetchAs(s, 'slug-one', s.id), null);
   await s.sharedAs('T', 'slug-one', 'link');
   assert.notEqual(await fetchAs(s, 'slug-one', s.id), null);
+});
+
+test('sharing without pictures hides them at once from the page, the card and the route, for Mike too, and says where one was', async () => {
+  const s = await setup();
+  await call(s.ctx, sync.appendMessages, { key: OWNER, messages: [{ threadId: 'T', seq: 2, role: 'user', text: 'and these', pictures: 2, at: 'now' }] });
+  const before = await call(s.ctx, share.view, { slug: 'slug-one' });
+  assert.equal(before.pictures, undefined);
+  assert.equal(before.messages[1].pictures, undefined);
+  await s.sharedAs('T', 'slug-one', 'link', false);
+  assert.ok(s.rows('shareImages').some((r) => r.threadId === 'T'), "the runner's cleanup hasn't run");
+  assert.equal(await fetchAs(s, 'slug-one', s.id), null);
+  for (const token of [undefined, TOKEN]) {
+    const page = await call(s.ctx, share.view, { slug: 'slug-one', ...(token ? { token } : {}) });
+    assert.deepEqual([page.images, page.pictures], [[], false]);
+    assert.equal(page.messages[1].pictures, 2);
+    assert.deepEqual(page.manage, token ? { threadId: 'T', shared: true, pictures: false } : undefined);
+  }
+  const card = await call(s.ctx, share.preview, { slug: 'slug-one' });
+  assert.deepEqual([card.title, card.image], ['T', undefined]);
+  // Stopped and shared again by a runner that says nothing of pictures (it
+  // went back to an older release): still out, under a new link too.
+  await s.sharedAs('T', 'slug-one', 'off');
+  await s.sharedAs('T', 'slug-two', 'link');
+  assert.equal(await fetchAs(s, 'slug-two', s.id), null);
+  await s.sharedAs('T', 'slug-two', 'link', true);
+  assert.notEqual(await fetchAs(s, 'slug-two', s.id), null);
+});
+
+test("a picture on its way up when they're turned off isn't kept", async () => {
+  const s = await setup();
+  await s.sharedAs('T', 'slug-one', 'link', false);
+  const had = s.rows('shareImages').length;
+  await call(s.ctx, sync.addShareImage, { key: OWNER, threadId: 'T', seq: 1, path: '/late.png', storageId: s.file('late'), mediaType: 'image/png' });
+  assert.equal(s.rows('shareImages').length, had);
+});
+
+test("the phone's and the website's picture switch is refused for a runner that would ignore it", async () => {
+  const s = await setup();
+  const phone = load('phone');
+  const ask = (pictures?: boolean) => call(s.ctx, phone.share, { token: TOKEN, threadId: 'T', ...(pictures === undefined ? { access: 'link' } : { pictures }) });
+  await assert.rejects(ask(false), /too old to leave the pictures out/);
+  await ask();
+  await s.sharedAs('T', 'slug-one', 'link', true);
+  await ask(false);
+  assert.deepEqual(s.rows('commands').map((c) => c.args), [{ access: 'link' }, { pictures: false }]);
+});
+
+test("a late write under a retired link doesn't put the current link's pictures back", async () => {
+  const s = await setup();
+  const key = 'tbr_laptop';
+  await s.sharedAs('T', 'slug-two', 'link', false);
+  await s.ctx.db.insert('runnerKeys', { runnerId: LAPTOP, keyHash: await sha256(key), name: 'Laptop', createdAt: 1 });
+  await call(s.ctx, sync.upsertThreads, { key, threads: [{ threadId: 'T', runnerId: LAPTOP, ...THREAD_BASICS, title: 'T', view: 'inbox', needsYou: false, share: { slug: 'slug-one', access: 'link', pictures: true } }] });
+  assert.deepEqual(s.rows('threads').find((r) => r.threadId === 'T')!.share, { slug: 'slug-two', access: 'link', pictures: false });
 });
 
 test('Share again with a new link: the old link’s picture URLs stop', async () => {

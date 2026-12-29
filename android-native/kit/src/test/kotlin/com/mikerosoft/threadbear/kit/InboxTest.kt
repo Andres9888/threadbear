@@ -275,6 +275,17 @@ class InboxTest {
         assertTrue(MarkSeenGate().shouldSend(asleep.copy(status = ThreadStatus.IDLE)))
     }
 
+    @Test fun aReadMarkThatCouldntGoIsSentAgainButARefusedOneIsnt() {
+        val gate = MarkSeenGate()
+        val unread = thread("u", 1).copy(unread = true)
+        assertTrue(gate.shouldSend(unread))
+        gate.failed(TransportError.Server("no"))
+        assertFalse(gate.shouldSend(unread))
+        gate.failed(TransportError.Network("no connection"))
+        assertTrue(gate.shouldSend(unread))
+        assertFalse(gate.shouldSend(unread))
+    }
+
     @Test fun markSeenGateDoesNotLoopOnPendingReviewsOrStickyNeedsYou() {
         val gate = MarkSeenGate()
         // Already-read thread with a pending design review: needsYou stays true until answered.

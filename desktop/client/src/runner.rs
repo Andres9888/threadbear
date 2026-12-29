@@ -52,8 +52,6 @@ pub fn timeout_for(method: &str, params: &Value) -> Duration {
     match method {
         "actions.run" if params["actionId"] == "worktree.land" => Duration::from_secs(61 * 60),
         "actions.run" => Duration::from_secs(11 * 60),
-        // claude setup-token waits on Mike in the browser, 10 minutes at most.
-        "cloudTokens.make" => Duration::from_secs(11 * 60),
         // Fly makes the app and its key, and the backend may first need a
         // key of its own set, a minute or two each (cloud-runner.ts).
         "cloudRunner.create" => Duration::from_secs(6 * 60),
@@ -75,6 +73,9 @@ pub fn timeout_for(method: &str, params: &Value) -> Duration {
         "github.prAct" => Duration::from_secs(4 * 60),
         // The PR is read, then a model writes for up to 90 s (pr-draft.ts).
         "github.prDraft" => Duration::from_secs(150),
+        // The runner gives this one 1.5 s, and the sidebar says "Searching
+        // messages" until it's answered.
+        "threads.said" => Duration::from_secs(5),
         _ => Duration::from_secs(120),
     }
 }
@@ -1202,6 +1203,10 @@ mod tests {
             Duration::from_secs(11 * 60)
         );
         assert_eq!(
+            timeout_for("threads.said", &json!({})),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
             timeout_for("threads.hibernateWhen", &json!({})),
             Duration::from_secs(150)
         );
@@ -1216,11 +1221,6 @@ mod tests {
         assert_eq!(
             timeout_for("threads.send", &json!({})),
             Duration::from_secs(300)
-        );
-        assert_eq!(
-            timeout_for("cloudTokens.make", &json!({ "login": "a@b" })),
-            Duration::from_secs(11 * 60),
-            "it waits on claude.ai in the browser"
         );
     }
 

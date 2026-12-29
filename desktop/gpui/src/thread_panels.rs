@@ -799,9 +799,30 @@ impl Threadbear {
         }
         for (id, panel) in &self.thread_panels.panes {
             let behind = !self.dock.read(cx).is_showing(&thread_panel(id));
-            panel.pane.update(cx, |p, _| p.set_behind(behind));
+            panel.pane.update(cx, |p, cx| p.set_behind(behind, cx));
         }
         self.mark_thread_panels_seen(cx);
+        // Another tab in front of the main panel, rather than a thread on
+        // its way to it.
+        if !self.thread_panels.switching_context && !self.dock.read(cx).is_showing(MAIN) {
+            if let Some(pane) = self.pane.clone() {
+                pane.update(cx, |p, cx| p.drop_seek(cx));
+            }
+        }
+    }
+
+    /// A page in the main panel in place of the thread (Projects, Tasks, one
+    /// of its sub-agents) drops the message the thread was on its way to, or
+    /// was still putting in place: it isn't drawn till it's back.
+    pub(crate) fn drop_covered_seek(&self, cx: &mut Context<Self>) {
+        let covered =
+            self.home_page().is_some() || self.projects.open.is_some() || self.subagent.is_some();
+        if let Some(pane) = self.pane.as_ref().filter(|_| covered) {
+            let rows = &pane.read(cx).rows;
+            if rows.arrival.is_some() || rows.stopped.is_some() {
+                pane.update(cx, |p, cx| p.drop_seek(cx));
+            }
+        }
     }
 
     // ---------------------------------------------------------------- tabs for what the main panel shows

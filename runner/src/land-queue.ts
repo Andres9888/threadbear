@@ -305,3 +305,24 @@ export function waitingLine(common: string, timesFile: string, waiter: QueueEntr
   }
   return parts.length ? `: ${parts.join('; ')}.` : '...';
 }
+
+// Where the landing of the worktree `cwd` is in stands, for the Running list
+// (job-state.ts): waiting its turn, or in the check that's running. It only
+// reads: waiting() above also tidies the queue, which is tb land's to do.
+export type Landing = { is: 'queued' | 'working'; since: number };
+export function readLanding(common: string, cwd: string): Landing | undefined {
+  let names: string[];
+  try {
+    names = fs.readdirSync(queueDir(common)).filter((n) => n.endsWith('.json'));
+  } catch {
+    return undefined;
+  }
+  const entry = names
+    .map((n) => readJson<QueueEntry>(path.join(queueDir(common), n)))
+    .filter((e) => e !== undefined && !e.result && !e.refused && isPidAlive(e.pid))
+    .find((e) => e && (cwd === e.path || cwd.startsWith(`${e.path}${path.sep}`)));
+  if (!entry) return undefined;
+  const running = readRunning(common);
+  const checking = running && (running.entries ? running.entries.includes(entry.id) : running.branches.includes(entry.branch));
+  return checking && !running.waitingHosts ? { is: 'working', since: running.startedAt } : { is: 'queued', since: entry.at };
+}

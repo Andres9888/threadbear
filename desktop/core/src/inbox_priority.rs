@@ -8,6 +8,7 @@
 //! A subtask with no priority or due date of its own takes its parent's,
 //! as agents add subtasks under Mike's tasks without either.
 use crate::project_tasks::{Priority, ProjectTask};
+use crate::task_views::Clock;
 use chrono::NaiveDate;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -56,10 +57,10 @@ pub fn tier(priority: Option<Priority>, due: Option<NaiveDate>, today: NaiveDate
     }
 }
 
-/// A task's due date as a day: the wire's `2026-12-21` or a time on it.
+/// The day a task is due where this machine is, as the views' Today and
+/// Overdue have it (`task_badge::due_day`).
 pub fn due_day(due: Option<&str>) -> Option<NaiveDate> {
-    due.and_then(|s| s.get(..10))
-        .and_then(|day| day.parse::<NaiveDate>().ok())
+    crate::task_badge::due_day(due?, &chrono::Local)
 }
 
 /// The next local midnight, when a task due tomorrow is due today.
@@ -102,8 +103,9 @@ pub fn fingerprint<'a>(tasks: impl IntoIterator<Item = &'a ProjectTask>) -> u64 
 /// user's tick, not for more work).
 pub fn thread_tasks<'a>(
     tasks: impl IntoIterator<Item = &'a ProjectTask>,
-    today: NaiveDate,
+    clock: &Clock,
 ) -> HashMap<String, ThreadTask> {
+    let today = clock.today();
     let tasks: Vec<&ProjectTask> = tasks.into_iter().collect();
     let by_id: HashMap<&str, &ProjectTask> = tasks.iter().map(|t| (t.id.as_str(), *t)).collect();
     let mut out: HashMap<String, ThreadTask> = HashMap::new();
@@ -111,7 +113,7 @@ pub fn thread_tasks<'a>(
         if task.state.closed() || task.thread_ids.is_empty() {
             continue;
         }
-        let (priority, due) = inherited(task, &by_id);
+        let (priority, due) = inherited(task, &by_id, clock);
         let candidate = ThreadTask {
             task_id: task.id.clone(),
             project_id: task.project_id.clone(),
@@ -144,9 +146,10 @@ pub fn thread_tasks<'a>(
 fn inherited(
     task: &ProjectTask,
     by_id: &HashMap<&str, &ProjectTask>,
+    clock: &Clock,
 ) -> (Option<Priority>, Option<NaiveDate>) {
     let mut priority = task.priority;
-    let mut due = due_day(task.due.as_deref());
+    let mut due = clock.due_day(task.due.as_deref());
     let mut parent = task.parent_id.as_deref();
     // Deep enough for any real tree, and a cycle can't loop for ever.
     for _ in 0..16 {
@@ -157,7 +160,7 @@ fn inherited(
             break;
         };
         priority = priority.or(p.priority);
-        due = due.or_else(|| due_day(p.due.as_deref()));
+        due = due.or_else(|| clock.due_day(p.due.as_deref()));
         parent = p.parent_id.as_deref();
     }
     (priority, due)
@@ -231,6 +234,13 @@ mod tests {
         serde_json::from_value(base).unwrap()
     }
 
+    fn at(now: &str) -> Clock {
+        Clock {
+            now_ms: crate::inbox::parse_ms(now).unwrap(),
+            zone: chrono::FixedOffset::east_opt(8 * 3600).unwrap(),
+        }
+    }
+
     fn day(s: &str) -> NaiveDate {
         s.parse().unwrap()
     }
@@ -255,7 +265,7 @@ mod tests {
 
     #[test]
     fn a_thread_takes_its_most_pressing_open_task() {
-        let today = day("2026-12-18");
+        let clock = at("2026-12-18T12:00:00Z");
         let tasks = [
             task(json!({"id": "a", "number": 1, "priority": "medium", "threadIds": ["th"]})),
             task(json!({"id": "b", "number": 2, "priority": "high", "threadIds": ["th"]})),
@@ -263,26 +273,26 @@ mod tests {
                 json!({"id": "c", "number": 3, "priority": "urgent", "state": "done", "threadIds": ["th"]}),
             ),
         ];
-        let index = thread_tasks(&tasks, today);
+        let index = thread_tasks(&tasks, &clock);
         assert_eq!(index["th"].number, 2);
         assert_eq!(index["th"].tier, 1);
     }
 
     #[test]
     fn a_task_finished_in_the_thread_no_longer_ranks_it() {
-        let today = day("2026-12-18");
+        let clock = at("2026-12-18T12:00:00Z");
         let tasks = [task(json!({
             "id": "a", "priority": "urgent", "threadIds": ["th", "other"],
             "closing": {"threadId": "th", "on": false},
         }))];
-        let index = thread_tasks(&tasks, today);
+        let index = thread_tasks(&tasks, &clock);
         assert!(!index.contains_key("th"));
         assert_eq!(index["other"].tier, 0);
     }
 
     #[test]
     fn subtasks_take_their_parents_priority_and_due_date() {
-        let today = day("2026-12-18");
+        let clock = at("2026-12-18T12:00:00Z");
         let tasks = [
             task(json!({"id": "top", "number": 27, "priority": "high", "due": "2026-12-20"})),
             task(json!({"id": "mid", "number": 30, "parentId": "top"})),
@@ -290,7 +300,7 @@ mod tests {
                 json!({"id": "leaf", "number": 31, "parentId": "mid", "priority": "low", "threadIds": ["th"]}),
             ),
         ];
-        let index = thread_tasks(&tasks, today);
+        let index = thread_tasks(&tasks, &clock);
         let t = &index["th"];
         assert_eq!(t.number, 31);
         assert_eq!(t.priority, Some(Priority::Low));
@@ -300,12 +310,12 @@ mod tests {
 
     #[test]
     fn a_parent_cycle_stops() {
-        let today = day("2026-12-18");
+        let clock = at("2026-12-18T12:00:00Z");
         let tasks = [
             task(json!({"id": "a", "parentId": "b", "threadIds": ["th"]})),
             task(json!({"id": "b", "parentId": "a"})),
         ];
-        let index = thread_tasks(&tasks, today);
+        let index = thread_tasks(&tasks, &clock);
         assert_eq!(index["th"].tier, UNRANKED);
         assert!(!index["th"].shows());
     }
@@ -346,10 +356,11 @@ mod tests {
 
     #[test]
     fn due_days_read_dates_and_times() {
-        assert_eq!(
-            due_day(Some("2026-12-24T09:00:00+08:00")),
-            Some(day("2026-12-24"))
-        );
+        // 18:00 UTC on the 23rd is 2am on the 24th in Perth.
+        let clock = at("2026-12-24T01:00:00Z");
+        for due in ["2026-12-23T18:00:00Z", "2026-12-24T09:00:00+08:00"] {
+            assert_eq!(clock.due_day(Some(due)), Some(day("2026-12-24")), "{due}");
+        }
         assert_eq!(due_day(Some("2026-12-24")), Some(day("2026-12-24")));
         assert_eq!(due_day(Some("soon")), None);
         assert_eq!(due_day(None), None);

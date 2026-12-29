@@ -184,6 +184,8 @@ export class CallerGate {
     // "Not it, keep waiting" says a stranger's message isn't what the user
     // waits for: theirs to judge, Full access or not. An agent snoozes itself.
     if (method === 'threads.keepWaiting') throw new RpcError(ErrorCode.notAllowed, "Putting a thread back to waiting is the user's to do, from the message that woke it. To go back to sleep yourself, end your turn with snooze.");
+    // It replaces a title the user typed, and counts as theirs after.
+    if (method === 'threads.regenerateTitle') throw new RpcError(ErrorCode.notAllowed, "Regenerating a title is the user's to do, from the thread's menu. To rename a thread, use the update_thread tool.");
     // His pick in a design review is his writing in that thread: it lifts
     // outside content's hold there and reads as his latest word, on this
     // runner or another (runner/reviews.ts, byOwner). Never a thread's,
@@ -235,13 +237,9 @@ export class CallerGate {
     if (method.startsWith('plugins.') && method !== 'plugins.list') {
       throw new RpcError(ErrorCode.notAllowed, "Managing Agent Plugins is the user's to do from Settings > Plugins in the app.");
     }
-    // A login's cloud token, and threads on a virtual runner (a box billed by
-    // the hour, holding a year-long token), are the user's own, from the app.
-    if (method.startsWith('cloudTokens.')) throw new RpcError(ErrorCode.notAllowed, "A login's cloud token is the user's to set, from the card in the app.");
-    // Nor is a cloud runner, which someone pays for.
+    // A cloud runner is the user's own, from the app: someone pays for it.
     if (method.startsWith('cloudRunner.')) throw new RpcError(ErrorCode.notAllowed, "Setting up or deleting the cloud runner is the user's to do, from Runs on in the app.");
     if (method === 'threads.cloudStart' || (method === 'threads.create' && p.cloud !== undefined)) throw new RpcError(ErrorCode.notAllowed, 'Starting a thread on Cloud is the user\'s to do, from Runs on in the app.');
-    if (method === 'threads.create' && p.serviceId !== undefined) throw new RpcError(ErrorCode.notAllowed, 'Starting a thread on a virtual runner is the user\'s to do, from Runs on in the app.');
     // A schedule's ceiling, and Run now's presser (schedules.ts, "Ceilings"),
     // are the caller's, never what it says: Full's is none.
     if (method === 'schedules.create' || method === 'schedules.update') {

@@ -202,6 +202,18 @@ impl ThreadLoad {
         matches!(self, ThreadLoad::Shown { .. })
     }
 
+    /// Its newest page is being read again, to take the place of the rows
+    /// it shows.
+    pub fn rereading(&self) -> bool {
+        matches!(
+            self,
+            ThreadLoad::Shown {
+                rereading: true,
+                ..
+            }
+        )
+    }
+
     /// What it shows may be old, so a turn it shows running while the
     /// thread's summary says none is says "Catching up…" rather than
     /// counting on (`ThreadPane::shows_old_turn`): behind, or with its newest

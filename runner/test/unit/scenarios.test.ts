@@ -654,6 +654,21 @@ test('a bare #number is refused when the default project moved since the thread 
   assert.match((await call('list_tasks', {})).content[0].text, /^\(No project given, so this thread's project, Threadbear\./);
   assert.equal((await call('update_tasks', { edit: [{ task: ref, comment: 'Checked' }] })).isError, undefined);
   assert.equal(store.get(errand.id)!.due, '2026-12-22');
+  // One task read by its id shows its number in its own project, whichever was named.
+  for (const input of [{ task: errand.id }, { project: 'Threadbear', task: errand.id }]) {
+    await call('list_tasks', {});
+    assert.match((await call('list_tasks', input)).content[0].text, /Fix the bike brakes/);
+    assert.equal((await call('update_tasks', { edit: [{ task: ref, comment: 'Oops' }] })).isError, true);
+  }
+  // Where it's filed now, not where it was made: these two swap places.
+  store.update(errand.id, { projectIds: ['p_tb'], by: 'you' });
+  store.update(theirs.id, { projectIds: [], by: 'you' });
+  await call('list_tasks', { task: theirs.id });
+  assert.equal((await call('update_tasks', { edit: [{ task: ref, comment: 'Oops' }] })).isError, true);
+  await call('list_tasks', { project: 'Threadbear', task: ref });
+  assert.equal((await call('update_tasks', { edit: [{ task: ref, due: '2026-12-24' }] })).isError, undefined);
+  assert.equal(store.get(errand.id)!.due, '2026-12-24');
+  assert.equal(store.get(theirs.id)!.due, undefined);
 });
 
 // The receipt is a desktop overlay, read from the same activity as the
@@ -698,34 +713,6 @@ test('the agent follows a standalone task and leaves an attributable update', as
     ],
   );
   assert.equal(store.list()[1].parentId, task.id);
-});
-
-test('a task hint in chat is local, expires and cannot overwrite edits or dismissal', () => {
-  const clock = new FakeClock();
-  const home = tmpDir();
-  const open = () => new ProjectTaskStore({ home, clock, on: () => true, workspace: () => true, readyOn: () => true, source: () => undefined, log: nullLogger, projectExists: () => false, publish: () => {} });
-  const store = open();
-  const t = store.create({ title: 'Message the tea room when on the bus', by: 'you', projectId: 'unfiled', list: 'Backlog' });
-  const match = { why: 'You are on the bus', inlineThreadId: 'chat', temporary: true };
-  store.markReady(t, match);
-  const hint = store.forDisplay(t).ready!;
-  assert.equal(hint.inlineThreadId, 'chat');
-  assert.equal(open().forDisplay(t).ready?.id, hint.id);
-  assert.throws(() => store.dismissReady(t.id, 'old'));
-  assert.equal(store.forDisplay(t).ready?.id, hint.id);
-  clock.advance(61 * 60_000);
-  assert.equal(store.forDisplay(t).ready, undefined);
-  const changed = store.update(t.id, { title: 'Read notes when on the bus' });
-  store.markReady(t, match);
-  assert.equal(store.forDisplay(changed).ready, undefined);
-  store.markReady(changed, match);
-  store.dismissReady(t.id, store.forDisplay(changed).ready!.id);
-  const again = open();
-  again.markReady(changed, match);
-  assert.equal(again.forDisplay(changed).ready, undefined);
-  clock.advance(31 * 60_000);
-  again.markReady(changed, match);
-  assert.ok(again.forDisplay(changed).ready);
 });
 
 // docs/protocol/task-workspace.md, "On the phone and the website": the done

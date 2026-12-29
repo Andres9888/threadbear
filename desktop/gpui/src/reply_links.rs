@@ -18,7 +18,6 @@
 // right-click's menu asks with the right button down, whose release nothing
 // in a reply acts on.
 use crate::a11y::A11yRole as _;
-use crate::highlights::{PanePreview, Target};
 use crate::open_gate::{self, Origin};
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
@@ -499,7 +498,7 @@ impl ThreadPane {
     /// Whether the pane beside the transcript is this thread's: it is for
     /// the selected thread, but a sub-agent's transcript or a thread in a
     /// panel of its own has none showing.
-    fn owns_pane(&self, cx: &App) -> bool {
+    pub(crate) fn owns_pane(&self, cx: &App) -> bool {
         let Some(app) = self.composer.read(cx).app.upgrade() else {
             return false;
         };
@@ -525,6 +524,9 @@ impl ThreadPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let written =
+            crate::rows::markdown::percent_decode(url.strip_prefix("tbpath:?p=").unwrap_or(url));
+        self.stop_looking_unless(&written);
         // A button: link is its pill's to press, so it goes on as any other.
         match rules::thread_link(url) {
             Some(rules::ThreadLink::Step(words)) => return self.open_work_link(&words, row_id, cx),
@@ -535,6 +537,9 @@ impl ThreadPane {
         match self.link_target(url) {
             Some(LinkTarget::File(Some(file))) => self.open_file_link(file, None, command, cx),
             Some(LinkTarget::File(None)) => {
+                if self.look_elsewhere(&written, cx) {
+                    return;
+                }
                 let name =
                     hl::last_component(&file_refs::strip_line(url).replace("tbpath:?p=", ""))
                         .to_owned();
@@ -596,6 +601,11 @@ impl ThreadPane {
         let meta = match policy::local_metadata(Path::new(&path)) {
             Ok(meta) => meta,
             Err(error) => {
+                if threadbear_core::elsewhere::isnt_here(&path, &error)
+                    && self.look_elsewhere(&path, cx)
+                {
+                    return;
+                }
                 self.show_error(format!("Couldn't open that file: {error}"), cx);
                 return;
             }
@@ -655,29 +665,15 @@ impl ThreadPane {
     /// opens in that panel.
     fn open_web_link(&mut self, url: &str, action: WebLinkAction, cx: &mut Context<Self>) {
         if action == WebLinkAction::Panel && self.owns_pane(cx) {
-            if crate::pr_view::pr_url(url).is_some() {
+            if prs_in_pane() && crate::pr_view::pr_url(url).is_some() {
                 return self.open_pr_link(url, cx);
             }
             if self.open_in_its_panel(url, cx) {
                 return;
             }
-            let thread = self.summary.clone();
             if let Some(app) = self.composer.read(cx).app.upgrade() {
                 let side = app.read(cx).side.clone();
-                let section = side.update(cx, |side, cx| {
-                    let section = side.section_for(&thread);
-                    side.show_preview(
-                        PanePreview::new(
-                            Target::Page(url.to_owned()),
-                            hl::text::address(url),
-                            section.clone(),
-                        ),
-                        &thread.id,
-                        cx,
-                    );
-                    section
-                });
-                show_pane(&app, &section, cx);
+                side.update(cx, |side, cx| side.preview_web_link(url, &self.summary, cx));
             }
             return;
         }
@@ -702,9 +698,10 @@ impl ThreadPane {
     }
 }
 
-fn show_pane(app: &Entity<crate::app::Threadbear>, section: &str, cx: &mut App) {
+pub(crate) fn show_pane(app: &Entity<crate::app::Threadbear>, section: &str, cx: &mut App) {
     let section = section.to_owned();
     app.update(cx, |t, cx| {
+        t.hidden_panes.retain(|panel| panel != &section);
         if !t.dock.read(cx).is_showing(&section) {
             t.show_pane(&section, cx);
         }

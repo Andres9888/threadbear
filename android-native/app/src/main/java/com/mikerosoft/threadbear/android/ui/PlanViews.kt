@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,9 +76,9 @@ fun PlanCard(message: PhoneMessage, status: String?) {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
         }
-        Text(Plans.title(message.text), style = MaterialTheme.typography.titleMedium)
+        SaidText(AnnotatedString(Plans.title(message.text)), style = MaterialTheme.typography.titleMedium)
         val preview = remember(message.text) { Plans.preview(Plans.body(message.text)) }
-        if (preview.isNotEmpty()) Text(inline.parse(preview), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+        if (preview.isNotEmpty()) SaidText(inline.parse(preview), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
             maxLines = 6, overflow = TextOverflow.Ellipsis)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Read the plan", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = LocalSignals.current.accent)

@@ -55,6 +55,8 @@ export type Thread = {
   bold?: boolean;
   mark?: string | null;
   trailing?: string;
+  /** What hovering those words says. */
+  trailingTip?: string | null;
   tile?: string;
   origin?: string | null;
   hovered?: boolean;
@@ -124,7 +126,9 @@ export type Dump = {
     query: string;
     /** The words the groups are for: behind `query` while a search is out. */
     matched?: string;
-    groups: { title: string; items: string[]; note?: string | null }[];
+    /** The tab showing. `groups` has every tab's entries, showing or not. */
+    tab: string;
+    groups: { title: string; showing: boolean; items: string[]; note?: string | null }[];
     /** The threads listed that something else started: the symbol in each
      *  one's icon (the sidebar's) and what hovering its row says. */
     startedBy?: { group: string; title: string; symbol: string; tip: string }[];
@@ -149,9 +153,11 @@ export type Dump = {
     spinner?: boolean;
     /** The find bar over the transcript while it's up (GPUI only): its line ("upload: 2 of 5") and the row with the picked match. */
     threadFind?: { line: string; row: string | null } | null;
-    /** The row lit up for a moment, by id (GPUI only): a work link's step, or the event a thread was opened at. */
+    /** The row lit up for a moment, by id (GPUI only): a work link's step. */
     lit?: string | null;
-    /** Where opening it at an event has got to (GPUI only): "finding", or why it stopped short, "further" or "failed". */
+    /** The message a search opened the thread at (GPUI only): its row, the search's words marked in it, and whether Go to latest is up. */
+    found?: { row: string; marked: string[]; messagePages: number; latest: boolean } | null;
+    /** Where opening it at a message has got to (GPUI only): "finding", or why it stopped short, "further", "failed" or "gone". */
     seek?: string | null;
     rows: Row[];
   };

@@ -173,7 +173,8 @@ impl OpenFile {
 pub(crate) struct FilesState {
     /// The file open in the pane, per thread.
     pub open: HashMap<String, OpenFile>,
-    /// Paths the runner has said are folders, so a click goes to the browser.
+    /// Paths a runner has said are folders, so a click goes to the browser:
+    /// by their file panel's id, which says whose path it is.
     known_folders: HashSet<String>,
     /// The pane's own text style, built once per appearance.
     /// Keyed by appearance and zoom, as `rows`' is.
@@ -206,8 +207,9 @@ impl Default for FilesState {
 }
 
 impl FilesState {
-    pub(crate) fn is_known_folder(&self, path: &str) -> bool {
-        self.known_folders.contains(path)
+    pub(crate) fn is_known_folder(&self, path: &str, runner_id: Option<&str>) -> bool {
+        self.known_folders
+            .contains(&core::file_panel_on(path, runner_id))
     }
 }
 
@@ -641,7 +643,7 @@ impl DropdownMenu for ModeLabel {}
 
 impl SidePane {
     /// Starts loading the preview inside a section (`Files` subfolder browsing
-    /// or a web link opening in the browser). File and standalone folder
+    /// or a web link). File and standalone folder
     /// previews load through `begin_file_panel` / `load_folder_panel`.
     pub(crate) fn begin_preview(&mut self, thread: &ThreadSummary, cx: &mut Context<Self>) {
         let Some(preview) = self.previews.get(&thread.id).cloned() else {
@@ -659,11 +661,8 @@ impl SidePane {
                 self.previews.remove(&thread.id);
                 self.preview_path_at(&path, title, lines, &thread, cx);
             }
-            Target::Page(url) => {
-                open_web(url, cx);
-                self.previews.remove(&thread.id);
-                cx.notify();
-            }
+            // The web runtime loads it when the panel is drawn.
+            Target::Page(_) => {}
             Target::Folder(_) => self.load_folder_for_preview(thread, cx),
         }
     }
@@ -678,7 +677,7 @@ impl SidePane {
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {
-        let panel_id = core::file_panel(path);
+        let panel_id = core::file_panel_on(path, thread.runner_id.as_deref());
         self.stop_explaining(&thread.id);
         let here = !thread.is_remote();
         // A local web page already open in the same mode stays mounted while
@@ -748,11 +747,10 @@ impl SidePane {
                 &path,
                 self.files.prefs.markdown_view,
             );
-            let (thread_id, runner_id, remote) =
-                self.thread(cx).map_or((String::new(), None, false), |t| {
-                    let remote = t.is_remote();
-                    (t.id, t.runner_id, remote)
-                });
+            let thread_id = self.thread(cx).map_or_else(String::new, |t| t.id);
+            // From its id, as there may be no thread on show yet.
+            let runner_id = core::preview_panel_runner(panel_id).map(str::to_owned);
+            let remote = runner_id.is_some();
             self.file_panels.insert(
                 panel_id.to_owned(),
                 FilePanelMeta {
@@ -1821,7 +1819,7 @@ impl SidePane {
                     (Err(e), _) if e.message.starts_with("Not a file") => {
                         // A folder (e.g. on another Mac): promote this panel
                         // in place to a folder panel.
-                        this.files.known_folders.insert(path.clone());
+                        this.files.known_folders.insert(panel_id.clone());
                         let meta = this.file_panels.remove(&panel_id);
                         this.files.open.remove(&panel_id);
                         if let (Some(app), Some(meta)) = (this.app.upgrade(), meta) {
@@ -2236,6 +2234,9 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut row = h_flex().flex_none().gap(px(0.));
+        if let Target::Page(url) = &preview.target {
+            return crate::web_panels::link_buttons(url, preview.opened, cx);
+        }
         if let Target::Folder(path) = &preview.target {
             row = row.child(self.folder_mode_button(p, cx));
             // Another Mac's folder has no copy here to hand over.
@@ -2559,7 +2560,11 @@ impl SidePane {
         match &preview.target {
             Target::File(_) => pane_note("Opened in its own panel.", p).into_any_element(),
             Target::Page(url) => {
-                pane_note(&format!("{url} opened in your browser."), p).into_any_element()
+                let main = self
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).main_window == window.window_handle());
+                crate::web_panels::render_web_link(url, preview.opened, main, window, cx)
             }
             Target::Folder(path) => self.render_folder(thread, path, preview, window, cx),
         }
@@ -3158,7 +3163,7 @@ impl SidePane {
             if let Target::Folder(path) = &meta.current.target {
                 pane.insert("previewKind".into(), json!("folder"));
                 pane.insert("previewText".into(), json!(path));
-                if let Some(folder) = self.folder_summary_for_path(&meta.thread_id, path, cx) {
+                if let Some(folder) = self.folder_panel_summary(meta) {
                     pane.insert("folder".into(), json!(folder));
                 }
             }
@@ -3427,7 +3432,7 @@ impl Threadbear {
             .dock
             .read(cx)
             .layout()
-            .contains(&core::file_panel(path));
+            .contains(&core::file_panel_on(path, thread.runner_id.as_deref()));
         if !open_already && !thread.is_remote() {
             self.record_page_open(path, Some(&thread.id));
         }
@@ -3452,13 +3457,17 @@ impl Threadbear {
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {
-        let is_folder = self.side.read(cx).files.is_known_folder(path)
+        let is_folder = self
+            .side
+            .read(cx)
+            .files
+            .is_known_folder(path, thread.runner_id.as_deref())
             || (!thread.is_remote() && !is_iwork_package(path) && Path::new(path).is_dir());
         if is_folder {
             self.open_folder_panel(path, title, preferred_section, thread, cx);
             return;
         }
-        let panel = core::file_panel(path);
+        let panel = core::file_panel_on(path, thread.runner_id.as_deref());
         self.side.update(cx, |s, cx| {
             s.open_file_state(path, title, lines, live, thread, cx);
         });
@@ -3473,6 +3482,7 @@ impl Threadbear {
     pub(crate) fn reopen_file_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
         if !self.side.read(cx).file_panels.contains_key(panel) {
             if let (Some(path), Some(thread)) = (core::file_panel_path(panel), self.pane_thread()) {
+                let thread = crate::elsewhere::for_panel(thread, panel);
                 self.side.update(cx, |s, cx| {
                     s.open_file_state(path, None, None, false, &thread, cx);
                 });
@@ -3489,7 +3499,7 @@ impl Threadbear {
         meta: FilePanelMeta,
         cx: &mut Context<Self>,
     ) {
-        let new_panel = core::folder_panel(&meta.path);
+        let new_panel = core::folder_panel_on(&meta.path, meta.runner_id.as_deref());
         if self.dock.read(cx).layout().contains(&new_panel) {
             self.dock.update(cx, |m, cx| {
                 m.close(old_panel, cx);
@@ -3502,6 +3512,7 @@ impl Threadbear {
             .get(&meta.thread_id)
             .map(|t| (**t).clone())
             .or_else(|| self.pane_thread())
+            .map(|t| crate::elsewhere::on_machine(t, meta.runner_id.clone()))
         else {
             return;
         };
@@ -3535,7 +3546,7 @@ impl Threadbear {
         };
         let picked = selecting.unwrap_or_else(|| meta.path.clone());
         let picked = threadbear_core::folders::join(folder, core::last_component(&picked));
-        let folder_panel = core::folder_panel(folder);
+        let folder_panel = core::folder_panel_on(folder, meta.runner_id.as_deref());
         let step = PanePreview::new(
             Target::Folder(folder.to_owned()),
             crate::folders::core_folders_name(folder).to_owned(),
@@ -3573,6 +3584,7 @@ impl Threadbear {
             .get(&meta.thread_id)
             .map(|t| (**t).clone())
             .or_else(|| self.pane_thread())
+            .map(|t| crate::elsewhere::on_machine(t, meta.runner_id.clone()))
         else {
             return;
         };
@@ -3581,7 +3593,7 @@ impl Threadbear {
             meta.title.clone(),
             file_panel.to_owned(),
         );
-        let folder_panel = core::folder_panel(&folder);
+        let folder_panel = core::folder_panel_on(&folder, meta.runner_id.as_deref());
         let picked = picked.or_else(|| step.memory.selected.first().cloned());
         if self.dock.read(cx).layout().contains(&folder_panel) {
             let picked = picked.unwrap_or_else(|| meta.path.clone());
@@ -3626,22 +3638,27 @@ impl Threadbear {
         let Target::File(path) = &file.target else {
             return;
         };
-        let (thread_id, current) = {
+        let (thread_id, runner_id, current) = {
             let side = self.side.read(cx);
             let Some(meta) = side.folder_panels.get(folder_panel) else {
                 return;
             };
-            (meta.thread_id.clone(), meta.current.clone())
+            (
+                meta.thread_id.clone(),
+                meta.runner_id.clone(),
+                meta.current.clone(),
+            )
         };
         let Some(thread) = self
             .threads
             .get(&thread_id)
             .map(|t| (**t).clone())
             .or_else(|| self.pane_thread())
+            .map(|t| crate::elsewhere::on_machine(t, runner_id))
         else {
             return;
         };
-        let file_panel = core::file_panel(path);
+        let file_panel = core::file_panel_on(path, thread.runner_id.as_deref());
         if self.dock.read(cx).layout().contains(&file_panel) {
             self.dock.update(cx, |m, cx| m.select(&file_panel, cx));
             return;
@@ -3710,6 +3727,7 @@ impl Threadbear {
                     title: meta.title.clone(),
                     from: crate::shell::HIGHLIGHTS.to_owned(),
                     back: vec![],
+                    machine: Some(meta.runner_id.clone().unwrap_or_default()),
                 });
                 if dock.is_showing(&id) {
                     selected = Some(id);
@@ -3717,6 +3735,7 @@ impl Threadbear {
             } else if let Some(meta) = side.folder_panels.get(&id) {
                 if let Some(mut open) = crate::highlights::remembered_open(&meta.current) {
                     open.from = crate::shell::HIGHLIGHTS.to_owned();
+                    open.machine = Some(meta.runner_id.clone().unwrap_or_default());
                     panels.push(open);
                     if dock.is_showing(&id) {
                         selected = Some(id);
@@ -3754,9 +3773,18 @@ impl Threadbear {
         }
         let mut restored_ids = Vec::new();
         for open in items {
+            // On the machine it was on, wherever the thread runs by now.
+            let machine = match open.machine {
+                Some(id) => Some(id).filter(|id| !id.is_empty()),
+                None => thread.runner_id.clone(),
+            };
+            let thread = crate::elsewhere::on_machine(thread.clone(), machine);
             if open.folder {
                 self.open_folder_panel(&open.path, Some(open.title), None, &thread, cx);
-                restored_ids.push(core::folder_panel(&open.path));
+                restored_ids.push(core::folder_panel_on(
+                    &open.path,
+                    thread.runner_id.as_deref(),
+                ));
             } else {
                 self.show_preview_panel(
                     &open.path,
@@ -3767,10 +3795,24 @@ impl Threadbear {
                     &thread,
                     cx,
                 );
-                restored_ids.push(core::file_panel(&open.path));
+                restored_ids.push(core::file_panel_on(&open.path, thread.runner_id.as_deref()));
             }
         }
-        if let Some(sel) = place.selected.or_else(|| restored_ids.last().cloned()) {
+        // One remembered before ids named their machine is found by its path.
+        let selected = place.selected.map(|sel| {
+            let path = core::preview_panel_path(&sel);
+            restored_ids
+                .iter()
+                .find(|id| **id == sel)
+                .or_else(|| {
+                    restored_ids
+                        .iter()
+                        .find(|id| core::preview_panel_path(id) == path)
+                })
+                .cloned()
+                .unwrap_or(sel)
+        });
+        if let Some(sel) = selected.or_else(|| restored_ids.last().cloned()) {
             if self.dock.read(cx).layout().contains(&sel) {
                 self.dock.update(cx, |m, cx| m.select(&sel, cx));
             }
@@ -3779,18 +3821,21 @@ impl Threadbear {
 
     pub(crate) fn file_panel_title(&self, panel: &str, cx: &App) -> Option<String> {
         let path = core::file_panel_path(panel)?;
-        Some(
-            self.side
-                .read(cx)
-                .file_panels
-                .get(panel)
-                .map(|m| m.title.clone())
-                .unwrap_or_else(|| core::last_component(path).to_owned()),
-        )
+        let title = self
+            .side
+            .read(cx)
+            .file_panels
+            .get(panel)
+            .map(|m| m.title.clone())
+            .unwrap_or_else(|| core::last_component(path).to_owned());
+        Some(self.say_machine(title, core::preview_panel_runner(panel)))
     }
 
     pub(crate) fn file_panel_tip(&self, panel: &str, _cx: &App) -> Option<String> {
         let path = core::file_panel_path(panel)?;
+        if let Some(runner) = self.runner_elsewhere(core::preview_panel_runner(panel)) {
+            return Some(self.say_machine(path.to_owned(), Some(runner)));
+        }
         let cwd = self.pane_thread().map(|t| t.cwd);
         let rel = core::text::folder(path, cwd.as_deref(), &home_dir());
         let name = core::last_component(path);
@@ -3829,7 +3874,7 @@ impl Threadbear {
             let meta = s.file_panels.get(panel);
             (
                 meta.is_some_and(|m| m.editing),
-                meta.is_some_and(|m| m.remote),
+                core::preview_panel_runner(panel).is_some(),
                 s.offers_text_panel(panel),
             )
         };

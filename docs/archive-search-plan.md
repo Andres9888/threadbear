@@ -343,8 +343,6 @@ a grant and not a default:
 - A runner key may only after the owner turns it on for that runner, as
   "Get this Mac's memory" works (`memoryAccess`). The grant can be taken
   away and searches are logged.
-- A box key (`tbb_`) never may. One prompt injection in a box would
-  otherwise read every thread through snippets.
 - A runner may publish index entries only for its own threads. Convex
   checks every thread id in an uploaded segment against the caller and
   caps its size and word count.
@@ -3008,6 +3006,19 @@ stops offering Agent Archive's thread search.
    granted runner may read a whole thread from another runner is decided
    here.
 5. **Phone and website.** "Search all history" through the same action.
+   Changed 24 Dec 2026: the searches there are look in messages instead
+   (`phone:search`), as the action would miss private folders and
+   computers that don't share, and reads too much to run as you type.
+   - Built: the website and Android find a thread by what was said in it,
+     `phone:search` says which message had the words (`why`, API 185), and
+     the website opens a thread at a message (25 Dec); the website shows
+     them under "Inside threads", with the line (28 Dec, mock-up A).
+   - Built: the Mac app lists what was said on that Mac in the sidebar's
+     search (28 Dec, "Stage 5, the Mac app" below).
+   - Built: the iPhone does as the website (28 Dec, "Stage 5, the iPhone"
+     below).
+   - Built: the Android app shows them under "Inside threads", with the
+     line, and opens a thread at the message (28 Dec).
 6. **The setting for how long Convex keeps things**, and the cap.
 
 Left out of the first version: ranking by how close the words sit, and a
@@ -3394,3 +3405,89 @@ computer's threads for search" (`archiveShare`, `runner/src/archive-share.ts`).
   and says when there are more.
 - **A limit raised while uploads are paused.** Setting it clears the pause on
   that computer. Any other waits out its own, 15 minutes at most.
+
+## Stage 5, the Mac app (28 Dec): Inside threads
+
+Mike picked mock-up A on 28 Dec: one section under the threads found by name,
+in the sidebar's search. Built on `threads.said`
+(docs/protocol/threads.md, "Searching what was said"), so it covers this
+computer's threads only, and asks Convex nothing.
+
+- **The rows** (`desktop/gpui/src/inside_threads.rs`, rules in
+  `desktop/core/src/said.rs`). Asked 0.4 s after typing pauses, from three
+  letters, once the runner has said the experiment is on. A question that
+  fails is put once more after 1.5 s. Then the section goes, or, with no name
+  matching either, says the messages couldn't be searched. The app
+  gives up on an answer after 5 s, so "Searching messages" always ends. What
+  failed is asked again when the runner is back. A thread found by name isn't
+  repeated, and Agent Archive's section leaves out what's listed in this one.
+  With the experiment on, the names found have the words marked too.
+- **Opening one** (`desktop/gpui/src/thread/found.rs`). Older pages are read
+  until the message is there, ten at a time, then the thread asks whether to
+  keep looking. A message edited away says so. A folded turn, a tool's output
+  or a thought is opened to show it. The words are marked in replies, your own
+  messages, thoughts, commands and what tools printed; a file change or a
+  tool's other fields get the bar alone. The mark goes when the thread is
+  left. Getting to the message and marking it are two separate things: the
+  first happens once, and stops at once when the view is scrolled, a message
+  is sent, Find is opened, or another page or tab covers the thread; the
+  second never moves the view.
+- **In the index**: the last word typed, when it's common only as the start of
+  other words, is still looked for as it stands if the first pass runs out of
+  time.
+- Not in the ⌘P box, which finds names.
+
+## Stage 5, the iPhone (28 Dec): Inside threads
+
+The website's section and rules, on `phone:search` with `why`, so it covers
+every computer's threads. An older backend still gives the threads, without
+the line.
+
+- **The question** (`ThreadAsk` in ThreadbearKit, the website's `SearchOnce`):
+  once typing pauses for 0.3 s, and again only when a found thread leaves the
+  lists, the connection comes back, or the app reconnects. After 10 s without
+  an answer it says it couldn't search, with Try again; offline, that older
+  messages weren't searched. "No results" waits for the answer.
+- **The rows** (`ThreadSearch.inside`, drawn by InsideThreads.swift). A thread
+  the phone hasn't loaded that matches by name goes in its own state's
+  section, after the others there. They all went under Archived before.
+- **Opening one.** `MessageSeek` reads back 200 messages at a time, three pages
+  before it asks. A go's pages go into the thread together, once the message is
+  there or the go is over, so each go costs only its own. Getting there
+  (`Arrival`) and the mark (`FoundPlace`, FoundMessage.swift) are separate: the
+  first ends for good on arriving or on anything you do, and the mark never
+  moves the view. One that failed is tried again by itself on a new connection,
+  but only until you do anything: then it waits for Try again. A folded turn or
+  run of tool calls that holds the message starts open.
+- **The app's own scrolling is one job** (`RowPlaces.move`): going to the found
+  message, or putting the row you're reading back. A new one, anything you do,
+  or going to the end cancels it. A move that isn't the app's or a change of
+  size is yours, whether by finger, status bar or screen reader.
+  One catch: when the first page comes as the screen slides in, iOS throws the
+  list up 265 points and straight back. So while it follows, the first move with
+  no scroll behind it counts as yours only if it's still there 100 ms later. A
+  second one counts at once: iOS doesn't call a status bar tap a scroll.
+- **Following** (`NewestFollower`) starts only when you scroll to the end, press
+  Go to latest, send, put the keyboard away and so see the end, or arrive with
+  the end on screen. Never because a turn folded and brought the end into view.
+  Opening something that pushes the end off the screen stops it: that's the
+  first change in height within half a second of a tap, so a tap that opened
+  nothing doesn't.
+- **Keeping your place** (`ReadingPlace`) is one rule: when anything above the
+  row you're reading changes, that row goes back to where it was, or the line it
+  folded into does. Not in the middle of a drag.
+- **Coming back after a long time away.** When a whole page of messages came
+  meanwhile, the thread used to start again from the newest. While you're
+  reading further up it now reads what's between (`CatchUp`), and only what's
+  newer than the last message shown goes in. A page that fails is tried three
+  more times, waiting longer each time, and again on a new connection. After
+  three pages it stops: you keep your place, and Go to latest takes the newest
+  page, as reaching the end or sending does. Only pages count: message numbers
+  are event numbers, with gaps, so they don't say how many messages there are.
+- **Why three pages** (`MessageSeek.pagesPerGo`; Android has ten). Putting
+  messages in holds the app still while SwiftUI makes the rows. On Tinker Desk's
+  simulator (an M2, optimised build, long sample replies), 2,000 messages at
+  once took 5.7 s. Nine pages in three goes took 1.2, 1.6 and 2.1 s, as
+  the rows already there cost a little too. With all 1,150 rows in, a new
+  message takes 0.2 to 0.5 s, of which working out the rows is 4 ms. Not measured
+  on a phone.

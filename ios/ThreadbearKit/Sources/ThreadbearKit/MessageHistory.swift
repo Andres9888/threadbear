@@ -40,7 +40,7 @@ public struct MessageHistory: Sendable, Equatable {
     /// Older messages from chunks, oldest first, all before `live`'s.
     public private(set) var older: [PhoneMessage] = []
     public private(set) var olderImages: [MessageImage] = []
-    /// Whether there's more before `older`; nil until a chunk has come.
+    /// Whether there's more before `older`; nil while that's empty.
     public private(set) var olderHasMore: Bool?
     /// Pictures from phone:images (API 37) from `older`'s first row on: one
     /// that finishes uploading after its row was read (into a chunk, or off
@@ -88,11 +88,48 @@ public struct MessageHistory: Sendable, Equatable {
                 let after = older.last?.seq ?? Int.min
                 older += old.messages.filter { $0.seq < first && $0.seq > after }
                 olderImages += Self.unseen(old.images.filter { $0.seq < first && $0.seq > after }, in: olderImages)
+                // Before them is what was before the old page. The new one's
+                // `hasMore` only says there are these.
+                olderHasMore = older.isEmpty ? nil : olderHasMore ?? old.hasMore
                 capOlder()
             }
         }
         live = page
         if let first = page.messages.first?.seq { lowest = min(lowest ?? first, first) }
+    }
+
+    /// Whether there may be messages between this and a new live page (the
+    /// phone was away while a whole page of new ones came), which `takeLive`
+    /// would start again from the newest for.
+    public func misses(_ page: MessagePage) -> Bool {
+        guard let last = live?.messages.last?.seq, let first = page.messages.first?.seq else { return false }
+        return last < first
+    }
+
+    /// Whether `newer`, read back from a page this misses, has reached it.
+    public func meets(_ newer: MessageHistory) -> Bool {
+        guard newer.hasMore, let last = live?.messages.last?.seq, let first = newer.firstSeq else { return true }
+        return first <= last
+    }
+
+    /// What came while the phone was away, read back until it `meets` this.
+    /// Everything here stays as it is, and only what's newer than its last
+    /// message goes in, after it: `newer` can reach back past the first one
+    /// here, and those rows would push down the one being read.
+    public mutating func take(_ newer: MessageHistory) {
+        guard let page = newer.live, let start = firstSeq, let old = live, let last = old.messages.last?.seq, let first = page.messages.first?.seq else { return }
+        let rows = old.messages.filter { $0.seq < first } + newer.older.filter { $0.seq > last }
+        let pictures = Self.unseen(old.images.filter { $0.seq < first } + newer.olderImages.filter { $0.seq > last }, in: olderImages)
+        // Room for all of it, or the oldest rows here would go to make some.
+        loadedRows = min(loadedRows + rows.count, Self.olderMaxRows * Self.loadedMax)
+        loadedPictures = min(loadedPictures + pictures.count, Self.olderMaxPictures * Self.loadedMax)
+        loadedBytes = min(loadedBytes + Self.bytes(of: rows, pictures), Self.olderMaxBytes * Self.loadedMax)
+        olderHasMore = olderHasMore ?? old.hasMore
+        older = older.filter { $0.seq < first } + rows
+        olderImages = olderImages.filter { $0.seq < first } + pictures
+        live = MessagePage(messages: page.messages.filter { $0.seq >= start }, hasMore: page.hasMore || first < start, images: page.images.filter { $0.seq >= start })
+        if older.isEmpty { olderHasMore = nil }
+        capOlder()
     }
 
     /// About how much a row holds: its text and the other words on it,
@@ -106,6 +143,10 @@ public struct MessageHistory: Sendable, Equatable {
     }
 
     static func bytes(of p: MessageImage) -> Int { 64 + p.url.utf8.count + (p.src?.utf8.count ?? 0) }
+
+    private static func bytes(of rows: [PhoneMessage], _ pictures: [MessageImage]) -> Int {
+        rows.reduce(0) { $0 + bytes(of: $1) } + pictures.reduce(0) { $0 + bytes(of: $1) }
+    }
 
     /// Keeps one of each picture, then lets the oldest of `older` go until
     /// it's within its allowance, with their pictures. Walks from the
@@ -194,8 +235,7 @@ public struct MessageHistory: Sendable, Equatable {
         let fresh = rows.filter { $0.seq < floor }, freshPictures = pictures.filter { $0.seq < floor }
         loadedRows = min(loadedRows + fresh.count, Self.olderMaxRows * Self.loadedMax)
         loadedPictures = min(loadedPictures + freshPictures.count, Self.olderMaxPictures * Self.loadedMax)
-        let freshBytes = fresh.reduce(0) { $0 + Self.bytes(of: $1) } + freshPictures.reduce(0) { $0 + Self.bytes(of: $1) }
-        loadedBytes = min(loadedBytes + freshBytes, Self.olderMaxBytes * Self.loadedMax)
+        loadedBytes = min(loadedBytes + Self.bytes(of: fresh, freshPictures), Self.olderMaxBytes * Self.loadedMax)
         if let low = rows.first?.seq { lowest = min(floor, low) }
         older = rows + older
         olderImages = Self.unseen(pictures, in: olderImages) + olderImages

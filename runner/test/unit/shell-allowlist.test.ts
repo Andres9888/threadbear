@@ -84,8 +84,7 @@ const ALEXS = {
   // The one alex-example/walkies#79 rewrote without perl.
   walkiesPixel: 's=$(cat ~/.config/walkies/dads-pixel-serial 2>/dev/null) || { echo 0; exit 0; }; { dns-sd -B _adb-tls-connect._tcp local. & p=$!; sleep 3; kill $p; } 2>/dev/null | grep -c "adb-$s" || true',
 };
-// Ones that run a script in another of Alex's repos (stashit, walkies,
-// and Threadbear's own app-store.ts, which is always trusted anyway).
+// Ones that run a script in another of Alex's repos (stashit, walkies).
 const ALEXS_OUTSIDE = {
   ascStatus: 'node ~/dev/me/poddle/scripts/asc-status.mjs 1234567891',
   ascThere: 'test -f ~/dev/me/poddle/scripts/asc-status.mjs',

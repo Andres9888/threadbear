@@ -4,13 +4,20 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -29,6 +36,8 @@ import kotlinx.serialization.json.put
 class PhoneBackend(
     private val transport: ConvexTransport,
     private val token: String,
+    /** The transport this pairing uses now: [transport], until the connection's made afresh. */
+    private val current: Flow<ConvexTransport?> = flowOf(transport),
     private val httpQuery: (suspend (String, Map<String, JsonElement>) -> String)? = null,
 ) {
     val connected: StateFlow<Boolean> get() = transport.connected
@@ -60,11 +69,23 @@ class PhoneBackend(
             }
         }
 
-    private suspend fun command(name: String, args: Map<String, JsonElement>): String {
-        val answer = parseJson(transport.mutation(name, args))
-        return (answer as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?: throw TransportError.Server("Couldn't read the server's answer")
+    /**
+     * Makes a change the reader asked for, if there's a connection or one
+     * comes in time. Without one the Convex client says a mutation
+     * failed but keeps it, and sends it later: so it's never given one, and
+     * what's said to have failed hasn't gone and won't.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun write(name: String, args: Map<String, JsonElement>): String {
+        val up = withTimeoutOrNull(BLIP_MS) {
+            current.flatMapLatest { t -> t?.connected?.filter { it }?.map { t } ?: emptyFlow() }.first()
+        } ?: throw TransportError.Network("no connection", says = PendingCommand.OUT_OF_REACH)
+        return up.mutation(name, args)
     }
+
+    private suspend fun command(name: String, args: Map<String, JsonElement>): String =
+        (parseJson(write(name, args)) as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw TransportError.Server("Couldn't read the server's answer")
 
     suspend fun me(): PhoneIdentity =
         PhoneIdentity.read(parseJson(transport.query("phone:me", args())) as? JsonObject ?: throw TransportError.Server("No identity"))
@@ -162,7 +183,7 @@ class PhoneBackend(
 
     /** Takes back a waiting message. False once the runner has it. */
     suspend fun cancel(commandId: String): Boolean =
-        (parseJson(transport.mutation("phone:cancel", args("commandId" to JsonPrimitive(commandId)))) as? JsonPrimitive)?.content == "true"
+        (parseJson(write("phone:cancel", args("commandId" to JsonPrimitive(commandId)))) as? JsonPrimitive)?.content == "true"
 
     private fun videoArgs(videos: List<PhoneVideoUpload>): JsonArray = JsonArray(
         videos.map { video ->
@@ -229,8 +250,10 @@ class PhoneBackend(
      * when asked for.
      */
     suspend fun share(threadId: String, ask: ShareAsk): String {
-        val a = mutableListOf<Pair<String, JsonElement>>("threadId" to JsonPrimitive(threadId), "access" to JsonPrimitive(ask.access))
+        val a = mutableListOf<Pair<String, JsonElement>>("threadId" to JsonPrimitive(threadId))
+        ask.access?.let { a += "access" to JsonPrimitive(it) }
         if (ask is ShareAsk.NewLink) a += "newLink" to JsonPrimitive(true)
+        ask.pictures?.let { a += "pictures" to JsonPrimitive(it) }
         return command("phone:share", args(*a.toTypedArray()))
     }
 
@@ -364,17 +387,22 @@ class PhoneBackend(
     /**
      * Archived threads past the den's newest 100 with these words in (backend
      * API 16). `everywhere` (API 74): threads in any list, and by a word said
-     * in any of their messages. Asked only when it's true, as an older backend
-     * refuses the argument.
+     * in any of their messages. `why` (API 185, with `everywhere`): which
+     * message that was ([PhoneThread.hit]). Each is asked only when it's true,
+     * as an older backend refuses the argument.
      */
-    suspend fun search(text: String, everywhere: Boolean = false): List<PhoneThread> {
-        val fields = listOfNotNull("text" to JsonPrimitive(text), if (everywhere) "everywhere" to JsonPrimitive(true) else null)
+    suspend fun search(text: String, everywhere: Boolean = false, why: Boolean = false): List<PhoneThread> {
+        val fields = listOfNotNull(
+            "text" to JsonPrimitive(text),
+            if (everywhere) "everywhere" to JsonPrimitive(true) else null,
+            if (why) "why" to JsonPrimitive(true) else null,
+        )
         return parseJson(transport.query("phone:search", args(*fields.toTypedArray()))).lossyList(PhoneThread::read)
     }
 
     /** When this phone is notified (backend API 3), by its push token. */
     suspend fun setNotifications(pushToken: String, notify: NotifyMode) {
-        transport.mutation("phone:setNotifications", args("apnsToken" to JsonPrimitive(pushToken), "notify" to JsonPrimitive(notify.wire)))
+        write("phone:setNotifications", args("apnsToken" to JsonPrimitive(pushToken), "notify" to JsonPrimitive(notify.wire)))
     }
 
     /**
@@ -390,7 +418,7 @@ class PhoneBackend(
 
     /** New threads start on the first of these that's online (backend API 56). */
     suspend fun setRunnerOrder(runnerIds: List<String>) {
-        transport.mutation("phone:setRunnerOrder", args("runnerIds" to JsonArray(runnerIds.map(::JsonPrimitive))))
+        write("phone:setRunnerOrder", args("runnerIds" to JsonArray(runnerIds.map(::JsonPrimitive))))
     }
 
     /** Models starred in the model picker (backend API 116), live. Null until first saved. */
@@ -405,7 +433,7 @@ class PhoneBackend(
             add("models" to JsonArray(models.map(::JsonPrimitive)))
             if (onlyIfUnset) add("onlyIfUnset" to JsonPrimitive(true))
         }
-        val raw = transport.mutation("phone:setStarredModels", args(*pairs.toTypedArray()))
+        val raw = write("phone:setStarredModels", args(*pairs.toTypedArray()))
         return StarredModelsSnapshot.read(
             parseJson(raw) as? JsonObject ?: throw TransportError.Server("Couldn't read starred models"),
         )
@@ -423,7 +451,7 @@ class PhoneBackend(
             add("patch" to patch.toJson())
             if (onlyIfUnset) add("onlyIfUnset" to JsonPrimitive(true))
         }
-        val raw = transport.mutation("phone:setUserPrefs", args(*pairs.toTypedArray()))
+        val raw = write("phone:setUserPrefs", args(*pairs.toTypedArray()))
         return UserPrefsSnapshot.read(
             parseJson(raw) as? JsonObject ?: throw TransportError.Server("Couldn't read user preferences"),
         )
@@ -450,12 +478,12 @@ class PhoneBackend(
         }
 
     suspend fun commentTask(runnerId: String, taskId: String, body: String) {
-        transport.mutation("phone:commentTask", args("runnerId" to JsonPrimitive(runnerId), "taskId" to JsonPrimitive(taskId), "body" to JsonPrimitive(body)))
+        write("phone:commentTask", args("runnerId" to JsonPrimitive(runnerId), "taskId" to JsonPrimitive(taskId), "body" to JsonPrimitive(body)))
     }
 
     /** Ticks a task off or opens it again from the rev shown: the new rev, or null when it changed elsewhere since. */
     suspend fun setTaskState(runnerId: String, taskId: String, rev: Int, done: Boolean): Int? = newRev(
-        transport.mutation(
+        write(
             "phone:setTaskState",
             args("runnerId" to JsonPrimitive(runnerId), "taskId" to JsonPrimitive(taskId), "rev" to JsonPrimitive(rev), "state" to JsonPrimitive(if (done) "done" else "todo")),
         ),
@@ -463,7 +491,7 @@ class PhoneBackend(
 
     /** Changes a task's fields from the rev shown (backend API 155): the new rev, or null when it changed elsewhere since. */
     suspend fun updateTask(runnerId: String, taskId: String, rev: Int, edits: List<TaskEdit>): Int? = newRev(
-        transport.mutation(
+        write(
             "phone:updateTask",
             args("runnerId" to JsonPrimitive(runnerId), "taskId" to JsonPrimitive(taskId), "rev" to JsonPrimitive(rev), "patch" to TaskEdits.getPatch(edits)),
         ),
@@ -487,10 +515,17 @@ class PhoneBackend(
         for ((name, value) in listOf("details" to task.details, "list" to task.list, "priority" to task.priority, "due" to task.due, "kind" to task.kind)) {
             value?.let { a += name to JsonPrimitive(it) }
         }
-        return PhoneTask.read(parseJson(transport.mutation("phone:createTask", args(*a.toTypedArray()))) as? JsonObject ?: throw TransportError.Server("Couldn't read the server's answer"))
+        return PhoneTask.read(parseJson(write("phone:createTask", args(*a.toTypedArray()))) as? JsonObject ?: throw TransportError.Server("Couldn't read the server's answer"))
     }
 
     companion object {
+        /**
+         * How long a change waits for a connection: a blip, or the app just back
+         * on screen. The Convex client can take more than five seconds to be back
+         * after a gap of three. Under PendingCommand.DEADLINE_MS, with time to go.
+         */
+        private const val BLIP_MS = 15_000L
+
         /**
          * Uncached HTTP `POST <deploymentUrl>/api/query` directly to Convex,
          * bypassing `MobileConvexClient`'s local subscription cache so liveness

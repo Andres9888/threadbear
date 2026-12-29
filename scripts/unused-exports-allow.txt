@@ -23,5 +23,6 @@ runner/src/command-intake.ts:COMMAND_INTAKE_STATES  # the machine's states and a
 runner/src/main.ts:REPORTS_LISTENING  # a launcher installed before 27 Oct 2026 reads it off whichever release it starts, to know the runner calls its listening() hook
 runner/src/relay-overrides.ts:OVERRIDE_MOVES  # the machine's states and allowed moves written down as data on purpose, for people to read (new, 65bfa79d6): nothing reads it yet
 runner/src/relay-overrides.ts:OVERRIDE_STATES  # the machine's states and allowed moves written down as data on purpose, for people to read (new, 65bfa79d6): nothing reads it yet
+runner/src/updates/codex-integrity.ts:startJob  # worker-end.test.ts imports it in the script it runs
 runner/src/worktree-runtime.ts:WORKTREE_OP_MOVES  # the machine's states and allowed moves written down as data on purpose, for people to read (new, 991e8b666): nothing reads it yet
 runner/src/worktree-runtime.ts:WORKTREE_OP_STATES  # the machine's states and allowed moves written down as data on purpose, for people to read (new, 991e8b666): nothing reads it yet

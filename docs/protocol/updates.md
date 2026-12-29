@@ -808,7 +808,10 @@ check it was running (13 Nov: a dozen threads were told theirs looked
 stuck, and nothing landed for 35 minutes). That's asked at every look
 rather than kept: once the landing has gone, what's left is judged as
 usual, and the three hours count from the first landing seen under the
-job. Any other quiet job of the thread's (a loop polling the landing's
+job. A run on a check host (`bash …/scripts/check-remote.sh`, which
+`./check.sh` starts, or `bash …/desktop/scripts/remote.sh`) counts as a
+landing in all of this: it waits its turn there just as silently. Any
+other quiet job of the thread's (a loop polling the landing's
 log, a sub-agent waiting on its own `tb land`) is left alone while that
 landing is within its three hours too: nothing ties the two together, and
 the agent was told once per copy of a sub-agent's repeated wait loop, so
@@ -822,6 +825,35 @@ description), how long it has run and what's running in it, asking
 the agent to stop any that are stuck and to ask Mike if it can't tell.
 Jobs it has been told about are kept in `stuck-jobs.json` in the data
 dir for a day, so a runner restart doesn't tell it again.
+
+### What a background job is doing
+
+A row under Running that said "1 job" read the same for a job at work,
+one queueing for a build machine and one that had hung. So every 30
+seconds the runner looks at the jobs of each thread whose turn is over
+(`job-state.ts`, with the same look at the Mac as stuck jobs above) and
+sets each `BackgroundTask`'s `state`:
+
+- `queued`: the newest thing it wrote is one of the lines our scripts
+  print while they wait (`heavy`, `remote.sh` and its locks, `tb land`), or
+  the landing queue says its landing hasn't had its turn. A line that
+  should have been repeated by now is over, as some scripts say nothing
+  when their turn comes. `since` is when it joined the line.
+- `working`: it has written output or used the CPU. `since` is when it
+  started, or got its turn.
+- `quiet`: 30 minutes of neither, where the runner could have seen
+  either. `since` is when it was last seen doing something. Never said
+  of output that goes through a pipe, which can be held back, a landing,
+  a monitor, a wait for Mike in BrowserBear, or a job waiting on another
+  machine (ssh, `remote.sh`, `check-remote.sh`, `heavy`), whose queue and
+  work this one can't see: without a line to read, that has no state.
+
+Anything else has no `state` and clients say "1 job", as before: a guess
+here would send someone to stop a job that's fine. Codex and Windows
+have none. The thread's update goes out only when a state changes, and
+clients count the minutes. What a job wrote and its command stay on the
+runner. This only tells; the message to the agent about a stuck job is the
+section above.
 
 ### Background wait loops
 
@@ -851,7 +883,18 @@ something outside the CLI (CI, a deploy, another thread, a time) it waits
 with `schedule_message` on a cron (a one-off whose check prints nothing is
 done for good, which would drop the wait) and a `check` that prints once
 it's ready, then ends its turn with `snooze`, so the thread hibernates and
-the check wakes it. A
+the check wakes it.
+
+Since 27 Dec 2026 a call that watches one of the session's own running
+background jobs is refused in the foreground as well, with or without the mark
+below (`pollsOwnJob`): one that names the job's id (its output file has it) or
+a file the job's command writes (`outputFiles`, whole paths only), and loops with a sleep of 5
+seconds or more or sleeps 20 or more. The CLI starts a turn when the job ends,
+so the reason (`OWN_JOB_REASON`) says to end the turn with needs "nothing" and
+no `snooze`. The jobs are the CLI's own list (`background_tasks_changed`). One
+look without a sleep goes through, as do a quick poll (a server coming up), a
+command carrying `# job stays up` (a server whose end won't come) and a
+sub-agent's call, as it has no turn to end. A
 short wait it will use within its turn (a server starting) goes through
 when the command carries `# short wait`. Codex's shell has no hook to
 refuse a call with, so Codex threads are left to the stuck-job check.
@@ -972,6 +1015,34 @@ The prompt itself is about the runner: macOS blames the LaunchAgent's
 program, `Threadbear Runner.app`, for everything under it, CLI included, so
 answering once holds across CLI updates. Full Disk Access for that app stops
 the folder prompts altogether, which a Mac nobody sits at needs.
+
+### Runaway memory
+
+An experiment (`runawayMemory`), off by default.
+
+A program a thread starts can ask for more memory than the Mac has. macOS
+squeezes it, so nothing looks wrong until the squeezed memory reaches its own
+limit (about 409 GB on a 48 GB Mac), when macOS says the system has run out of
+application memory and starts ending other programs. On 24 and 25 December 2026
+that happened seven times on one Mac, each time from a single `node` holding 376
+to 396 GB. The one caught in the act was a failed `assert.equal` on a page
+element: Node's description of the difference takes memory by the square of its
+length, outside the heap limit that would have stopped it.
+
+So on a Mac with the experiment on, every 15 seconds the runner
+(runaway-memory.ts) lists what runs under its threads' CLIs. A program with 1 GB
+or more in RAM is measured with macOS's `top`, which counts squeezed and swapped
+memory too. One using more than the Mac's whole memory is ended (SIGKILL), only
+that process, and its thread gets a message with its name (not its arguments,
+which can hold a secret), how much it used and the usual cause. Measuring takes
+seconds, so it's ended only if the experiment is still on and it's still the same
+program (by start time), still with 1 GB or more in RAM, under the CLI of a thread
+that's neither archived nor hibernating. While a card waits on the user, the
+message goes after the turn. The CLI itself is never ended, unless a wrapper script
+that stays running starts it (`claudePath`), as then the wrapper is the one the
+runner knows. Not found: a program whose own parent has exited, and one
+macOS has squeezed below 1 GB in RAM. The switch is read at each look, so it
+needs no restart.
 
 ### A dialog on a Mac's screen
 

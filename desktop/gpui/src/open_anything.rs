@@ -10,6 +10,12 @@
 // main window rather than a window of its own, over the web panels' pages,
 // which go out of sight while it's up (`web_panels::sweeper`).
 //
+// It has a tab for each kind of thing and lists one at a time: ← and → change
+// tab, ↑ and ↓ stay in it, and it opens on Threads (Mike, 28 Dec 2026: "more
+// often than not I'm looking for a thread, not a panel"). Which tab shows as
+// he types is `rules::tab_for`. One list with threads first, and two columns,
+// were passed over.
+//
 // The box is a view of its own (`AnythingBox`) so a letter typed redraws
 // only the box: when it was part of the app's own view, every letter told
 // the whole app it had changed, and the threads list, the transcript and the
@@ -22,8 +28,8 @@
 //
 // A thread can also be described in a sentence, and the runner's small
 // model says which it is (`ask.threads`; the rules are
-// threadbear_core::ask_box). The librarian's group is always the box's last,
-// so none of the box's own rows move when it comes or changes. All that's
+// threadbear_core::ask_box). The librarian's group is always the last under
+// Threads, so none of the box's own rows move when it comes or changes. All that's
 // here is the pause before a sentence is asked, the request, and the rows.
 use crate::app::Threadbear;
 use crate::call;
@@ -34,7 +40,8 @@ use crate::style::{self, size};
 use crate::tips::Tip as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp,
+    Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft, MoveRight,
+    MoveUp,
 };
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
@@ -60,6 +67,10 @@ const WIDTH: f32 = 580.;
 const TOP_SHARE: f32 = 0.17;
 const ROW_HEIGHT: f32 = 28.;
 const CORNER: f32 = 12.;
+/// The tabs' row, and the list under them: always this many rows tall where
+/// the window has room, so the box doesn't jump as the tab changes.
+const TABS_HEIGHT: f32 = 40.;
+const ROWS_TALL: f32 = 13.;
 
 /// The box while it's up, as the app keeps it.
 pub(crate) struct OpenAnything {
@@ -88,9 +99,15 @@ pub(crate) struct AnythingBox {
     matched_catalog: Arc<Catalog>,
     /// Recent as it was when the box opened: opening anything closes it.
     recent: Arc<Vec<String>>,
-    /// Everything listed: the box's own matches, then the librarian's group
-    /// when it has one (`ask::listed`).
+    /// The tab showing, and whether Mike went to it himself (← → or a
+    /// click): then it stays as he types.
+    tab: Kind,
+    tab_by_hand: bool,
+    /// What the tab lists, with the librarian's group last under Threads.
     groups: Arc<Vec<Group>>,
+    /// Every tab's, then the librarian's group when it has one
+    /// (`ask::listed`).
+    all: Arc<Vec<Group>>,
     /// The box's own matches, without the librarian's.
     own: Arc<Vec<Group>>,
     /// The words `groups` are for; the box may hold newer ones for a moment.
@@ -127,9 +144,9 @@ impl AnythingBox {
             }
         });
         let app_changed = cx.observe(app, |this, _, cx| this.app_changed(cx));
-        let groups = Arc::new(catalog.groups("", &recent));
+        let own = Arc::new(catalog.groups("", &recent));
         let catalog = Arc::new(catalog);
-        let this = Self {
+        let mut this = Self {
             app: app.downgrade(),
             input,
             selected: None,
@@ -139,8 +156,11 @@ impl AnythingBox {
             matched_catalog: catalog.clone(),
             catalog,
             recent: Arc::new(recent),
-            groups: groups.clone(),
-            own: groups,
+            tab: Kind::Thread,
+            tab_by_hand: false,
+            groups: Arc::default(),
+            all: Arc::default(),
+            own,
             matched: String::new(),
             searching: None,
             rebuilding: None,
@@ -151,6 +171,7 @@ impl AnythingBox {
             _typing: typing,
             _app_changed: app_changed,
         };
+        this.list(true);
         // The box is up: the runner starts the model's process now, so a
         // question skips its start-up.
         this.warm(cx);
@@ -167,8 +188,11 @@ impl AnythingBox {
     fn typed(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.effort = review::Effort::default();
-        self.scroll.set_offset(Default::default());
-        self.scroll.scroll_to_item(0);
+        self.scroll_to_top();
+        // Cleared, the box is as it opened.
+        if self.query(cx).trim().is_empty() {
+            self.tab_by_hand = false;
+        }
         // A question for the words before is dropped. The librarian's rows
         // stay as they read until the matches for these say what they need
         // (`show`), as the box's own do: gone meanwhile, they blinked on
@@ -213,14 +237,58 @@ impl AnythingBox {
         self.matched_catalog = self.catalog.clone();
         self.own = Arc::new(groups);
         let start = self.asking.matched(&query, &self.own);
+        let new_words = query != self.matched;
         self.matched = query;
-        self.list();
+        self.list(new_words);
         self.start(start, cx);
     }
 
-    /// The list as it reads now: the box's own matches, then the librarian's.
-    fn list(&mut self) {
-        self.groups = Arc::new(ask::listed(&self.own, self.asking.group(&self.catalog)));
+    /// The tabs and the list as they read now. For the same words the tab
+    /// stays put (a thread that starts meanwhile, the librarian's answer).
+    fn list(&mut self, new_words: bool) {
+        self.all = Arc::new(ask::listed(&self.own, self.asking.group(&self.catalog)));
+        let keep = (self.tab_by_hand || !new_words).then_some(self.tab);
+        let tab = rules::tab_for(&self.all, keep, self.asking.answering());
+        // Out of matches, the tab he went to lets go.
+        self.tab_by_hand &= tab == self.tab;
+        self.tab = tab;
+        self.list_tab();
+    }
+
+    fn list_tab(&mut self) {
+        self.groups = Arc::new(
+            self.all
+                .iter()
+                .filter(|g| rules::in_tab(g, self.tab))
+                .cloned()
+                .collect(),
+        );
+    }
+
+    /// A tab gone to: its first row (or the one named for the words) is the
+    /// pick, and it stays the tab while anything in it matches.
+    fn go_to_tab(&mut self, tab: Kind, cx: &mut Context<Self>) {
+        self.tab_by_hand = true;
+        if tab != self.tab {
+            self.effort.tabs += 1;
+            self.tab = tab;
+            self.selected = None;
+            self.list_tab();
+            self.scroll_to_top();
+        }
+        cx.notify();
+    }
+
+    /// ← and →.
+    fn turn(&mut self, right: bool, cx: &mut Context<Self>) {
+        // The tabs for what's in the box now, if the search hasn't caught up.
+        self.groups_now(cx);
+        self.go_to_tab(rules::next_tab(&self.all, self.tab, right), cx);
+    }
+
+    fn scroll_to_top(&self) {
+        self.scroll.set_offset(Default::default());
+        self.scroll.scroll_to_item(0);
     }
 
     /// The matches for what's in the box now, worked out here if the
@@ -297,10 +365,13 @@ impl AnythingBox {
     }
 
     /// The librarian's row was used (Tab, Return or a click): the pick goes
-    /// to it, where the answer will come.
+    /// to it, where the answer will come. Tab asks from any tab, so Threads
+    /// shows, where the row is.
     fn asked(&mut self, start: Start, cx: &mut Context<Self>) {
+        self.tab = Kind::Thread;
+        self.tab_by_hand = false;
+        self.list(false);
         self.selected = Some(ask::ASK_KEY.to_owned());
-        self.list();
         if let Some(index) = row_index(&self.groups, self.selected.as_deref()) {
             self.scroll.scroll_to_item(index);
         }
@@ -325,7 +396,7 @@ impl AnythingBox {
                     .await;
                 let go = this.update(cx, |this, cx| {
                     let go = this.asking.paused(&text);
-                    this.list();
+                    this.list(false);
                     cx.notify();
                     go
                 });
@@ -369,7 +440,7 @@ impl AnythingBox {
             }
             Arrived::Shown { open } => open,
         };
-        self.list();
+        self.list(false);
         self.selected = ask::pick_after(&before, self.selected.as_deref(), &self.groups);
         if let Some(index) = row_index(&self.groups, self.selected.as_deref()) {
             self.scroll.scroll_to_item(index);
@@ -405,7 +476,7 @@ impl AnythingBox {
     /// hello.
     fn librarian_off(&mut self, cx: &mut Context<Self>) {
         self.asking.turn_off();
-        self.list();
+        self.list(false);
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |t, _| t.anything_ask_off = true);
         }
@@ -641,7 +712,6 @@ impl Threadbear {
         let command = match page {
             Page::Inbox => Command::ShowInbox,
             Page::Tasks => {
-                self.reveal_ready_tasks();
                 return self.show_activity_page(shell::SidebarMode::Tasks, window, cx);
             }
             Page::Scheduled => Command::ShowScheduled,
@@ -797,7 +867,8 @@ impl Render for AnythingBox {
         let width = WIDTH.min(window_w - 48.).max(280.);
         let top = (window_h * TOP_SHARE).clamp(24., 140.);
         // The list scrolls past what fits above the window's bottom edge.
-        let list_max = (window_h - top - 48. - 56. - 40.).max(ROW_HEIGHT * 3.);
+        let list_max = (window_h - top - 48. - 56. - 40. - TABS_HEIGHT).max(ROW_HEIGHT * 3.);
+        let list_height = list_max.min((ROW_HEIGHT + 4.) * ROWS_TALL + 6.);
         let hairline = style::hairline(cx);
         // Spelled out, as the picture viewer's backdrop is: `black().opacity()`
         // came out clear here.
@@ -824,6 +895,15 @@ impl Render for AnythingBox {
                 this.step(true, cx);
                 cx.stop_propagation();
             }))
+            // ⌥, ⌘ and ⇧ with them are other actions, still the field's own.
+            .capture_action(cx.listener(|this, _: &MoveLeft, _, cx| {
+                this.turn(false, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &MoveRight, _, cx| {
+                this.turn(true, cx);
+                cx.stop_propagation();
+            }))
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 this.enter(action.secondary, window, cx);
                 cx.stop_propagation();
@@ -846,7 +926,15 @@ impl Render for AnythingBox {
                     .text_size(px(size::BODY + 1.)),
             );
 
-        let list = self.render_list(&catalog, &groups, picked.as_deref(), &scroll, list_max, cx);
+        let tabs = self.render_tabs(cx);
+        let list = self.render_list(
+            &catalog,
+            &groups,
+            picked.as_deref(),
+            &scroll,
+            list_height,
+            cx,
+        );
         let footer = h_flex()
             .flex_none()
             .gap(px(18.))
@@ -856,6 +944,12 @@ impl Render for AnythingBox {
             .border_color(hairline)
             .text_size(px(size::DETAIL))
             .text_color(style::secondary_text(cx))
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .child(key_cap("←", cx))
+                    .child(key_note("→", "category", cx)),
+            )
             .child(key_note("↵", "open", cx))
             .child(key_note("⌘↵", "open beside", cx))
             .child(key_note("esc", "close", cx));
@@ -872,6 +966,7 @@ impl Render for AnythingBox {
             // A press inside isn't one outside.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(query_row)
+            .child(tabs)
             .child(list)
             .child(footer);
         // Anchored at the window's corner, as the picture viewer's
@@ -909,17 +1004,102 @@ impl Render for AnythingBox {
 }
 
 impl AnythingBox {
+    /// A tab for each kind of thing, with its icon and, once something's
+    /// typed, how many matched. One with nothing in it is dim and can't be
+    /// gone to.
+    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let typed = !self.matched.trim().is_empty();
+        let (on_fill, hover) = (
+            style::primary_opacity(cx, 0.13),
+            style::primary_opacity(cx, 0.05),
+        );
+        let (text, secondary, faint) = (
+            cx.theme().foreground,
+            style::secondary_text(cx),
+            style::faint_text(cx),
+        );
+        h_flex()
+            .flex_none()
+            .flex_wrap()
+            .gap(px(2.))
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(4.))
+            .children(rules::TABS.into_iter().map(|kind| {
+                let on = kind == self.tab;
+                let any = self.all.iter().any(|g| rules::in_tab(g, kind));
+                let count = self
+                    .own
+                    .iter()
+                    .find(|g| g.kind == kind)
+                    .map_or_else(|| "0".to_owned(), Group::count);
+                let name = kind.group();
+                let colour = if on {
+                    text
+                } else if any {
+                    secondary
+                } else {
+                    faint
+                };
+                h_flex()
+                    .id(SharedString::from(format!("anything-tab-{name}")))
+                    .test_support()
+                    .role(Role::Tab)
+                    .aria_selected(on)
+                    .aria_label(SharedString::from(format!("{name}, {count}")))
+                    .flex_none()
+                    .h(px(TABS_HEIGHT - 12.))
+                    .px(px(9.))
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .text_size(px(size::LABEL))
+                    .text_color(colour)
+                    .when(on, |s| s.bg(on_fill))
+                    .when(any && !on, |s| {
+                        s.cursor_pointer().hover(move |s| s.bg(hover))
+                    })
+                    .tip(if any {
+                        format!("{name} (← and → change category)")
+                    } else if typed {
+                        format!("Nothing in {name} matches")
+                    } else {
+                        format!("Nothing in {name} yet")
+                    })
+                    .when(any, |s| {
+                        s.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.go_to_tab(kind, cx);
+                        }))
+                    })
+                    .child(
+                        icons::symbol(kind.symbol())
+                            .with_size(px(14.))
+                            .text_color(colour),
+                    )
+                    .child(name)
+                    .when(typed, |s| {
+                        s.child(
+                            div()
+                                .text_size(px(size::DETAIL))
+                                .text_color(faint)
+                                .child(count),
+                        )
+                    })
+            }))
+            .into_any_element()
+    }
+
     fn render_list(
         &mut self,
         catalog: &Catalog,
         groups: &[Group],
         picked: Option<&str>,
         scroll: &ScrollHandle,
-        max: f32,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if groups.is_empty() {
             return div()
+                .h(px(height))
                 .px(px(16.))
                 .py(px(14.))
                 .text_size(px(size::LABEL))
@@ -927,21 +1107,24 @@ impl AnythingBox {
                 .child("Nothing by that name. Try fewer letters.")
                 .into_any_element();
         }
-        // Headings and rows are the list's children in turn, so a row's place
-        // among them is what the scroll handle goes to (`row_index`).
+        // The librarian's heading (the tab says what the rest are) and the
+        // rows are the list's children in turn, so a row's place among them
+        // is what the scroll handle goes to (`row_index`).
         let mut children: Vec<AnyElement> = Vec::new();
         for group in groups {
-            children.push(
-                div()
-                    .px(px(16.))
-                    .pt(px(10.))
-                    .pb(px(4.))
-                    .text_size(px(size::DETAIL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::secondary_text(cx))
-                    .child(group.title)
-                    .into_any_element(),
-            );
+            if has_heading(group) {
+                children.push(
+                    div()
+                        .px(px(16.))
+                        .pt(px(10.))
+                        .pb(px(4.))
+                        .text_size(px(size::DETAIL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(style::secondary_text(cx))
+                        .child(group.title())
+                        .into_any_element(),
+                );
+            }
             for item in &group.items {
                 let on = picked == Some(item.key.as_str());
                 children.push(if item.kind == Kind::Ask {
@@ -972,7 +1155,7 @@ impl AnythingBox {
         div()
             .id("anything-list")
             .flex_none()
-            .max_h(px(max))
+            .h(px(height))
             .pb(px(6.))
             .overflow_y_scroll()
             .track_scroll(scroll)
@@ -1212,10 +1395,12 @@ impl Threadbear {
         json!({
             "query": b.query(cx),
             "matched": b.matched,
-            "groups": b.groups.iter().map(|g| json!({ "title": g.title, "items": g.items.iter().map(line).collect::<Vec<_>>(), "note": g.note })).collect::<Vec<_>>(),
+            // Every tab's, whichever is showing; `tab` is that one.
+            "tab": b.tab.group(),
+            "groups": b.all.iter().map(|g| json!({ "title": g.title(), "showing": rules::in_tab(g, b.tab), "items": g.items.iter().map(line).collect::<Vec<_>>(), "note": g.note })).collect::<Vec<_>>(),
             // The threads Mike didn't start, with the symbol in each one's
             // icon and what hovering it says.
-            "startedBy": b.groups.iter().flat_map(|g| g.items.iter().filter_map(|i| i.byline.as_ref().map(|by| json!({ "group": g.title, "title": i.title, "symbol": by.symbol, "tip": row_tip(i) })))).collect::<Vec<_>>(),
+            "startedBy": b.all.iter().flat_map(|g| g.items.iter().filter_map(|i| i.byline.as_ref().map(|by| json!({ "group": g.title(), "title": i.title, "symbol": by.symbol, "tip": row_tip(i) })))).collect::<Vec<_>>(),
             "picked": picked.map(|i| i.title.clone()),
             "pickedFound": picked.is_some_and(|i| i.found()),
             "recent": self.anything_recent,
@@ -1230,7 +1415,7 @@ impl Threadbear {
                     ask::State::Found(_) => "found",
                     ask::State::Failed(_) => "failed",
                 },
-                "found": rules::flat(&b.groups).into_iter().filter(|i| i.found()).map(|i| json!({ "title": i.title, "detail": i.detail, "brief": i.brief, "sure": !i.maybe })).collect::<Vec<_>>(),
+                "found": rules::flat(&b.all).into_iter().filter(|i| i.found()).map(|i| json!({ "title": i.title, "detail": i.detail, "brief": i.brief, "sure": !i.maybe })).collect::<Vec<_>>(),
             },
         })
     }
@@ -1291,12 +1476,17 @@ fn plain_tip(item: &Item) -> String {
     }
 }
 
+/// The librarian's rows say whose they are; the tab names the others.
+fn has_heading(group: &Group) -> bool {
+    group.kind == Kind::Ask
+}
+
 /// The child index of the picked row among the list's headings and rows.
 fn row_index(groups: &[Group], selected: Option<&str>) -> Option<usize> {
     let key = rules::picked(groups, selected)?.key.clone();
     let mut index = 0;
     for group in groups {
-        index += 1;
+        index += usize::from(has_heading(group));
         for item in &group.items {
             if item.key == key {
                 return Some(index);
@@ -1361,11 +1551,15 @@ pub(crate) fn automation(
             .map(|o| o.view.clone())
             .ok_or("the box isn't up")?;
         let item = view.update(cx, |b, cx| {
-            let groups = b.groups_now(cx);
-            rules::flat(&groups)
-                .into_iter()
-                .find(|i| i.title == title)
-                .cloned()
+            b.groups_now(cx);
+            // In whichever tab it is, going there first as a person would.
+            let (tab, item) = b.all.iter().find_map(|g| {
+                let item = g.items.iter().find(|i| i.title == title)?;
+                let tab = rules::TABS.into_iter().find(|k| rules::in_tab(g, *k))?;
+                Some((tab, item.clone()))
+            })?;
+            b.go_to_tab(tab, cx);
+            Some(item)
         });
         let item = item.ok_or_else(|| format!("nothing called {title:?} in the box"))?;
         let beside = cmd["beside"].as_bool().unwrap_or(false);

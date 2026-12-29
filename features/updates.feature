@@ -315,6 +315,15 @@ Feature: The Updates panel
     Then the view isn't at the bottom
     And what I was reading is still on screen
 
+  @system.selfupdate @long-thread
+  Scenario: Back from restarting onto the next version, work I'd opened and was reading is open again
+    When I open the thread "A very long thread"
+    And I open the work around call "c230" and read from there
+    And I open the thread "Add dark mode to the dashboard"
+    And the app comes back from restarting onto its next version with "A very long thread" open
+    Then nothing older has been read
+    And what I was reading is still on screen
+
   # The new build starts under the old window, shows the same thread in the
   # same place and takes over, so the window never goes (handover.rs). A
   # scripted app never restarts itself and the two windows are two apps, so

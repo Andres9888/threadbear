@@ -1,8 +1,8 @@
 // Unified Desktop-faithful transcript renderer, shared by private threads
 // (App.tsx) and public shared threads (share.tsx) so both always match the
 // Mac app's look (desktop/gpui/src/rows.rs).
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
-import { EditedDrafts, MessageText, Pictures, PlanCard, picturesByRow, ToolRun, Worked, type PageMessage, type Picture } from './messages';
+import { Fragment, useContext, useMemo, useState, type ReactNode } from 'react';
+import { EditedDrafts, MessageText, Pictures, PicturesHidden, PlanCard, picturesByRow, PrivatePicture, ToolRun, Worked, type PageMessage, type Picture } from './messages';
 import { splitEdited } from './draft';
 import { foldedMessage } from './folded-message';
 import { FoldedLine } from './folded-line';
@@ -72,6 +72,7 @@ export function TranscriptRows({
   showTurnDurations = false,
   turnAnchors = false,
 }: TranscriptRowsProps) {
+  const picturesHidden = useContext(PicturesHidden);
   const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
   const [showed, setShowed] = useState<number>();
   if (showSeq !== showed) {
@@ -289,6 +290,13 @@ export function TranscriptRows({
               </div>
             )}
             <Pictures items={[...rowPics, ...pasted.unplaced]} />
+            {picturesHidden && m.pictures ? (
+              <div className="pictures">
+                {Array.from({ length: Math.min(m.pictures, 20) }, (_, i) => (
+                  <PrivatePicture key={i} />
+                ))}
+              </div>
+            ) : null}
           </div>
         </Fragment>
       );

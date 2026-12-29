@@ -16,7 +16,7 @@ import type { ImageRef, PermissionMode, ThreadSummary } from './protocol.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { changedFiles, repoTop } from './move-git.ts';
 import { untrustedGit } from './safe-git.ts';
-import { repoOf, type Repo } from './virtual-runners.ts';
+import { repoOf, type Repo } from './clone-repo.ts';
 
 type Login = { provider: string; email: string; title: string };
 /** One queued message as Cloud is given it, under the id it has here, still held to what it was here. */
@@ -319,7 +319,7 @@ function noLogin(logins: Login[], shared: { state: string; message?: string }): 
 export async function repoForCloud(cwd: string): Promise<{ repo?: Repo; note?: string }> {
   const top = await repoTop(cwd);
   if (!top) return { note: "The folder on your Mac isn't in a git repo, so this started in Cloud's work folder, without its files." };
-  const repo = await repoOf(cwd, 'Cloud');
+  const repo = await repoOf(cwd);
   const ahead = await untrustedGit(top, ['rev-list', '--count', `refs/remotes/origin/${repo.baseBranch}..HEAD`]);
   const unpushed = (await changedFiles(top, 1)).length > 0 || (ahead.ok && Number(ahead.stdout.trim()) > 0);
   return { repo, ...(unpushed ? { note: "Changes on your Mac that aren't pushed stayed there." } : {}) };

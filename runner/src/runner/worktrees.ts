@@ -8,8 +8,9 @@ import type { Action, EventBody } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { threadBinDir, threadEnv } from '../restart.ts';
-import { cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, type MadeWorktree, previewFormatChanges, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
+import { cleanUpWorktree, clearBuildCaches, git, inPatchFolder, isCheckoutOf, landCheckRoot, mainCheckoutOf, makeWorktree, type MadeWorktree, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
 import { untrustedGit } from '../safe-git.ts';
+import { cardName, cardText, lookAtLanding, lookLimit } from '../land-card.ts';
 import { isMainVouched } from '../main-vouch.ts';
 import { landRefusal } from '../follow-origin.ts';
 import { atomicWriteFileSync, isDirectory } from '../fsutil.ts';
@@ -346,10 +347,13 @@ export const worktreesPart = {
   async tearDownWorktree(this: Runner, st: ThreadState, deleted: boolean, stillOurs: () => boolean): Promise<void> {
     const { rec } = st;
     const w = rec.worktree;
-    if (!w || w.removedAt || w.tornDownAt) return;
+    if (!w || w.removedAt) return;
     // Only in the thread's own checkout: a slot folder can be another
     // thread's by now (THREADBEAR-16), and its teardown isn't ours to run.
     if (!(await stillCheckedOut(w)) || !stillOurs()) return;
+    // A plugin's server there would go on writing in a folder being cleaned up.
+    await this.pluginPanels?.endServersIn(w.path).catch((e: unknown) => this.log.warn("couldn't end a plugin's server in a worktree", { path: w.path, error: String(e) }));
+    if (w.tornDownAt || !stillOurs()) return;
     const say = (text: string) => {
       if (deleted) this.notice('info', `"${rec.title}" was deleted, but ${text}`);
       else if (!st.rt.deleted) {
@@ -754,15 +758,22 @@ export const worktreesPart = {
     }
 
     const short = params.commit.slice(0, 9);
-    const gitText = async (args: string[]): Promise<string | undefined> => {
-      const r = await untrustedGit(w.path, args);
+    const gitText = async (dir: string, args: string[], stop?: AbortSignal): Promise<string | undefined> => {
+      const r = await untrustedGit(dir, args, { signal: stop });
       return r.ok ? r.stdout.trim() : undefined;
     };
-    const verifyCleanHead = async (): Promise<string | undefined> => {
+    // Main as the main checkout the runner has on record says: the worktree's
+    // own .git is the thread's to change, and one naming another repo could
+    // call a commit landed that isn't.
+    const mainNow = (stop?: AbortSignal) => gitText(w.mainCheckout, ['rev-parse', '--verify', 'refs/heads/main'], stop);
+    // All that's asked of the worktree itself: the card's words come from
+    // lookAtLanding.
+    const verifyCleanHead = async (stop?: AbortSignal): Promise<string | undefined> => {
+      if (!(await isCheckoutOf(w.path, w.mainCheckout, stop))) return `its folder isn't a worktree of ${w.mainCheckout}`;
       const [branchNow, headNow, statusNow] = await Promise.all([
-        gitText(['rev-parse', '--abbrev-ref', 'HEAD']),
-        gitText(['rev-parse', 'HEAD']),
-        gitText(['status', '--porcelain', '--untracked-files=all']),
+        gitText(w.path, ['rev-parse', '--abbrev-ref', 'HEAD'], stop),
+        gitText(w.path, ['rev-parse', 'HEAD'], stop),
+        gitText(w.path, ['status', '--porcelain', '--untracked-files=all'], stop),
       ]);
       if (branchNow === w.branch && headNow === params.commit && statusNow === '') return undefined;
       return `expected clean ${w.branch} at ${short}, found ${branchNow ?? '?'} at ${headNow?.slice(0, 9) ?? '?'}${statusNow ? ' with uncommitted changes' : statusNow === undefined ? ' (unreadable status)' : ''}`;
@@ -787,27 +798,45 @@ export const worktreesPart = {
       return sub ? path.join(w.mainCheckout, sub) : w.mainCheckout;
     };
 
+    let command: string;
+    let env: NodeJS.ProcessEnv;
+    // Held from the first look until the landing counts as running, so a
+    // second request never gets in between.
     st.rt.landApprovalPending = true;
     try {
-      const beforeMismatch = await verifyCleanHead();
-      if (beforeMismatch) {
-        return { ok: false, exitCode: 1, text: `The worktree is not ready to land (${beforeMismatch}), so nothing ran. Run tb land again.` };
+      // One limit for the whole look, and it stops with the tb that asked.
+      const limit = AbortSignal.timeout(lookLimit.ms);
+      const stop = signal ? AbortSignal.any([signal, limit]) : limit;
+      const refuse = (text: string) => ({
+        ok: false,
+        exitCode: 1,
+        text: signal?.aborted ? 'The tb land that asked was stopped, so nothing ran.'
+          : limit.aborted ? `Looking at what landing ${short} would do took longer than ${Math.max(1, Math.round(lookLimit.ms / 60_000))} min, so it was stopped and nothing ran.`
+            : text,
+      });
+      const beforeMismatch = await verifyCleanHead(stop);
+      if (beforeMismatch) return refuse(`The worktree is not ready to land (${beforeMismatch}), so nothing ran. Run tb land again.`);
+      const mainSha = await mainNow(stop);
+      if (!mainSha) return refuse(`Couldn't read main in ${w.mainCheckout}, so nothing ran.`);
+      const looked = await lookAtLanding({ mainCheckout: w.mainCheckout, copies: landCheckRoot(this.cfg.home), base: mainSha, commit: params.commit, signal: stop });
+      if (!looked.ok) {
+        // Nothing went wrong when the tb that asked was stopped.
+        if (!signal?.aborted) this.log.warn("couldn't read a branch for its landing card", { threadId, commit: params.commit, error: looked.error, detail: looked.detail });
+        return refuse(`Couldn't read what landing ${short} on main would do (${looked.error}), so nothing ran.`);
       }
-      const [mainSha, countStr, logLines, changedDiff] = await Promise.all([
-        gitText(['rev-parse', '--verify', 'refs/heads/main']),
-        gitText(['rev-list', '--count', `refs/heads/main..${params.commit}`]),
-        gitText(['log', '--oneline', '-n', '10', `refs/heads/main..${params.commit}`]),
-        untrustedGit(w.path, ['diff', '-z', '--no-renames', '--name-only', `refs/heads/main...${params.commit}`]),
-      ]);
-      if (!mainSha || countStr === undefined || !changedDiff.ok) {
-        return { ok: false, exitCode: 1, text: `Couldn't read commits ahead of main in ${w.path}, so nothing ran.` };
-      }
-      if (countStr === '0') {
+      // The look takes a few seconds on a big repo: what's said next is only
+      // so if neither has moved in them.
+      const movedMeanwhile = await verifyCleanHead(stop);
+      if (movedMeanwhile) return refuse(`The worktree changed while it was being looked at (${movedMeanwhile}), so nothing ran. Run tb land again.`);
+      const mainThen = await mainNow(stop);
+      if (mainThen !== mainSha) return refuse(`main moved while ${short} was being looked at (from ${mainSha.slice(0, 9)} to ${mainThen?.slice(0, 9) ?? '?'}), so nothing ran. Run tb land again.`);
+      const { commits: subjects, files: changedFiles, mainFiles: mainChangedFiles, crosses, format: fc } = looked.look;
+      const ahead = looked.look.ahead.length;
+      if (ahead === 0) {
         return { ok: true, exitCode: 0, text: `${w.branch} has nothing ahead of main.` };
       }
       approvedMainSha = mainSha;
-      const changedFiles = changedDiff.stdout.split('\0').filter(Boolean);
-      const patchFiles = changedFiles.filter((f) => /(^|\/)\.threadbear(\/|$)/i.test(f));
+      const patchFiles = changedFiles.filter(inPatchFolder);
       if (patchFiles.length) {
         return {
           ok: false,
@@ -830,10 +859,6 @@ export const worktreesPart = {
         resolvedCheckFrom = worktreePatchSubdir();
       }
       let formatDetails: string[] | undefined;
-      const fc = await previewFormatChanges(w.path, mainSha, params.commit);
-      if (!fc) {
-        return { ok: false, exitCode: 1, text: `Couldn't read format changes on ${short}, so nothing ran.` };
-      }
       const hasFormatChanges = fc.entries.length > 0 || fc.configs.length > 0;
       if (hasFormatChanges && params.allowFormat !== fc.id) {
         const q = (s: string) => JSON.stringify(s);
@@ -852,24 +877,15 @@ export const worktreesPart = {
       }
       if (hasFormatChanges) {
         formatDetails = [
-          ...fc.entries.map((e) => `${e.adds ? 'format-tool' : 'format-command'} ${JSON.stringify(e.command)} over ${e.paths.join(' ')} (${e.subject})`),
-          ...fc.configs.map((p) => `config file ${p} changed`),
+          ...fc.entries.map((e) => `${e.adds ? 'format-tool' : 'format-command'} ${JSON.stringify(cardText(e.command))} over ${e.paths.map(cardName).join(' ')}${e.config.length ? `, config ${e.config.map(cardName).join(' ')}` : ''} (${JSON.stringify(cardText(e.subject))})`),
+          ...fc.configs.map((p) => `config file ${cardName(p)} changed`),
         ];
       }
       const check = trustedPatch?.check;
       const setup = trustedPatch?.setup ?? trustedPatch?.heldSetup;
-      // Also inspect changes brought in from main when rebasing (mergeBase..mainSha)
-      // so edits committed to mainCheckout's check/setup scripts cannot hide behind
-      // the branch's three-dot diff (#15).
-      const mergeBase = (await gitText(['merge-base', mainSha, params.commit])) ?? mainSha;
-      let mainChangedFiles: string[] = [];
-      if (mergeBase !== mainSha) {
-        const mainDiff = await untrustedGit(w.path, ['diff', '-z', '--no-renames', '--name-only', `${mergeBase}..${mainSha}`]);
-        if (!mainDiff.ok) {
-          return { ok: false, exitCode: 1, text: `Couldn't read changes on main since ${mergeBase.slice(0, 9)}, so nothing ran.` };
-        }
-        mainChangedFiles = mainDiff.stdout.split('\0').filter(Boolean);
-      }
+      // What main brings in when rebasing counts too, so edits committed to
+      // mainCheckout's check/setup scripts cannot hide behind the branch's
+      // three-dot diff (#15).
       const commandTargets = [check, setup]
         .filter((c): c is string => Boolean(c))
         .flatMap((c) => c.split(/\s+/).map((tok) => tok.replace(/^['"]|['"]$/g, '').replace(/^\.\//, '')).filter(Boolean));
@@ -879,13 +895,13 @@ export const worktreesPart = {
       // (main-hooks.ts) and git then runs for every checkout: said on the
       // card, as the files line can leave them out (reviews, 21 Dec 2026).
       const modifiedHooks = allRebasedFiles.filter((f) => f.startsWith('scripts/git-hooks/'));
-      const count = Number(countStr) || 0;
-      const commits = count > 10 && logLines ? `${logLines}\n… and ${count - 10} more` : (logLines ?? '');
-      const filesSummary = changedFiles.length > 15
-        ? `${changedFiles.slice(0, 15).join(', ')} (+${changedFiles.length - 15} more)`
-        : changedFiles.join(', ');
+      const commits = [...subjects.map(cardText), ...(ahead > subjects.length ? [`… and ${ahead - subjects.length} more`] : [])].join('\n');
+      const filesSummary = changedFiles.slice(0, 15).map(cardName).join(', ') + (changedFiles.length > 15 ? ` (+${changedFiles.length - 15} more)` : '');
+      // The tool, and so what it makes, is main's own (crossings): what the
+      // card can't do is name each file it makes.
+      const formatting = crosses.map((c) => `The branch is from before ${JSON.stringify(cardText(c.entry.subject))} (${c.commit.slice(0, 9)}) on main, so its changes are put through the same tool, which can change any file under ${c.entry.paths.map(cardName).join(', ')}.`).join('\n');
       const flags: string[] = [];
-      if (modifiedCheckFiles.length) flags.push(`modifies ${modifiedCheckFiles.slice(0, 2).join(', ')}`);
+      if (modifiedCheckFiles.length) flags.push(`modifies ${modifiedCheckFiles.slice(0, 2).map(cardName).join(', ')}`);
       if (modifiedHooks.length) flags.push('changes git hooks');
       if (params.allowFormat) flags.push('--allow-format');
       const title = `Land ${w.branch} (${short}) onto main${flags.length ? ` (${flags.join(', ')})` : ''}`;
@@ -895,6 +911,7 @@ export const worktreesPart = {
         base: mainSha.slice(0, 9),
         ...(commits ? { commits } : {}),
         ...(filesSummary ? { files: filesSummary } : {}),
+        ...(formatting ? { formatting } : {}),
         ...(check ? { check } : {}),
         ...(setup ? { setup } : {}),
         ...(params.full ? { full: true } : {}),
@@ -902,8 +919,8 @@ export const worktreesPart = {
         ...(modifiedCheckFiles.length || modifiedHooks.length
           ? {
               warning: [
-                ...(modifiedCheckFiles.length ? [`Rebasing onto main (${mainSha.slice(0, 9)}) modifies ${modifiedCheckFiles.join(', ')}, which Threadbear runs during landing.`] : []),
-                ...(modifiedHooks.length ? [`It changes ${modifiedHooks.join(', ')}: git hooks that git runs in every checkout of this repo once they're installed.`] : []),
+                ...(modifiedCheckFiles.length ? [`Rebasing onto main (${mainSha.slice(0, 9)}) modifies ${modifiedCheckFiles.map(cardName).join(', ')}, which Threadbear runs during landing.`] : []),
+                ...(modifiedHooks.length ? [`It changes ${modifiedHooks.map(cardName).join(', ')}: git hooks that git runs in every checkout of this repo once they're installed.`] : []),
               ].join(' '),
             }
           : {}),
@@ -922,44 +939,47 @@ export const worktreesPart = {
         }
         return { ok: false, exitCode: 1, denied: true, text: `Landing was declined${ans.message ? `: ${ans.message}` : ''}. Nothing ran.` };
       }
+
+      const removed = () => Boolean(st.rt.deleted || st.rec.worktree?.removedAt);
+      const gone = { ok: false, exitCode: 1, text: 'The thread or its worktree was removed while waiting for approval, so nothing ran.' };
+      if (removed()) return gone;
+      const afterMismatch = await verifyCleanHead();
+      if (afterMismatch) {
+        return { ok: false, exitCode: 1, text: `The worktree changed while waiting for approval (${afterMismatch}), so nothing ran. Run tb land again.` };
+      }
+      const mainAfter = await mainNow();
+      if (!mainAfter || mainAfter !== approvedMainSha) {
+        return { ok: false, exitCode: 1, text: `main moved while waiting for approval (expected ${approvedMainSha.slice(0, 9)}, found ${mainAfter?.slice(0, 9) ?? '?'}), so nothing ran. Run tb land again.` };
+      }
+      const checkDirInMainAfter = resolvedCheckFrom ? path.join(w.mainCheckout, resolvedCheckFrom) : lookupDirInMain();
+      try {
+        await findWorktreePatch(checkDirInMainAfter, this.panelsRoot, this.patchCache, undefined, this.patchTrust, true);
+      } catch {
+        throw new RpcError(ErrorCode.other, "Didn't land: this repo's patches aren't trusted or couldn't load. Look in Patches.");
+      }
+
+      const tb = path.join(threadBinDir(), 'tb');
+      const quoted = /^[\w./-]+$/.test(tb) ? tb : `'${tb.replace(/'/g, `'\\''`)}'`;
+      const parts = [quoted, 'land', '--expect-commit', params.commit, '--expect-base', approvedMainSha];
+      if (params.full) parts.push('--full');
+      if (params.allowFormat) parts.push('--allow-format', params.allowFormat);
+      command = parts.join(' ');
+      env = {
+        ...process.env,
+        ...threadEnv(threadId, this.cfg.home),
+        ...(resolvedCheckFrom ? { THREADBEAR_LAND_CHECK_FROM: resolvedCheckFrom } : {}),
+      };
+      // Nothing is awaited from here to `add`: a click on Land, or the
+      // thread going, while the checks above ran is seen now.
+      if (removed()) return gone;
+      if (running.has('worktree.land')) {
+        throw new RpcError(ErrorCode.busy, 'Land is already running.');
+      }
+      running.add('worktree.land');
     } finally {
       st.rt.landApprovalPending = false;
     }
 
-    if (st.rt.deleted || st.rec.worktree?.removedAt) {
-      return { ok: false, exitCode: 1, text: 'The thread or its worktree was removed while waiting for approval, so nothing ran.' };
-    }
-    if (running.has('worktree.land')) {
-      throw new RpcError(ErrorCode.busy, 'Land is already running.');
-    }
-    const afterMismatch = await verifyCleanHead();
-    if (afterMismatch) {
-      return { ok: false, exitCode: 1, text: `The worktree changed while waiting for approval (${afterMismatch}), so nothing ran. Run tb land again.` };
-    }
-    const mainAfter = await gitText(['rev-parse', '--verify', 'refs/heads/main']);
-    if (!mainAfter || mainAfter !== approvedMainSha) {
-      return { ok: false, exitCode: 1, text: `main moved while waiting for approval (expected ${approvedMainSha.slice(0, 9)}, found ${mainAfter?.slice(0, 9) ?? '?'}), so nothing ran. Run tb land again.` };
-    }
-    const checkDirInMainAfter = resolvedCheckFrom ? path.join(w.mainCheckout, resolvedCheckFrom) : lookupDirInMain();
-    try {
-      await findWorktreePatch(checkDirInMainAfter, this.panelsRoot, this.patchCache, undefined, this.patchTrust, true);
-    } catch {
-      throw new RpcError(ErrorCode.other, "Didn't land: this repo's patches aren't trusted or couldn't load. Look in Patches.");
-    }
-
-    const tb = path.join(threadBinDir(), 'tb');
-    const quoted = /^[\w./-]+$/.test(tb) ? tb : `'${tb.replace(/'/g, `'\\''`)}'`;
-    const parts = [quoted, 'land', '--expect-commit', params.commit, '--expect-base', approvedMainSha];
-    if (params.full) parts.push('--full');
-    if (params.allowFormat) parts.push('--allow-format', params.allowFormat);
-    const command = parts.join(' ');
-    const env = {
-      ...process.env,
-      ...threadEnv(threadId, this.cfg.home),
-      ...(resolvedCheckFrom ? { THREADBEAR_LAND_CHECK_FROM: resolvedCheckFrom } : {}),
-    };
-
-    running.add('worktree.land');
     try {
       const outcome = await (this.landRun
         ? this.landRun(command, { cwd: w.path, env, timeoutMs: 60 * 60_000 })
@@ -1167,15 +1187,6 @@ export const worktreesPart = {
     const { rec } = st;
     const w = rec.worktree;
     if (!w || w.removedAt) return;
-    // A box's stopping save holds the thread (box-save.ts): its teardown and
-    // cleanup would change the folder under the copy, so it's owed instead,
-    // for the next start (settleLostCleanups).
-    if (st.rt.holds?.has('save')) {
-      this.slot(st, { kind: 'owe' }, w);
-      this.markDirty(st);
-      this.log.info("worktree cleanup owed: the box's save holds the thread", { threadId: rec.id });
-      return;
-    }
     const stillOurs = () => deleted || !st.rt.deleted;
     try {
       await this.tearDownWorktree(st, deleted, stillOurs);

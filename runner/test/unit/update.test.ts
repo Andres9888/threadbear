@@ -1408,9 +1408,8 @@ test("a build's own checks are no more than tb land's: the same steps, command a
   const remote = fs.readFileSync(new URL('../../../scripts/check-remote.sh', import.meta.url), 'utf8');
   assert.match(remote, /runner\/\(scripts\/\[\^\/\]\*\\\.\(mjs\|sh\)\$\|launch\\\.mjs\$\|launcher\/\|test\/deploy\/\|src\//);
   // This repo's landings run one of the commands that counts.
-  const patch = fs.readFileSync(new URL('../../../.threadbear/patches/checks.ts', import.meta.url), 'utf8');
-  const check = /^\s*check: "([^"]+)",$/m.exec(patch)?.[1];
-  assert.ok(check && LAND_CHECK_COMMANDS.includes(check), `checks.ts's check (${check}) is one landChecked takes`);
+  const { check } = JSON.parse(fs.readFileSync(new URL('../../../.threadbear/worktree.json', import.meta.url), 'utf8')) as { check?: string };
+  assert.ok(check && LAND_CHECK_COMMANDS.includes(check), `worktree.json's check (${check}) is one landChecked takes`);
   // With no check host a build runs `npm run typecheck` and `npm test`
   // (deploy.mjs, deploy-steps.mjs): the same test run as check.sh's, with
   // nothing before or after it that a landing wouldn't have run.

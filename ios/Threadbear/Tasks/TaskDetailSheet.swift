@@ -143,7 +143,7 @@ struct TaskDetailSheet: View {
         withAnimation(.snappy) {
             closeLibrarian()
             guard !wasOpen, let backend = model.backend, let runnerId = store.runnerId else { return }
-            librarian = LibrarianSession(taskId: task.id, runnerId: runnerId, backend: backend) { [store] in store.editNote = $0 }
+            librarian = LibrarianSession(taskId: task.id, runnerId: runnerId, backend: backend, current: { [model] in model.backend }) { [store] in store.editNote = $0 }
         }
     }
 

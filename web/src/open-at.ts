@@ -25,14 +25,34 @@ export function searchWords(words: string): string[] {
   return (words.toLowerCase().match(WORD) ?? []).slice(0, 16);
 }
 
-/** Where the words searched for are in a stretch of text: whole words, the last a prefix, as the search matches them (runner/src/search-line.ts). */
-export function wordSpans(text: string, words: string): [number, number][] {
-  const terms = searchWords(words);
-  const last = terms.pop();
-  if (last === undefined) return [];
-  return [...text.matchAll(WORD)].flatMap((m): [number, number][] => {
-    const w = m[0].toLowerCase();
-    if (terms.includes(w)) return [[m.index, m.index + m[0].length]];
-    return w.startsWith(last) ? [[m.index, m.index + m[0].length]] : [];
+/** Whether every one of these words (searchWords) is in a text, in any order, the last as the beginning of one. */
+export function hasWords(text: string, words: string[]): boolean {
+  const start = words.at(-1);
+  if (start === undefined) return false;
+  const has = new Set(text.toLowerCase().match(WORD));
+  return words.slice(0, -1).every((w) => has.has(w)) && [...has].some((w) => w.startsWith(start));
+}
+
+// The most of a line kept before its first marked word, which would otherwise be past two rows of a narrow sidebar.
+const LEAD = 26;
+
+/** A search's line (phone:search's `hit`) from a little before the first of its words, cut at a space. */
+export function lineNear(line: string, words: string[]): string {
+  const at = wordSpans(line, words)[0]?.[0] ?? 0;
+  const cut = at > LEAD ? line.indexOf(' ', at - LEAD) + 1 : 0;
+  return cut > 0 && cut <= at ? `…${line.slice(cut)}` : line;
+}
+
+// A word, and an accent after it that's a character of its own: not part of the word the search compares, but marked with it.
+const WORD_DRAWN = /([\p{L}\p{N}]+)\p{M}*/gu;
+
+/** Where these words (searchWords) are in a stretch of text: whole words, the last a prefix, as the search matches them (runner/src/search-line.ts). */
+export function wordSpans(text: string, words: string[]): [number, number][] {
+  const start = words.at(-1);
+  if (start === undefined) return [];
+  const whole = words.slice(0, -1);
+  return [...text.matchAll(WORD_DRAWN)].flatMap((m): [number, number][] => {
+    const w = m[1]!.toLowerCase();
+    return whole.includes(w) || w.startsWith(start) ? [[m.index, m.index + m[0].length]] : [];
   });
 }

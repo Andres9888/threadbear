@@ -65,6 +65,8 @@ pub struct Threadbear {
     /// Agent Archive in the sidebar's search, and a session open in the
     /// thread's place (archive_search.rs).
     pub(crate) archive: crate::archive_search::ArchiveSearch,
+    /// What was said in this computer's threads, for the same search.
+    pub(crate) inside: crate::inside_threads::InsideThreads,
     /// Browser sign-in approval modal opened by `threadbear://sign-in` (sign_in_modal.rs).
     pub(crate) sign_in_modal: Option<crate::sign_in_modal::SignInModalState>,
     /// Each project's tasks and open questions (project_tasks.rs).
@@ -116,8 +118,6 @@ pub struct Threadbear {
     /// (`failedOnAccount`), so the limit line blames that login only while
     /// the thread's still on it, not the one it's just been switched to.
     pub(crate) failed_on_account: HashMap<String, String>,
-    /// Each Claude login's cloud token card (token_card.rs).
-    pub(crate) token_cards: crate::token_card::TokenCards,
     /// The owner's cloud runner, and how setting it up is going (cloud_card.rs).
     pub(crate) cloud: crate::cloud_card::Cloud,
     /// Logins a Use a reset is on its way for (`use_reset`).
@@ -506,7 +506,11 @@ impl Threadbear {
         // The archive's asked once typing pauses (archive_search.rs): on any
         // change to the box, as one set from code (Clear, a script) sends no
         // Change event, only a redraw.
-        let archive_watch = cx.observe(&search, |this, _, cx| this.archive_search_changed(cx));
+        // And what was said in this computer's threads (inside_threads.rs).
+        let archive_watch = cx.observe(&search, |this, _, cx| {
+            this.archive_search_changed(cx);
+            this.inside_threads_search_changed(cx);
+        });
         #[cfg(feature = "automation")]
         crate::automation::serve(cx.entity().downgrade(), window.window_handle(), cx);
         crate::notify::install(cx.entity().downgrade(), window.window_handle(), cx);
@@ -673,6 +677,7 @@ impl Threadbear {
             search,
             shown_search_placeholder: initial_search_placeholder,
             archive: Default::default(),
+            inside: Default::default(),
             sign_in_modal: None,
             tasks: Default::default(),
             folded,
@@ -706,7 +711,6 @@ impl Threadbear {
             menu_signature: String::new(),
             menus_stale: true,
             failed_on_account: HashMap::new(),
-            token_cards: Default::default(),
             cloud: Default::default(),
             resetting: Default::default(),
             inbox_count_cache: Default::default(),
@@ -1214,6 +1218,8 @@ impl Threadbear {
                     self.load_projects(cx);
                     self.runner_settings_state
                         .on_connected("The runner disconnected before your change was saved.");
+                    // Not with what the connection before said is on.
+                    self.inside_threads_hello(cx);
                     self.load_project_tasks(cx);
                     self.load_runner_settings(cx);
                     self.load_starred_models(cx);
@@ -1284,9 +1290,6 @@ impl Threadbear {
                         let now = crate::now_ms();
                         self.starting_moves.dress(&mut t, now);
                         self.pending_updates.dress(&mut t, now);
-                        if let Some(b) = self.remote.box_of(t.runner_id.as_deref()) {
-                            threadbear_core::sidebar::dress_box(&mut t, b);
-                        }
                         if let Some(pane) = &self.pane {
                             pane.update(cx, |p, cx| p.summary_changed(&t, cx));
                         }
@@ -1407,6 +1410,8 @@ impl Threadbear {
                     // or the Plugins page's.
                     self.load_live_pages(false, cx);
                     self.load_plugins_page(cx);
+                    // Or thread search's.
+                    self.inside_threads_search_changed(cx);
                     // Or Cloud's.
                     self.load_cloud(cx);
                     // Small jobs may have a pool now: ⌘K asks again.
@@ -1466,7 +1471,7 @@ impl Threadbear {
                     self.sidebar.project_icons = crate::sidebar::project_icons(&params["projects"]);
                     self.sidebar.projects = crate::sidebar::project_briefs(&params["projects"]);
                     self.all_projects = project_list(&params["projects"]);
-                    self.receive_projects(&params["projects"]);
+                    self.receive_projects(&params["projects"], cx);
                     self.side.update(cx, |side, cx| {
                         side.projects_updated(&params["projects"], cx)
                     });
@@ -1542,6 +1547,9 @@ impl Threadbear {
     pub(crate) fn forget_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         crate::open_motion::forget_titles(|t| t != id);
         self.kept.forget(id, cx);
+        if let Some(pane) = self.pane_for(id, cx) {
+            pane.update(cx, |p, cx| p.thread_gone(false, cx));
+        }
         // Its panel of its own goes with it (`forget`).
         self.close_thread_panel(id, cx);
         self.close_review_pane(id, cx);
@@ -1800,6 +1808,7 @@ impl Threadbear {
                 if applied {
                     this.sync_default_folder(cx);
                     this.load_project_tasks(cx);
+                    this.inside_threads_search_changed(cx);
                     cx.notify();
                 }
             })
@@ -2134,6 +2143,7 @@ impl Threadbear {
     pub(crate) fn update_runner_settings(&mut self, change: Value, cx: &mut Context<Self>) {
         let next = self.runner_settings_state.queue_update(change);
         self.sync_default_folder(cx);
+        self.inside_threads_search_changed(cx);
         cx.notify();
         if let Some((seq, change)) = next {
             self.send_runner_settings_update(seq, change, cx);
@@ -2180,6 +2190,8 @@ impl Threadbear {
                         this.load_runner_settings(cx);
                     }
                     this.sync_default_folder(cx);
+                    // The runner has the change now, or it went back.
+                    this.inside_threads_search_changed(cx);
                     cx.notify();
                 }
             })
@@ -2352,25 +2364,19 @@ impl Threadbear {
         self.open_with(id, None, window, cx);
     }
 
-    /// Opens a thread at the event at `seq`, which search found
+    /// Opens a thread at the event at `seq`, which a search for `words` found
     /// (`ThreadPane::open_at`), or goes to it in one that's open.
-    #[cfg_attr(
-        not(feature = "automation"),
-        expect(
-            dead_code,
-            reason = "the search's rows for what was said will call it, once where they go is picked"
-        )
-    )]
     pub(crate) fn open_at(
         &mut self,
         id: String,
         seq: i64,
+        words: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.open(id.clone(), window, cx);
         if let Some(pane) = self.pane_for(&id, cx) {
-            pane.update(cx, |pane, cx| pane.open_at(seq, cx));
+            pane.update(cx, |pane, cx| pane.open_at(seq, words, cx));
         }
     }
 
@@ -2546,9 +2552,6 @@ impl Threadbear {
         let now = crate::now_ms();
         self.starting_moves.dress(&mut t, now);
         self.pending_updates.dress(&mut t, now);
-        if let Some(b) = self.remote.box_of(t.runner_id.as_deref()) {
-            threadbear_core::sidebar::dress_box(&mut t, b);
-        }
         self.threads.insert(t.id.clone(), Arc::new(t));
     }
 
@@ -2792,6 +2795,7 @@ impl Threadbear {
         if self.archive_on() {
             sidebar["archive"] = self.archive_search_dump(cx);
         }
+        sidebar["inside"] = self.inside_threads_dump(cx);
         let mut dump = json!({
             "connection": connection,
             "selection": self.selection_dump(),
@@ -2872,8 +2876,6 @@ impl Threadbear {
         // What came across from the Swift app, while its note's up. Set
         // after, as the literal above is as long as serde_json's macro goes.
         dump["importNote"] = json!(self.import_note);
-        // A virtual runner's thread waiting on a cloud token (token_card.rs).
-        dump["tokenCard"] = self.token_card_dump();
         // A thread waiting to start on Cloud (cloud_card.rs).
         dump["cloudCard"] = self.cloud_card_dump();
         // The window that sets Cloud up (cloud_setup.rs).
@@ -3411,6 +3413,7 @@ impl Render for Threadbear {
             self.sync_menus(cx);
         }
         self.take_draft_refocus(window, cx);
+        self.drop_covered_seek(cx);
         let search_placeholder: SharedString = self.search_placeholder().into();
         if self.shown_search_placeholder != search_placeholder {
             self.shown_search_placeholder = search_placeholder.clone();

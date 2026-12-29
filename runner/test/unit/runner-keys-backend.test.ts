@@ -1626,3 +1626,27 @@ test('a request binding is bounded, rechecked transactionally on claim, and clea
   await call(s.ctx, sync.scheduleRan, { key: OWNER, scheduleId: schedule.id, holder: 'h', lastRun: { at: 'z', outcome: 'sent' }, sent: true, expectUpdatedAt: 'same', request: 'again' });
   for (const field of ['runRequestedAt', 'runRequestedAuthority', 'runRequestedBy']) assert.equal(row()[field], undefined, field);
 });
+
+// Codex's third review (18 Nov 2026): a message's turn and time are a runner
+// key's to fill, and share:view hands them to anyone with the link, so they
+// must be what a runner sends: a short turn id and an ISO time.
+test("Mac mini's message turn and time are held to their real shapes, so no key is stored in one", async () => {
+  const s = await setup();
+  await s.mini.upsert(thread('M1', MINI));
+  const at = new Date().toISOString();
+  const secret = JSON.stringify({ threadKey: 'q8Zr3vT1yLmN0pXc5bWd7eFa9gH=' });
+  const boxKey = `tbb_${'a1'.repeat(32)}`;
+  await call(s.ctx, sync.appendMessages, {
+    key: MINI_KEY,
+    messages: [
+      { threadId: 'M1', seq: 1, role: 'assistant', text: 'hi', turn: secret, at: secret },
+      { threadId: 'M1', seq: 2, role: 'assistant', text: 'hi', turn: boxKey, at },
+      { threadId: 'M1', seq: 3, role: 'assistant', text: 'ok', turn: 'ae376077', at },
+    ],
+  });
+  const rows = s.rows('messages').sort((a, b) => a.seq - b.seq);
+  assert.doesNotMatch(JSON.stringify(rows), /q8Zr3vT1|a1a1a1a1/);
+  assert.equal(rows[0]!.turn, undefined);
+  assert.ok(!Number.isNaN(Date.parse(rows[0]!.at)));
+  assert.deepEqual([rows[2]!.turn, rows[2]!.at], ['ae376077', at]);
+});

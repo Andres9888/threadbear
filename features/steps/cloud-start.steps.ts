@@ -7,7 +7,7 @@ import type { ThreadbearWorld } from '../support/world.ts';
 
 type Card = { title: string; text: string; orgs: string[]; code: string | null; buttons: string[]; busy: string | null; error: string | null } | null;
 const card = (d: unknown): Card => (d as { cloudCard?: Card }).cloudCard ?? null;
-type Setup = (NonNullable<Card> & { step: string; rows: string[] }) | null;
+type Setup = (NonNullable<Card> & { step: string; rows: string[]; links: string[]; size: string | null; words: string | null }) | null;
 const setup = (d: unknown): Setup => (d as { cloudSetup?: Setup }).cloudSetup ?? null;
 type Section = { busy: boolean; state: string; facts: string[]; buttons: string[]; error: string | null } | null;
 const section = (d: unknown): Section => (d as { settingsWindow?: { cloud?: Section } | null }).settingsWindow?.cloud ?? null;
@@ -34,6 +34,10 @@ Then('Runs on lists {string}', async function (this: ThreadbearWorld, line: stri
 
 Then('Runs on has no {string}', async function (this: ThreadbearWorld, name: string) {
   await runsOnUntil(this, `"${name}" is there`, (lines) => !lines.some((l) => l.includes(name)));
+});
+
+When('I pick {string} in Runs on', async function (this: ThreadbearWorld, name: string) {
+  await this.app.do({ cmd: 'composer-menu', menu: 'runner', click: name });
 });
 
 When('I make {string} the default in Runs on', async function (this: ThreadbearWorld, name: string) {
@@ -156,8 +160,38 @@ Then("the error in Cloud's setup is {string}", async function (this: ThreadbearW
 });
 
 When("I press {string} in Cloud's setup", async function (this: ThreadbearWorld, press: string) {
-  await this.until(`${press} in Cloud's setup`, (d) => setup(d)?.buttons.includes(press) === true && setup(d)?.busy === null);
+  await this.until(`${press} in Cloud's setup`, (d) => [...(setup(d)?.buttons ?? []), ...(setup(d)?.links ?? [])].includes(press) && setup(d)?.busy === null);
   okValue(await this.app.do({ cmd: 'cloud-setup', press }));
+});
+
+// Past what it is and where it runs, to the step that signs in to Fly.
+When("I go on to Connect Fly in Cloud's setup", async function (this: ThreadbearWorld) {
+  for (const press of ['Choose where it runs', 'Continue with Fly']) {
+    await this.until(`${press} in Cloud's setup`, (d) => setup(d)?.buttons.includes(press) === true);
+    okValue(await this.app.do({ cmd: 'cloud-setup', press }));
+  }
+  await this.until('Connect Fly', (d) => setup(d)?.step === 'Connect Fly');
+});
+
+When("I pick the size {string} in Cloud's setup", async function (this: ThreadbearWorld, size: string) {
+  okValue(await this.app.do({ cmd: 'cloud-setup', size }));
+  await this.until(`${size} picked`, (d) => setup(d)?.size === size);
+});
+
+Then("Cloud's setup has no sizes to pick", async function (this: ThreadbearWorld) {
+  await this.until('no sizes', (d) => setup(d)?.step === 'Where it runs' && setup(d)?.size === null);
+});
+
+Given("the backend can't take a size for Cloud", async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { sizes: false });
+});
+
+When("I name the provider {string} in Cloud's setup", async function (this: ThreadbearWorld, provider: string) {
+  okValue(await this.app.do({ cmd: 'cloud-setup', provider }));
+});
+
+Then("Cloud's setup would send {string}", async function (this: ThreadbearWorld, words: string) {
+  await this.until(`Cloud's setup with ${words}`, (d) => setup(d)?.words?.includes(words) === true);
 });
 
 When("I choose {string} in Cloud's setup", async function (this: ThreadbearWorld, org: string) {
@@ -199,6 +233,11 @@ Then('the thread is waiting with {string}', async function (this: ThreadbearWorl
 Then('the runner was asked to make Cloud for {string} with this Mac\'s logins', async function (this: ThreadbearWorld, orgId: string) {
   const made = (await calls(this)).filter((c) => c.method === 'cloudRunner.create');
   assert.deepEqual(made.map((c) => c.params), [{ orgId, shareLogins: true }]);
+});
+
+Then('the runner was asked to make a {string} Cloud', async function (this: ThreadbearWorld, size: string) {
+  const made = (await calls(this)).filter((c) => c.method === 'cloudRunner.create');
+  assert.deepEqual(made.map((c) => c.params.size), [size]);
 });
 
 Then('{string} has started here, its message there once', async function (this: ThreadbearWorld, text: string) {
@@ -264,4 +303,11 @@ When('I click {string} in Settings', async function (this: ThreadbearWorld, titl
     assert.ok(Date.now() < end, said);
     await new Promise((r) => setTimeout(r, 200));
   }
+});
+
+Then('the composer has both {string} and {string}', async function (this: ThreadbearWorld, first: string, second: string) {
+  await this.until(`"${first}" and "${second}" in the box`, (d) => {
+    const text = (d.composer as { text?: string }).text ?? '';
+    return text.includes(first) && text.includes(second);
+  });
 });

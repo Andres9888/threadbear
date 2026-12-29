@@ -320,6 +320,7 @@ test('parseGithubRepoUrl reads https, ssh and git@ GitHub remotes and rejects ba
   assert.deepEqual(parseGithubRepoUrl('git@github.com:mikecann/threadbear.git'), { owner: 'mikecann', repo: 'threadbear' });
   assert.deepEqual(parseGithubRepoUrl('ssh://git@github.com/acme/web-app'), { owner: 'acme', repo: 'web-app' });
   assert.equal(parseGithubRepoUrl('https://gitlab.com/acme/app.git'), undefined);
+  for (const up of ['https://github.com/../app', 'https://github.com/acme/..', 'https://github.com/acme/..git']) assert.equal(parseGithubRepoUrl(up), undefined, up);
   assert.equal(parseGithubRepoUrl('https://github.com/-bad/app'), undefined);
 });
 

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { PATIENCE_MS } from '../helpers/patience.ts';
+import { PATIENCE_MS, patiently } from '../helpers/patience.ts';
 import { NO_SIGNALS_ON_WINDOWS } from '../helpers/platform.ts';
 import { test } from 'node:test';
 import { resolveProgramOnPath } from '../../src/script-trust.ts';
@@ -25,13 +25,14 @@ import fs from 'node:fs';
 test(${JSON.stringify(name)}, () => { fs.appendFileSync(${JSON.stringify(path.join(dir, 'log'))}, ${JSON.stringify(`${name}\n`)}); ${body} });
 `);
   }
+  const env: NodeJS.ProcessEnv = {};
   const run = (...args: string[]) => {
     fs.rmSync(path.join(dir, 'log'), { force: true });
-    const r = spawnSync(process.execPath, [DRIVER, '--test-concurrency=1', ...args], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync(process.execPath, [DRIVER, '--test-concurrency=1', ...args], { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 60_000 });
     const log = fs.existsSync(path.join(dir, 'log')) ? fs.readFileSync(path.join(dir, 'log'), 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout + r.stderr, log };
   };
-  return { dir, run };
+  return { dir, env, run };
 }
 
 test('Mac workers use the selected Apple Git directly and leave custom Git first', { skip: process.platform !== 'darwin' }, (t) => {
@@ -166,6 +167,41 @@ test('a file whose process freezes as it exits is killed and fails by name, and 
   // The line deploy-steps.mjs's failedTestFiles reads to run it again alone.
   assert.match(r.out, /^test at test\/a\.test\.mjs:1:1$/m);
   assert.doesNotMatch(r.out, /^test at test\/b\.test\.mjs/m);
+});
+
+test('a file whose process takes too much memory is killed and fails by name, saying why, and the rest still run', NO_SIGNALS_ON_WINDOWS, (t) => {
+  const f = files(t, { a: 'return new Promise((r) => setTimeout(r, 50_000));', b: '' });
+  // The real ps, with a's memory made 700 MB. Really holding that much didn't
+  // show on a Mac short of memory: macOS compressed it, ps leaves that out, and
+  // bruce's update failed here with 700 MB held and at most 429 seen (28 Dec 2026).
+  const real = spawnSync('which', ['ps'], { encoding: 'utf8' }).stdout.trim();
+  fs.mkdirSync(path.join(f.dir, 'bin'));
+  fs.writeFileSync(path.join(f.dir, 'bin', 'ps'), `#!/bin/sh\n'${real}' "$@" | awk '/ test\\/a\\.test\\.mjs *$/ { $3 = 700 * 1024 } { print }'\n`, { mode: 0o755 });
+  f.env.PATH = `${path.join(f.dir, 'bin')}:${process.env.PATH}`;
+  const report = path.join(f.dir, 'stopped.json');
+  const r = f.run('--test-force-exit', '--memory-limit=500', 'test/*.test.mjs');
+  assert.equal(r.status, 1, r.out);
+  assert.deepEqual(r.log, ['a', 'b']);
+  assert.match(r.out, /test\/a\.test\.mjs was using 700 MB of memory \(the limit is 500 MB; .*\), so its process was killed/);
+  f.run('--test-force-exit', '--memory-limit=500', `--fail-fast=${report}`, 'test/*.test.mjs');
+  assert.match(fs.readFileSync(report, 'utf8'), /test\/a\.test\.mjs \(the file, naming no test: killed for using \d+ MB of memory/);
+});
+
+test('a ps that hangs neither keeps the run going once its files are done nor has more started behind it', NO_SIGNALS_ON_WINDOWS, async (t) => {
+  const f = files(t, { a: 'return new Promise((r) => setTimeout(r, 1500));' });
+  const looks = path.join(f.dir, 'looks');
+  fs.mkdirSync(path.join(f.dir, 'bin'));
+  fs.writeFileSync(path.join(f.dir, 'bin', 'ps'), `#!/bin/sh\necho $$ >>'${looks}'\nexec sleep 100\n`, { mode: 0o755 });
+  // A look every 50 ms. (Its sleep outlasts the wait below for it to go.)
+  const r = spawnSync(process.execPath, [DRIVER, '--file-limit=1000', 'test/a.test.mjs'], {
+    cwd: f.dir, encoding: 'utf8', timeout: 40_000, env: { ...process.env, PATH: `${path.join(f.dir, 'bin')}:${process.env.PATH}` },
+  });
+  assert.equal(r.status, 0, `${r.signal} ${r.stdout}${r.stderr}`);
+  const pids = fs.readFileSync(looks, 'utf8').trim().split('\n').map(Number);
+  assert.equal(pids.length, 1);
+  const there = () => { try { return process.kill(pids[0], 0); } catch { return false; } };
+  await patiently(() => !there());
+  assert.equal(there(), false, 'and it is gone too');
 });
 
 test('--import is loaded in each file\'s process, and not in the one that runs them', (t) => {

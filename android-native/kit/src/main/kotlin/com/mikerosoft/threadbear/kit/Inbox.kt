@@ -251,6 +251,11 @@ class MarkSeenGate {
         }
         return send
     }
+
+    /** It couldn't go. For want of a connection the next snapshot sends it again; refused, it would be again. */
+    fun failed(e: Throwable) {
+        if (e is TransportError.Network) shouldSend(null)
+    }
 }
 
 /** What a row says at its right: the status while it means something, else the time. */

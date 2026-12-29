@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import { FakeClock } from '../../src/clock.ts';
-import { cloudAppName, flyAuthorization, FlyConnect, type FlyState } from '../../src/fly-connect.ts';
+import { cloudAppName, flyAuthorization, FlyConnect, openRegion, type FlyState } from '../../src/fly-connect.ts';
 
 const LOGIN = 'fm2_wholeaccount,fo1_older';
 // As Fly gives it, and limited to app 9123456 (fly-key.test.ts).
@@ -78,7 +78,7 @@ test('signs in, lists who can pay, and ends with a key for one app and no accoun
   await assert.rejects(f.fly.createApp('o2', 'cloud', URL_), /no way to pay/);
   const made = await f.fly.createApp('o1', 'cloud', URL_);
   assert.equal(made.key, LIMITED);
-  assert.deepEqual([made.revoked, made.region], [true, 'syd']);
+  assert.deepEqual([made.revoked, made.region], [true, 'sin'], "Sydney's closing");
   const input = f.seen.find((s) => s.body.query?.includes('createLimitedAccessToken'))!.body.variables.input;
   assert.deepEqual([input.profile, input.profileParams, input.organizationId], ['deploy', { app_id: made.app }, 'o1']);
   assert.equal(f.logOuts().length, 1);
@@ -257,4 +257,12 @@ test('a request that is not even an address is refused, not thrown', async (t) =
   });
   assert.match(answer, /^HTTP\/1\.1 400/);
   assert.equal(f.fly.state().step, 'signIn');
+});
+
+test("a machine never goes in a region Fly is closing, and Fly's own word is taken otherwise", () => {
+  const kept = ['sjc', 'iad', 'lhr', 'fra', 'sin', 'nrt'];
+  for (const code of kept) assert.equal(openRegion(code), code);
+  for (const code of ['syd', 'gru', 'dfw', 'ord', 'ewr', 'lax', 'yyz', 'jnb', 'ams', 'arn', 'cdg']) assert.ok(kept.includes(openRegion(code)), code);
+  assert.equal(openRegion('new'), 'new');
+  for (const odd of [undefined, '', 'toString', '../x']) assert.equal(openRegion(odd), 'iad');
 });

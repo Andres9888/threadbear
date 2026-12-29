@@ -66,6 +66,9 @@ impl Threadbear {
             .map(|session| {
                 let title = match &session.target.key {
                     TerminalKey::Home => "Home".to_owned(),
+                    TerminalKey::Project(id) => self
+                        .project(id)
+                        .map_or_else(|| "A project that's gone".to_owned(), |p| p.title.clone()),
                     TerminalKey::Thread(id) => self.thread_title(id),
                 };
                 (title, session)

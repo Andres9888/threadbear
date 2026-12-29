@@ -14,6 +14,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     private var scheduleList: [PhoneSchedule]
     private var starredModelsSnapshot: StarredModelsSnapshot? = StarredModelsSnapshot(models: [], rev: 1)
     private var userPrefsSnapshot: UserPrefsSnapshot? = UserPrefsSnapshot(revs: [:])
+    private var sampleProfile = PhoneProfile(name: "Sam")
     private var taskList: [PhoneTask] = FakeBackend.sampleTasks
     private var activityByTask: [String: [PhoneTaskActivity]] = FakeBackend.sampleActivity
     private var commands: [String: CommandStatus] = [:]
@@ -43,9 +44,21 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     public var changeDelay: Duration = .zero
     /// And then it refuses them, to see one put back with why.
     public var changesFail = false
+    /// How long a change to a thread takes to send, before the "runner" hears of it.
+    public var sendDelay: Duration = .zero
     /// The "runner" never takes changes, reply buttons or Stop, as with the
     /// Mac asleep, to see them time out.
     public var holdsCommands = false
+    /// How long phone:search takes, and whether it then fails, to see the
+    /// search waiting and giving up.
+    public var searchDelay: Duration = .zero
+    public var searchFails = false
+    /// What it finds is deleted as it's found, to see a message that's gone.
+    public var deletesFound = false
+    /// A page of older messages never comes, to see one that couldn't be loaded.
+    public var olderFails = false
+    /// The phone has no connection from the start.
+    public var isCutOff = false
     private var updates = 0
     /// How many changes have been sent, for tests that a second tap sends none.
     public var updateCount: Int { lock.withLock { updates } }
@@ -59,7 +72,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     /// `queued`: with the runner offline, a3 already has two messages
     /// waiting for it, for the screenshots.
     /// `tasks`: the Mac has the Tasks experiment on, so the Inbox offers the Tasks page, with its own sample tasks.
-    public init(now: Date = .now, turnDelay: Duration = .seconds(2), runnerOnline: Bool = true, listDelay: Duration = .zero, pictures: Bool = false, long: Bool = false, secret: Bool = false, diagrams: Bool = false, code: Bool = false, runners: Bool = false, queued: Bool = false, many: Bool = false, loginMoved: Bool = false, notes: Bool = false, tasks: Bool = false, done: Bool = false) {
+    public init(now: Date = .now, turnDelay: Duration = .seconds(2), runnerOnline: Bool = true, listDelay: Duration = .zero, pictures: Bool = false, long: Int = 0, secret: Bool = false, diagrams: Bool = false, code: Bool = false, runners: Bool = false, queued: Bool = false, many: Bool = false, loginMoved: Bool = false, notes: Bool = false, tasks: Bool = false, done: Bool = false, harbour: Bool = false) {
         let sample = Self.sample(now: now)
         threadsById = Dictionary(uniqueKeysWithValues: sample.threads.map { ($0.threadId, $0) })
         messagesById = sample.messages
@@ -86,8 +99,14 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             threadsById[thread.thread.threadId] = thread.thread
             messagesById[thread.thread.threadId] = thread.messages
         }
-        if long {
-            let thread = Self.longThread(now: now)
+        if harbour {
+            for thread in Self.harbourThreads(now: now) {
+                threadsById[thread.thread.threadId] = thread.thread
+                messagesById[thread.thread.threadId] = thread.messages
+            }
+        }
+        if long > 0 {
+            let thread = Self.longThread(turns: long, now: now)
             threadsById[thread.thread.threadId] = thread.thread
             messagesById[thread.thread.threadId] = thread.messages
             imagesById[thread.thread.threadId] = thread.images
@@ -491,14 +510,13 @@ public final class FakeBackend: Backend, @unchecked Sendable {
 
     /// `-ThreadbearLong`: a build-along thread, "long": hundreds of rows of
     /// long replies, tool lines and pictures, for opening a big thread.
-    private static func longThread(now: Date) -> (thread: PhoneThread, messages: [PhoneMessage], images: [MessageImage]) {
+    private static func longThread(turns: Int, now: Date) -> (thread: PhoneThread, messages: [PhoneMessage], images: [MessageImage]) {
         let ago = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
         let thread = PhoneThread(threadId: "long", title: "Drawer build along", cwd: "~/dev/workbench", preview: "On to the runners.", lastActivityAt: ago(1))
         let picture = samplePicture("long", width: 1600, height: 1200, hue: 0.12)
         var messages: [PhoneMessage] = []
         var images: [MessageImage] = []
         var seq = 0
-        let turns = 150
         for turn in 0 ..< turns {
             let at = ago(Double(turns - turn))
             seq += 1
@@ -506,6 +524,9 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             for tool in 0 ..< 3 {
                 seq += 1
                 messages.append(PhoneMessage(seq: seq, role: .tool, text: "Read guide/step-\(turn)-\(tool).md", toolKind: "read", at: at))
+                // What it read, and other events the phone never sees: a real
+                // thread's numbers have gaps like these.
+                seq += 4
             }
             seq += 1
             let src = "/Users/you/guide/step-\(turn).png"
@@ -749,6 +770,21 @@ public final class FakeBackend: Backend, @unchecked Sendable {
 
     public func runnersSnapshot() async throws -> [PhoneRunner] {
         lock.withLock { runnerList }
+    }
+
+    public func profile() -> AsyncThrowingStream<PhoneProfile, Error> {
+        watch { [unowned self] in lock.withLock { sampleProfile } }
+    }
+
+    public func showPicture(_ url: URL) {
+        mutate { $0.sampleProfile.picture = url }
+    }
+
+    /// The sample phone keeps no files, so a chosen picture is only taken away.
+    public func setProfilePicture(_ storageId: String?) async throws -> PhoneProfile {
+        guard storageId == nil else { throw TransportError.server("The sample app doesn't keep pictures.") }
+        mutate { $0.sampleProfile.picture = nil }
+        return lock.withLock { sampleProfile }
     }
 
     public func starredModels() -> AsyncThrowingStream<StarredModelsSnapshot?, Error> {
@@ -1003,11 +1039,43 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         }
     }
 
-    public func search(_ text: String, everywhere: Bool) async throws -> [PhoneThread] {
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return lock.withLock { Array(threadsById.values) }
-            .filter { (everywhere || $0.archivedAt != nil) && ThreadSearch.matches($0, query) }
-            .sorted { $0.lastActivityAt > $1.lastActivityAt }
+    /// Every thread with its messages, for the search (FakeSearch.swift).
+    func everything() -> [(thread: PhoneThread, messages: [PhoneMessage])] {
+        lock.withLock { threadsById.values.map { ($0, messagesById[$0.threadId] ?? []) } }
+    }
+
+    func delete(_ seq: Int, in threadId: String) {
+        mutate { $0.messagesById[threadId]?.removeAll { $0.seq == seq } }
+    }
+
+    /// The long thread in the middle of a long turn, for one that folds away (`pileUp`).
+    public func keepLongAtWork() {
+        mutate { s in
+            s.threadsById["long"]?.status = .running
+            let last = s.messagesById["long"]?.last?.seq ?? 0
+            s.messagesById["long"]? += [PhoneMessage(seq: last + 1, role: .user, text: "Now the runners", at: .now)] + (1...40).map {
+                PhoneMessage(seq: last + 1 + $0 * 10, role: .assistant, text: "Fitting runner \($0). It wants a sixteenth of an inch either side, so check it with the spacer first.", at: .now)
+            } + [PhoneMessage(seq: last + 420, role: .assistant, text: (1...30).map { "Check \($0): slide the drawer in and out, and listen for a scrape." }.joined(separator: "\n\n"), at: .now)]
+        }
+    }
+
+    /// A hundred messages in every thread at once, more than a page of them.
+    /// Any turn at work finishes first, as the thread's own row comes sooner
+    /// than its messages when the phone's been away.
+    public func pileUp(after delay: Duration) {
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            self?.mutate { s in
+                for id in s.threadsById.keys where s.threadsById[id]?.status == .running { s.threadsById[id]?.status = .idle }
+            }
+            try? await Task.sleep(for: .seconds(1.5))
+            self?.mutate { s in
+                for id in s.messagesById.keys {
+                    let last = s.messagesById[id]?.last?.seq ?? 0
+                    s.messagesById[id]? += (1...100).map { PhoneMessage(seq: last + $0 * 10, role: $0.isMultiple(of: 2) ? .assistant : .user, text: "New message \($0)", at: .now) }
+                }
+            }
+        }
     }
 
     private func liveThreads(_ view: ThreadsView) -> AsyncThrowingStream<[PhoneThread], Error> {
@@ -1056,6 +1124,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     }
 
     public func olderMessages(_ threadId: String, beforeSeq: Int, limit: Int, notes: Bool) async throws -> MessagePage {
+        if olderFails { throw TransportError.server("The sample was told to fail") }
         // As over the network, for the long thread.
         if threadId == "long" { try await Task.sleep(for: .milliseconds(700)) }
         let before = lock.withLock { (messagesById[threadId] ?? []).filter { $0.seq < beforeSeq } }
@@ -1119,7 +1188,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     }
 
     public func connectionStates() -> AsyncStream<Bool> {
-        AsyncStream { $0.yield(true) }
+        AsyncStream { $0.yield(!isCutOff) }
     }
 
     // MARK: Commands
@@ -1438,6 +1507,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
 
     public func update(threadId: String, change: ThreadChange) async throws -> String {
         lock.withLock { updates += 1 }
+        if sendDelay > .zero, (try? await Task.sleep(for: sendDelay)) == nil { throw TransportError.noConnection }
         return runnerDoes { fake in fake.apply(threadId, change) }
     }
 
@@ -1449,7 +1519,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             fake.mutate { s in
                 guard var thread = s.threadsById[threadId] else { return }
                 let slug = request == .newLink ? nil : thread.share?.slug
-                thread.share = ThreadShare(access: request.access, slug: slug ?? Self.newSlug())
+                thread.share = ThreadShare(access: request.access ?? thread.share?.access ?? "off", slug: slug ?? Self.newSlug(),
+                                           pictures: request.pictures ?? thread.share?.pictures ?? true)
                 s.threadsById[threadId] = thread
             }
         }

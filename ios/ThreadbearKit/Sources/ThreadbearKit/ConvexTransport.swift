@@ -24,11 +24,14 @@ public enum TransportError: Error, Sendable, Hashable, LocalizedError {
     /// The thread or command isn't in the mirror (deleted, or not yet written).
     case notFound(String)
 
+    /// A change that was never sent, as there was no connection.
+    static let noConnection = TransportError.network(PendingCommand.outOfReach)
+
     public var errorDescription: String? {
         switch self {
         case let .unauthorized(m): "Not paired: \(m)"
         case let .server(m): m
-        case let .network(m): "Network: \(m)"
+        case let .network(m): self == .noConnection ? m : "Network: \(m)"
         case let .notFound(m): m
         }
     }
@@ -137,23 +140,22 @@ public final class ConvexMobileTransport: ConvexTransport, @unchecked Sendable {
         private var connected = false
         private var listeners: [UUID: AsyncStream<Bool>.Continuation] = [:]
 
+        // Told inside the lock, both here and in `stream`: a listener keeps only
+        // the newest, so an older one told late would hide it.
         func onStateChange(state: WebSocketState) {
-            lock.lock()
-            connected = state == .connected
-            let value = connected
-            let all = Array(listeners.values)
-            lock.unlock()
-            for l in all { l.yield(value) }
+            lock.withLock {
+                connected = state == .connected
+                for l in listeners.values { l.yield(connected) }
+            }
         }
 
         func stream() -> AsyncStream<Bool> {
             let (stream, continuation) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(1))
             let id = UUID()
-            lock.lock()
-            listeners[id] = continuation
-            let value = connected
-            lock.unlock()
-            continuation.yield(value)
+            lock.withLock {
+                listeners[id] = continuation
+                continuation.yield(connected)
+            }
             continuation.onTermination = { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()

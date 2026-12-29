@@ -69,6 +69,23 @@ class TasksStoreTest {
         fun listed() = state.sections.flatMap { it.rows }.map { (it as TaskViewRow.Task).line.task.number }
     }
 
+    /** Not finished, tapped with no connection: said, and the mark comes back to be tapped again. */
+    @Test fun notFinishedWithoutAConnectionIsGivenUp() = runTest {
+        val p = Page(this, input = TasksInput(canEdit = true, canSettle = true, agentFinished = mapOf(task(1).id to "th1")))
+        p.follow()
+        p.send(task(1))
+        p.server.connected.value = false
+        p.store.notFinished(p.shown(1)); runCurrent()
+        assertFalse(task(1).id in p.state.finished)
+        advanceTimeBy(16_000)
+        assertTrue(task(1).id in p.state.finished)
+        assertNotNull(p.state.editNote)
+        p.server.connected.value = true; runCurrent()
+        assertEquals(0, p.server.calls.size)
+        p.store.notFinished(p.shown(1)); runCurrent()
+        assertEquals(1, p.server.calls.size)
+    }
+
     @Test fun aChangeShowsAtOnceAndStaysUntilTheListHasIt() = runTest {
         val p = Page(this)
         assertFalse(p.state.loaded)

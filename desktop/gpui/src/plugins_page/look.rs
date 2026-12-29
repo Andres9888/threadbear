@@ -1,9 +1,9 @@
 // How a plugin looks on the Plugins page and on the sheet you approve: its
 // tile, the picture of it in a thread, and a line of what it can do.
 //
-// The picture is drawn from the plugin's own made-up rows
-// (docs/protocol/plugins.md, "The page"), never from a picture file or a run
-// of it: nothing on the page has run any of the plugin.
+// The picture is for one with no screenshots (pictures.rs), drawn from its own
+// made-up rows (docs/protocol/plugins.md, "The page"), never from a run of
+// it: nothing on the page has run any of the plugin.
 use crate::icons;
 use crate::sidebar::icon;
 use crate::style::{self, px};
@@ -12,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::highlights::PanelItem;
 use threadbear_core::plugins_page::{
-    self as rules, Line, Section, Sketch, SketchPanel, Tile, Tint,
+    self as rules, Line, Mark, Section, Sketch, SketchPanel, Tile, Tint,
 };
 
 /// What the page's words are drawn in.
@@ -68,8 +68,8 @@ pub(super) fn quiet(cx: &App) -> Div {
 pub(super) fn heading(title: impl Into<SharedString>) -> Div {
     div()
         .pb(px(6.))
-        .text_size(px(TEXT))
-        .line_height(px(TEXT_LINE))
+        .text_size(px(14.))
+        .line_height(px(20.))
         .font_semibold()
         .child(title.into())
 }
@@ -543,30 +543,83 @@ fn capital(words: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-/// How you use it: a line each, side by side while there's room.
-pub(super) fn uses(of: &[rules::Use], cx: &App) -> AnyElement {
-    let accent = style::control_accent(cx);
-    h_flex()
+// --------------------------------------------------------- what it says
+
+/// One of its paragraphs, with its code and its bold drawn so.
+fn paragraph(text: &str, cx: &App) -> Div {
+    let theme = cx.theme();
+    let base = font(theme.font_family.clone());
+    let mut words = String::new();
+    let mut runs: Vec<TextRun> = Vec::new();
+    for (mark, bit) in rules::marked(text) {
+        words.push_str(bit);
+        runs.push(TextRun {
+            len: bit.len(),
+            font: match mark {
+                Mark::Plain => base.clone(),
+                Mark::Bold => Font {
+                    weight: FontWeight::SEMIBOLD,
+                    ..base.clone()
+                },
+                Mark::Code => font(theme.mono_font_family.clone()),
+            },
+            color: style::label_text(cx),
+            background_color: (mark == Mark::Code).then(|| style::code_background(cx)),
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    div()
+        .min_w_0()
+        .text_size(px(14.))
+        .line_height(px(21.))
+        .child(StyledText::new(words).with_runs(runs))
+}
+
+/// What it's for, or how it works.
+pub(super) fn paragraphs<'a>(
+    title: &'static str,
+    of: impl IntoIterator<Item = &'a String>,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
         .w_full()
-        .items_start()
-        .flex_wrap()
-        .gap(px(22.))
-        .children(of.iter().map(|u| {
+        .child(heading(title))
+        .child(
             v_flex()
-                .flex_1()
-                .min_w(px(150.))
-                .gap(px(7.))
-                .child(
-                    named(u.icon.as_deref().unwrap_or("circle.fill"), "circle.fill")
-                        .with_size(px(18.))
-                        .text_color(accent),
-                )
+                .w_full()
+                .gap(px(8.))
+                .children(of.into_iter().map(|p| paragraph(p, cx))),
+        )
+        .into_any_element()
+}
+
+/// How you use it, a step at a time.
+pub(super) fn steps(title: &'static str, of: &[String], cx: &App) -> AnyElement {
+    v_flex()
+        .w_full()
+        .child(heading(title))
+        .children(of.iter().enumerate().map(|(i, step)| {
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(12.))
+                .py(px(4.))
                 .child(
                     div()
-                        .text_size(px(14.))
-                        .line_height(px(19.))
-                        .child(u.text.clone()),
+                        .flex_none()
+                        .size(px(21.))
+                        .rounded_full()
+                        .bg(style::primary_opacity(cx, 0.1))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .font_semibold()
+                        .child((i + 1).to_string()),
                 )
+                .child(paragraph(step, cx).flex_1())
         }))
         .into_any_element()
 }

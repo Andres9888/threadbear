@@ -18,6 +18,10 @@ When('I press the up arrow', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'arrow', dir: 'up' });
 });
 
+When('I press the {word} arrow {int} time(s)', async function (this: ThreadbearWorld, dir: string, times: number) {
+  for (let press = 0; press < times; press += 1) await this.app.do({ cmd: 'arrow', dir });
+});
+
 When('I press Tab', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'tab' });
 });

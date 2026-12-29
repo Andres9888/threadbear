@@ -23,8 +23,8 @@
 // and the pictures it didn't draw go, least recently drawn first, out of
 // the GPU's atlas too. Pictures on screen stay, and the decode waits for
 // them to scroll away. Kept pictures are trimmed the same way before the
-// books fill (HEADROOM), so there's room when a picture opens. Bytes read
-// whole but not yet reserved for (a file, another Mac's answer) are held to WAITING_BYTES apiece for this Mac's
+// books fill (HEADROOM), so the next one needn't wait. Bytes read whole but not yet reserved for (a file,
+// another Mac's answer) are held to WAITING_BYTES apiece for this Mac's
 // and other Macs', and SVGs waiting their drawing turn to four of the
 // biggest (`Reads`), so a few big ones waiting don't hold up small ones. A
 // file is opened only once there's room for it.
@@ -44,9 +44,8 @@ pub(crate) const LIMITS: DecodeLimits = DecodeLimits::DEFAULT;
 /// Everything decoded and kept at once, decodes under way included.
 pub(crate) const BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// The share of the budget kept pictures leave free (a quarter), made in the
-/// background as they pile up, so a new picture starts at once rather than
-/// waiting over LOOK_AGAIN for a clear-out.
+/// One part in this many of the budget is left free of kept pictures, so a
+/// new one starts decoding at once.
 const HEADROOM: u64 = 4;
 
 /// Bytes read whole and waiting for their reservation, for this Mac's
@@ -102,7 +101,8 @@ pub(crate) struct Books {
     /// what's kept, not given back by any decode finishing, but never
     /// dropped to make room.
     held_bytes: u64,
-    /// A picture was kept past the headroom: the janitor trims once.
+    /// A picture was kept past the headroom: one clear-out is due. Only one,
+    /// as those on screen stay however many times it looks.
     trim: bool,
 }
 
@@ -160,14 +160,14 @@ impl Books {
         }
     }
 
-    /// Nothing waits for room and nothing's over the limit: the janitor
-    /// has nothing to do until a decode is refused room.
+    /// Nothing waits for room, nothing's over the limit and no trim is due:
+    /// the janitor has nothing to do until it's woken.
     pub(crate) fn idle(&self) -> bool {
         self.wanted == 0 && self.used <= self.limit && !self.trim
     }
 
-    /// Whether kept pictures have taken some of the headroom. Decodes under
-    /// way don't count: they give theirs back by themselves.
+    /// Whether kept pictures are into the headroom. Decodes under way don't
+    /// count, as they give theirs back.
     fn crowded(&self) -> bool {
         self.kept_bytes.saturating_add(self.held_bytes) > self.limit - self.limit / HEADROOM
     }
@@ -205,7 +205,7 @@ impl Books {
         self.used = self.used.saturating_add(ready.cost);
         self.kept_bytes = self.kept_bytes.saturating_add(ready.cost);
         self.trim |= self.crowded();
-        if self.trim || self.used > self.limit {
+        if !self.idle() {
             wake_janitor();
         }
         self.kept.insert(
@@ -238,8 +238,8 @@ impl Books {
         Some(kept.image)
     }
 
-    /// Making room for waiting decodes and the next ones, in two steps:
-    /// first every window is drawn again (`LookAgain`), then, at least `settle` later, the
+    /// Making room for a waiting decode, in two steps: first every window
+    /// is drawn again (`LookAgain`), then, at least `settle` later, the
     /// pictures not drawn since go, least recently drawn first, until what
     /// it wants fits and the headroom is free. One drawn since is on screen
     /// and stays.
@@ -899,18 +899,29 @@ pub(crate) fn draw_bytes(
 /// drawn at, in points, when it's known: a raster one is then shrunk to
 /// that many of the window's pixels before the GPU gets it (`decode`).
 pub(crate) fn icon_source(path: &str, side: Option<f32>) -> ImageSource {
+    shrunk(path, side, true)
+}
+
+/// A raster picture a stranger's folder names, shrunk as an icon is. An SVG
+/// under a picture's name isn't drawn.
+pub(crate) fn shot_source(path: &str, side: f32) -> ImageSource {
+    shrunk(path, Some(side), false)
+}
+
+fn shrunk(path: &str, side: Option<f32>, svg: bool) -> ImageSource {
     let path = PathBuf::from(path);
     // The size ahead of the stamp: a key ending in a newline has none.
     let rest = format!("{}\n{}", path.to_string_lossy(), stamp_of(&path));
     ImageSource::Custom(Arc::new(move |window, cx| {
         let fit = side.map(|side| icon_pixels(side, window.scale_factor()));
         let key = match fit {
-            Some(fit) => format!("icon {fit}\n{rest}"),
+            Some(fit) if svg => format!("icon {fit}\n{rest}"),
+            Some(fit) => format!("shot {fit}\n{rest}"),
             None => format!("icon\n{rest}"),
         };
         let origin = Origin::File {
             path: path.clone(),
-            svg: true,
+            svg,
             fit,
         };
         budgeted(&key, &origin, cx)

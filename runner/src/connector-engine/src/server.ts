@@ -20,6 +20,7 @@ import { type Mode, type Settings, loadSettings } from "./settings.ts";
 import { createGuardedFetch } from "./ssrf.ts";
 import { TokenStore } from "./tokens.ts";
 import { UpstreamManager } from "./upstreams.ts";
+import { sweepDownloads } from "./downloads.ts";
 import { sweepUploads } from "./uploads.ts";
 import { isServePeer } from "./serve-peer.ts";
 import { VERSION } from "./version.ts";
@@ -171,6 +172,7 @@ function run(
     allowLoopbackUpstreams: options.allowLoopbackUpstreams,
     debugMcp: options.debugMcp ?? process.env.CONNECTORS_DEBUG_MCP === "1",
     uploadsDir: layout.uploadsDir,
+    downloadsDir: layout.downloadsDir,
   });
 
   if (options.panel && mode === "tailscale") {
@@ -190,6 +192,7 @@ function run(
       log.info(`pruned ${removed.calls} calls, ${removed.states} sign-in states`);
       // Expired uploads go too. A new upload sweeps as well; this catches a quiet gateway.
       sweepUploads(layout.uploadsDir, Date.now());
+      sweepDownloads(layout.downloadsDir, Date.now());
     } catch (error) {
       log.error(`pruning failed: ${errorMessage(error)}`);
     }

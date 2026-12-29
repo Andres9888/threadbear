@@ -10,6 +10,7 @@ import { createPrivateKey, generateKeyPairSync, randomBytes, sign } from 'node:c
 import { request as httpsRequest } from 'node:https';
 import http2 from 'node:http2';
 import { v } from 'convex/values';
+import type { Id } from './_generated/dataModel';
 import { internal } from './_generated/api';
 import { internalAction, type ActionCtx } from './_generated/server';
 import { failureText } from './pushHealth';
@@ -19,7 +20,7 @@ import { API_VERSION } from './version';
 import { RELAY_REGISTER_MS, RELAY_REGISTER_TIMEOUT_MS } from './relayInstallStates';
 import { encryptWebPush, pinnedLookup, vapidAuthorization, WEB_PUSH_PLAINTEXT_MAX, type VapidKey } from './webPush';
 import { endpointProblem, privateAddress } from './webPushEndpoint';
-import { relayResponse } from './relayResponse';
+import { relayResponse, type RelayAnswer } from './relayResponse';
 
 // The push relay (relay/, docs/push-relay.md): Mike's Convex project that
 // holds his Apple key, for backends that don't have one. A deployment with
@@ -27,12 +28,16 @@ import { relayResponse } from './relayResponse';
 // off (and so notifications, for a backend with no key of its own).
 const RELAY_URL = 'https://impartial-hound-393.ap-southeast-2.convex.site';
 
+function getRelayUrl(): string {
+  return process.env.PUSH_RELAY_URL || RELAY_URL;
+}
+
 // platform "android" (API 66): apnsToken is the phone's Firebase token, and the
 // push goes through the relay to Firebase, even for a backend with an Apple
 // key of its own, which has no use for Android.
 // platform "webpush" (API 93, the F-Droid build): apnsToken is a UnifiedPush
 // endpoint and this deployment posts to it itself (sendWebPush), relay or not.
-type Target = { apnsToken: string; environment: 'sandbox' | 'production'; notify: 'away' | 'always' | 'off'; pushKey?: string; platform?: 'android' | 'webpush'; webPush?: { p256dh: string; auth: string } };
+type Target = { deviceId: Id<'devices'>; updatedAt: number; relayPaused: boolean; apnsToken: string; environment: 'sandbox' | 'production'; notify: 'away' | 'always' | 'off'; pushKey?: string; platform?: 'android' | 'webpush'; webPush?: { p256dh: string; auth: string } };
 
 // Public site address, also used for the VAPID subject.
 const siteUrl = (): string | undefined => process.env.CONVEX_SITE_URL;
@@ -122,12 +127,22 @@ async function relaySend(url: string, install: Install, alert: { title: string; 
   return { status: res.status, valid: res.valid, r: res.body };
 }
 
+// Only a provider-specific stale-token reply warrants a short pause.
+// A relay never decides whether the phone stays registered.
+function shouldPauseRelayRetries(t: Target, status: number, r: RelayAnswer): boolean {
+  if (status !== 200 || r.ok !== false || r.gone !== true) return false;
+  if (t.platform === 'android') return r.status === 404 && r.reason === 'UNREGISTERED';
+  return (r.status === 410 && (r.reason === undefined || r.reason === 'Unregistered')) || (r.status === 400 && r.reason === 'BadDeviceToken');
+}
+
 // Through the relay. A phone that sent its pushKey gets the title and text
 // sealed with it, so the relay forwards only ciphertext; an older app
 // without one gets the relay's plain "A thread needs you", never the text.
-async function sendViaRelay(ctx: ActionCtx, alert: { title: string; body: string; threadId: string }, targets: Target[]): Promise<SendSummary> {
+async function sendViaRelay(ctx: ActionCtx, alert: { title: string; body: string; threadId: string }, phones: Target[]): Promise<SendSummary> {
   if (process.env.PUSH_RELAY === 'off') return { sent: 0, failed: 0, skipped: 'relayOff' };
-  const url = process.env.PUSH_RELAY_URL || RELAY_URL;
+  const targets = phones.filter((t) => !t.relayPaused);
+  if (!targets.length) return { sent: 0, failed: 0, skipped: 'relayBackoff' };
+  const url = getRelayUrl();
   const until = Date.now() + 30_000;
   const first = await relayInstall(ctx, url, undefined, until);
   if ('failure' in first) return { sent: 0, failed: targets.length, broken: targets.length, failure: first.failure };
@@ -181,7 +196,7 @@ async function sendViaRelay(ctx: ActionCtx, alert: { title: string; body: string
       // relay's own HTTP status and error.
       const said = failureText(typeof r.status === 'number' ? r.status : status, r.reason ?? r.error);
       console.warn(`[relay] ${said} for …${t.apnsToken.slice(-6)}`);
-      if (r.gone && r.status !== 0) await ctx.runMutation(internal.devices.drop, { apnsToken: t.apnsToken });
+      if (shouldPauseRelayRetries(t, status, r)) await ctx.runMutation(internal.devices.pauseRelayRetries, { url, deviceId: t.deviceId, updatedAt: t.updatedAt });
       else {
         broken++;
         failure ??= said;
@@ -292,7 +307,7 @@ function both(a: SendSummary, b: SendSummary): SendSummary {
 
 async function deliver(ctx: ActionCtx, alert: { title: string; body: string; threadId: string }, which: (notify: 'away' | 'always' | 'off', target: Target) => boolean): Promise<SendSummary> {
   // Not to a phone that has this thread open on screen (phone:setViewing).
-  const all: Target[] = await ctx.runQuery(internal.devices.targets, { about: alert.threadId });
+  const all: Target[] = await ctx.runQuery(internal.devices.targets, { about: alert.threadId, relayUrl: getRelayUrl() });
   const chosen = all.filter((t) => which(t.notify, t));
   if (!chosen.length) return { sent: 0, failed: 0, skipped: 'noDevices' };
   // UnifiedPush phones are sent to from here, whatever else is set up.
@@ -557,11 +572,11 @@ export const clear = internalAction({
     // Not UnifiedPush phones (the F-Droid build) yet: they'd need a clear of
     // their own through sendWebPush, and their notifications still come down
     // when the thread is opened there.
-    const targets = ((await ctx.runQuery(internal.devices.targets, {})) as Target[]).filter((t) => t.notify !== 'off' && t.platform !== 'webpush');
+    const targets = ((await ctx.runQuery(internal.devices.targets, { relayUrl: getRelayUrl() })) as Target[]).filter((t) => t.notify !== 'off' && t.platform !== 'webpush');
     if (!targets.length) return { sent: 0, failed: 0 };
     const cfg = apnsConfig();
     const direct = cfg && process.env.PUSH_VIA !== 'relay' ? targets.filter((t) => t.platform !== 'android') : [];
-    const relayed = targets.filter((t) => !direct.includes(t));
+    const relayed = targets.filter((t) => !direct.includes(t) && !t.relayPaused);
     let sent = 0;
     let failed = 0;
     if (direct.length && cfg) {
@@ -588,7 +603,7 @@ export const clear = internalAction({
       }
     }
     if (relayed.length && process.env.PUSH_RELAY !== 'off') {
-      const url = process.env.PUSH_RELAY_URL || RELAY_URL;
+      const url = getRelayUrl();
       const until = Date.now() + 30_000;
       const install = await relayInstall(ctx, url, undefined, until);
       if ('failure' in install) return { sent, failed: failed + relayed.length };
@@ -611,9 +626,7 @@ export const clear = internalAction({
         else {
           failed++;
           console.warn(`[relay] clear ${failureText(typeof r.status === 'number' ? r.status : (res?.status ?? 0), r.reason)} for …${t.apnsToken.slice(-6)}`);
-          // A phone the relay says is gone goes, as after a send: each clear
-          // to it uses up the relay's bad-token allowance (Daybreak 169).
-          if (r.gone && r.status !== 0) await ctx.runMutation(internal.devices.drop, { apnsToken: t.apnsToken });
+          if (shouldPauseRelayRetries(t, res.status, r)) await ctx.runMutation(internal.devices.pauseRelayRetries, { url, deviceId: t.deviceId, updatedAt: t.updatedAt });
         }
       }
     }

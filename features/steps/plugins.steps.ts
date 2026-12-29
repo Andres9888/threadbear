@@ -10,7 +10,8 @@ type Row = { name: string; line: string; full: boolean; dot: boolean; picked: bo
 type Projects = { everywhere: boolean | null; folders: string[]; note: string | null };
 type Section = { title: string; lines: { text: string }[] };
 type Detail = {
-  title: string; icon: string; line: string | null; full: boolean; waits: string | null; problems: string[]; notes: string[]; about: string | null; uses: string[];
+  title: string; icon: string; line: string | null; full: boolean; waits: string | null; problems: string[]; notes: string[]; about: string | null; uses: string[]; how: string[];
+  pictures: string[]; repo: string | null;
   sketch: { buttons: string[]; checks: string[]; panel: { title: string; summary: string | null; shows: string | null; rows: string[] } | null } | null;
   sections: Section[]; choose: Projects | null; main: { label: string; tip: string; blocked: string | null } | null; stay: string | null; on: boolean | null;
   projects: Projects | null; versions: { text: string; button: string | null; tip: string | null }[]; from: string; version: string | null; sharedBy: string | null;
@@ -26,14 +27,14 @@ type Get = {
 type Card = { name: string; line: string; kind: string; by: string };
 type Others = { newest: Card[]; all: Card[] | null; problem: string | null };
 type Plugins = {
-  on: boolean; loaded: boolean; listRevision: number | null; groups: { name: string; rows: Row[] }[]; note: string | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
+  on: boolean; loaded: boolean; listRevision: number | null; groups: { name: string; rows: Row[] }[]; note: string | null; picture: number | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
   refusal: { message: string; byProjects: boolean } | null; busy: string[]; adding: boolean; get: Get; others: Others;
 };
 const plugins = (d: unknown): Plugins | undefined => (d as { sidebar?: { plugins?: Plugins } }).sidebar?.plugins;
 const detail = (d: unknown): Detail | null => plugins(d)?.detail ?? null;
 const sheet = (d: unknown): Sheet | null => plugins(d)?.sheet ?? null;
 const rows = (d: unknown): Row[] => plugins(d)?.groups.flatMap((g) => g.rows) ?? [];
-const words = (x: Detail): string => [x.title, x.line ?? '', x.waits ?? '', ...x.problems, ...x.notes, x.about ?? '', ...x.uses, x.from].join('\n');
+const words = (x: Detail): string => [x.title, x.line ?? '', x.waits ?? '', ...x.problems, ...x.notes, x.about ?? '', ...x.uses, ...x.how, x.from].join('\n');
 const under = (sections: Section[] | undefined, title: string): string[] | undefined => sections?.find((s) => s.title === title)?.lines.map((l) => l.text);
 
 When('I open the Plugins page', async function (this: ThreadbearWorld) {
@@ -89,6 +90,29 @@ Then("the plugin's page says {string}", async function (this: ThreadbearWorld, t
 
 Then("the plugin's page doesn't say {string}", async function (this: ThreadbearWorld, text: string) {
   await this.until(`no "${text}"`, (d) => detail(d) !== null && !words(detail(d)!).includes(text));
+});
+
+// The small ones' tooltips say what each shows.
+Then("the plugin's page shows {string} big, of {int} screenshots", async function (this: ThreadbearWorld, text: string, count: number) {
+  await this.until(`"${text}" big, of ${count}`, (d) => {
+    const all = detail(d)?.pictures;
+    return all?.length === count && all[plugins(d)!.picture!] === text && detail(d)!.sketch === null;
+  });
+});
+
+When("I click the plugin's screenshot {string}", async function (this: ThreadbearWorld, text: string) {
+  await scrollTo(this, `Show “${text}”`);
+  await this.app.do({ cmd: 'click', title: `Show “${text}”` });
+});
+
+When("I click the plugin's big screenshot", async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Open the picture' });
+});
+
+Then("the plugin's page links to the repo {string}", async function (this: ThreadbearWorld, name: string) {
+  await this.until(`the repo ${name}`, (d) => detail(d)?.repo === name);
+  await scrollTo(this, `Open ${name} in your browser`);
+  await scrollTo(this, "Say what you'd like changed, on its GitHub page");
 });
 
 Then('the picture of the plugin has the button {string} and the rows {string}', async function (this: ThreadbearWorld, button: string, want: string) {

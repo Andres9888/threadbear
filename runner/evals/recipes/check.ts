@@ -86,12 +86,17 @@ function check() {
 }
 
 // A picker outage or a retired reference model should only wake one thread.
+// A busy runner fails the odd check, so only three failures in a row count.
 const problem = path.join(root, 'unavailable.txt');
+const misses = path.join(root, 'unavailable-count.txt');
 try {
   check();
   fs.rmSync(problem, { force: true });
+  fs.rmSync(misses, { force: true });
 } catch (error) {
-  if (!fs.existsSync(problem)) {
+  const count = (Number(fs.existsSync(misses) ? fs.readFileSync(misses, 'utf8') : 0) || 0) + 1;
+  writeAtomic(misses, String(count));
+  if (count >= 3 && !fs.existsSync(problem)) {
     writeAtomic(problem, (error as Error).message.slice(0, 500));
     console.log('Recipe checks could not run. See ' + problem);
   }

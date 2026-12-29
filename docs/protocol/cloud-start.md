@@ -20,8 +20,8 @@ restart of the app or the runner.
 
 What goes with it:
 
-- **The repo.** `{ origin, subfolder, baseBranch }`, read as for a
-  [virtual runner](../virtual-runners.md) (`repoOf`): an https address, or
+- **The repo.** `{ origin, subfolder, baseBranch }`, read by
+  `repoOf` (`runner/src/clone-repo.ts`): an https address, or
   GitHub's ssh form as its https one, never with credentials. Cloud uses its own
   copy in `~/work` or clones one, and starts on the base branch as origin has
   it, unless that copy has changes, commits or a thread of its own on another

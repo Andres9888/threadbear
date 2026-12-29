@@ -64,6 +64,8 @@ what the iPhone has.
 | PhotoUpload, VideoPrep, VideoUpload | `PhotoUpload.kt`, `VideoPrep.kt` | 4, API 114 |
 | InboxMoves.swift, Tucks.swift | `InboxMoves.kt`, `Tucks.kt` | 5 |
 | ThreadSearch (Inbox.swift) | `Search.kt` | 5 |
+| open-at.ts, sections.ts (the website's: marked words, opening at a message) | `SearchWords.kt`, `OpenAt.kt`, `ThreadReader.kt`, drawn by the app's `FoundMessage.kt` | 28 Dec |
+| NewestFollower.swift, ReadingPlace.swift, RowPlaces.swift | `ThreadScroll.kt`, moved by the app's `TranscriptList.kt` | 29 Dec |
 | NotifyMode, AppModel's runner order and offline line | `Settings.kt` | 5 |
 | AppModel's StartingThread (new threads on their way) | `Starting.kt` | 5 |
 | PendingCommand.swift, PendingCommands.swift (a command sent and waited on, and its one watcher; shared/cases/pending-commands.json) | `PendingCommand.kt`, `PendingCommands.kt` | 6 |
@@ -241,12 +243,59 @@ The inbox's search is always showing. It matches titles, last replies, the
 librarian's search words and places in what the phone has, and after a 300 ms
 pause asks Convex once (`phone:search` with `everywhere`, from API 74) for
 threads with the words in a message, and archived ones past the newest 100.
-Each goes under the heading its own state gives (`ThreadSearch`); `ThreadAsk`
-asks, asks again when one moves, and says so when it couldn't. Rows swipe left
+One that matches by name goes under the heading its own state gives; the rest
+go last, under "Inside threads", with the line that has the words and when it
+was said (`ThreadSearch`, by the website's rules in docs/website.md, "Inside
+threads"). `ThreadAsk` asks, asks again when one moves, and says so when it
+couldn't, with Try again. Tapping one with a line opens the thread at that
+message (`thread/{id}?m=<seq>&q=<words>`).
+
+`ThreadReader` (kit) then has all that's read of an open thread. It reads back
+to the message, ten pages at a time, and says so when it's gone or couldn't be
+loaded. A message that couldn't be loaded is looked for again when the
+connection's back only if the reader did nothing. The mark (a bar beside it, a
+wash that fades, the words) goes by the message's number and never moves the
+view.
+
+`ThreadScroll` (kit) has who scrolls it, by three rules:
+
+- One thing scrolls it at a time: the app going somewhere (the message, the
+  end), or the reader by any means (a finger, a wheel, keys, TalkBack). Each
+  ends the one before. The list's nested scroll hears every scroll but the
+  app's own, so any that comes that way is the reader's, until it stops and no
+  finger is on the list: a finger held still counts too (a fling caught, words
+  being picked out). A tap, typing or leaving ends the arrival too.
+- It keeps up with new messages until the reader scrolls away from the end
+  (more than 40 dp), and then not until they scroll back there, tap Go to
+  latest, send something, or arrive at a message with the end on screen. The
+  end coming to them, because a turn folded, isn't that. Only something new at
+  the end is scrolled to, not older pages or a turn that folds.
+- Otherwise the rows they stopped at stay where they are, whatever changes
+  around them: the lowest that's still there, or else the "Worked for" line
+  that has its message. Rows that change under a finger are left alone. Turned
+  round in mid-scroll, or brought back after the phone closed the app, the
+  place is wherever the list is as the next change comes.
+
+Back from a while away, with more than a page of new messages since, a reader
+further up keeps their place: the ones between are read first and put in at
+once (`MessageHistory.takeJoined`), never while they're scrolling. When they
+can't be read it tries four more times while connected. Past ten pages it
+doesn't, and Go to latest shows the newest. How many are missing can't be told
+from the numbers, which count events.
+
+Rows swipe left
 to archive and right to hibernate (wake, a starred one that's asleep), and
 a long press has Star, Hibernate, Archive, Mark as read and Copy Thread ID.
 Archive and hibernate hide the row at once and wait for the runner
-(ShellModel), as the iPhone's do.
+(ShellModel), as the iPhone's do. Whatever the reader changes waits up to 15
+seconds for a connection, on whichever client the app has by then, and then
+fails for good: it's never handed to a client without one, as that says it
+failed, keeps it and sends it later (`PhoneBackend.write`). What the app sends
+by itself (registering for notifications, which thread is open, letting go of a
+photo that wasn't sent) still may go later, as it should.
+The model picker stays open after an effort or a login, so while that's being
+sent it takes no other tap, and fades after 0.3 seconds (`ThreadSettings`).
+Once the server has it the next tap goes on its own, and both show.
 
 ## Slices
 

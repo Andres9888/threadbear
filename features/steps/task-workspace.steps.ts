@@ -443,3 +443,21 @@ Then('the runner was asked to change the view {string}', async function (this: T
 When('I close the menu', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'escape' });
 });
+
+Given('the runner holds task changes', async function (this: ThreadbearWorld) {
+  okValue(await this.app.do({ cmd: 'mock', method: 'holdTaskWrites', params: { hold: true } }));
+});
+
+When('the runner saves the held changes', async function (this: ThreadbearWorld) {
+  okValue(await this.app.do({ cmd: 'mock', method: 'holdTaskWrites', params: { hold: false } }));
+});
+
+// Relay keys starts waiting in Backlog, so checking its state alone would
+// pass before the runner received either change.
+Then('the task {string} is saved as waiting outside any list', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" waiting outside any list`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { state: string; list?: string } };
+    return task?.state === 'waiting' && !task.list;
+  });
+});

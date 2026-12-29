@@ -1,7 +1,7 @@
 // The phones registered for push (phone:registerDevice), as push.ts
 // needs them, and the thread a push is about.
 import { ConvexError, v } from 'convex/values';
-import { internalMutation, internalQuery, type MutationCtx } from './_generated/server';
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Id } from './_generated/dataModel';
 import { relayInstall } from './machines';
 import { RELAY_FRESH_MS, RELAY_REGISTER_TIMEOUT_MS, RELAY_VERIFY_SPARE_MS } from './relayInstallStates';
@@ -17,16 +17,18 @@ import { nextHealth } from './pushHealth';
 // `about`: the thread a push is for. A phone that has it open on screen is
 // left out (pushTargets.ts viewingThread).
 export const targets = internalQuery({
-  args: { about: v.optional(v.string()) },
-  returns: v.array(v.object({ apnsToken: v.string(), environment: v.union(v.literal('sandbox'), v.literal('production')), notify: v.union(v.literal('away'), v.literal('always'), v.literal('off')), pushKey: v.optional(v.string()), platform: v.optional(v.union(v.literal('android'), v.literal('webpush'))), webPush: v.optional(v.object({ p256dh: v.string(), auth: v.string() })) })),
-  handler: async (ctx, { about }) => {
+  args: { about: v.optional(v.string()), relayUrl: v.optional(v.string()) },
+  returns: v.array(v.object({ deviceId: v.id('devices'), updatedAt: v.number(), relayPaused: v.boolean(), apnsToken: v.string(), environment: v.union(v.literal('sandbox'), v.literal('production')), notify: v.union(v.literal('away'), v.literal('always'), v.literal('off')), pushKey: v.optional(v.string()), platform: v.optional(v.union(v.literal('android'), v.literal('webpush'))), webPush: v.optional(v.object({ p256dh: v.string(), auth: v.string() })) })),
+  handler: async (ctx, { about, relayUrl }) => {
+    const retries = relayUrl ? (await relayRegistration(ctx, relayUrl))?.relayBackoff?.retries : undefined;
     const now = Date.now();
     const tokens = await ctx.db.query('tokens').collect();
     const out = [];
     for await (const d of ctx.db.query('devices')) {
       if (!hasLiveToken(d, tokens, now)) continue;
       if (about !== undefined && viewingThread(d, about, now)) continue;
-      out.push({ apnsToken: d.apnsToken, environment: d.environment, notify: d.notify ?? ('away' as const), ...(d.pushKey ? { pushKey: d.pushKey } : {}), ...(d.platform ? { platform: d.platform } : {}), ...(d.webPush ? { webPush: d.webPush } : {}) });
+      const relayPaused = retries?.some((r) => r.deviceId === d._id && r.updatedAt === d.updatedAt && r.retryAt > now) ?? false;
+      out.push({ deviceId: d._id, updatedAt: d.updatedAt, relayPaused, apnsToken: d.apnsToken, environment: d.environment, notify: d.notify ?? ('away' as const), ...(d.pushKey ? { pushKey: d.pushKey } : {}), ...(d.platform ? { platform: d.platform } : {}), ...(d.webPush ? { webPush: d.webPush } : {}) });
     }
     return out;
   },
@@ -127,7 +129,7 @@ export const relayRefused = internalMutation({
   },
 });
 
-async function relayRegistration(ctx: MutationCtx, url: string) {
+async function relayRegistration(ctx: MutationCtx | QueryCtx, url: string) {
   return await ctx.db.query('relayRegistrations').withIndex('by_url', (q) => q.eq('url', url)).first();
 }
 
@@ -243,6 +245,34 @@ export const alerted = internalMutation({
       if (t.alertedAt !== undefined) await ctx.db.patch(t._id, { alertedAt: undefined });
       await ctx.scheduler.runAfter(0, internal.push.clear, { threadId });
     }
+    return null;
+  },
+});
+
+// A relay can report delivery failures, but cannot remove a registration.
+// Back off locally to spare the install's shared bad-token allowance.
+export const pauseRelayRetries = internalMutation({
+  args: { url: v.string(), deviceId: v.id('devices'), updatedAt: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { url, deviceId, updatedAt }) => {
+    const row = await relayRegistration(ctx, url);
+    if (!row || (await ctx.db.get('devices', deviceId))?.updatedAt !== updatedAt) return null;
+    const now = Date.now();
+    const hourMs = 60 * 60_000;
+    const hourStart = now - (now % hourMs);
+    const previous = row.relayBackoff;
+    const failures = 1 + (previous?.hourStart === hourStart ? previous.failures : 0);
+    const retries = (previous?.retries ?? []).filter((r) => r.retryAt > now && r.deviceId !== deviceId);
+    const pauseMs = 15 * 60_000;
+    retries.push({ deviceId, updatedAt, retryAt: now + pauseMs });
+    // The shared relay admits 20 bad tokens per UTC hour. At half that,
+    // extend only pauses started this hour, at most to the next reset.
+    if (failures >= 10) {
+      for (const retry of retries) {
+        if (retry.retryAt >= hourStart + pauseMs) retry.retryAt = Math.max(retry.retryAt, hourStart + hourMs);
+      }
+    }
+    await ctx.db.patch('relayRegistrations', row._id, { relayBackoff: { hourStart, failures, retries: retries.slice(-100) } });
     return null;
   },
 });

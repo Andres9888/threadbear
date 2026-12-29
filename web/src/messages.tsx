@@ -19,7 +19,7 @@ import { useConvex, useMutation } from 'convex/react';
 import { useLiveQuery } from './live';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { OpenReview } from './review-open';
 import { bareLinks, draftFrom, fenceClosed, draftHTML, draftLabel, draftLines, draftPlainText, editedLabel, type Draft, type Span } from './draft';
 import { planBody, planStatus, planTitle } from './plan';
@@ -247,6 +247,14 @@ function nodeWords(node: LinkNode): string | undefined {
   return words.includes(undefined) ? undefined : words.join('');
 }
 
+// A thread shared without its pictures (share:view's `pictures`): where one
+// was, the page says so rather than its alt text, which describes it.
+export const PicturesHidden = createContext(false);
+
+export function PrivatePicture() {
+  return <span className="private-picture">Private picture</span>;
+}
+
 // A message's text as Markdown, its links opening in a new tab. A picture
 // written as a path on Mike's Mac shows from `pictures` (src to URL) when
 // it was uploaded for a shared thread, and as its alt text otherwise,
@@ -278,6 +286,7 @@ export function MessageText({
   // The exact text Markdown reads, so a block's position can be looked up in it.
   const markdown = escapeDestinations(text);
   const openReview = useContext(OpenReview);
+  const picturesHidden = useContext(PicturesHidden);
   return (
     <div className="md" id={seq === undefined ? undefined : stepId(seq)}>
       <Markdown
@@ -324,7 +333,7 @@ export function MessageText({
                 );
               }
               return (
-                <span className="picture-chip" title="This picture is only on your Mac: it was pasted before pictures went up, is over 10 MB, or pictures are turned off on that runner">
+                <span className="picture-chip" title={picturesHidden ? 'This thread is shared without its pictures' : 'This picture is only on your Mac: it was pasted before pictures went up, is over 10 MB, or pictures are turned off on that runner'}>
                   <Icon.Photo />
                   Picture {picture}
                 </span>
@@ -420,6 +429,7 @@ export function MessageText({
           // address is a link, never fetched by the page (picture-src.ts).
           img: ({ src, alt }) => {
             const picture = pictureSrc(typeof src === 'string' ? src : '', pictures);
+            if (picture.kind === 'none' && picturesHidden) return <PrivatePicture />;
             if (picture.kind === 'none') return <span className="muted">[{alt || 'image'}]</span>;
             if (picture.kind === 'link') {
               return (

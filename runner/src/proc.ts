@@ -642,7 +642,7 @@ function killTreeWindows(pid: number): boolean {
 }
 
 // True if the group is alive and still the one that was recorded.
-function sameGroup(g: Group & { startedAt?: string }, commandHint?: string): boolean {
+export function sameGroup(g: Group & { startedAt?: string }, commandHint?: string): boolean {
   if (!g || typeof g.pgid !== 'number' || g.pgid <= 1 || !groupAlive(g.pgid)) return false;
   const leader = processInfo(g.pgid);
   // A pid is reused on Windows, and nothing holds it as a group does on a
@@ -708,9 +708,10 @@ export function processInfo(pid: number): ProcessInfo | null {
   }
 }
 
-// One ps reading; throws if the process is gone.
+// One ps reading; throws if the process is gone. -ww: Linux's ps cuts the
+// line at $COLUMNS, which whoever runs tb sets.
 function psRow(pid: number, env: NodeJS.ProcessEnv): ProcessInfo | null {
-  const out = execFileSync('/bin/ps', ['-o', 'pgid=,lstart=,command=', '-p', String(pid)], { encoding: 'utf8', env }).trim();
+  const out = execFileSync('/bin/ps', ['-ww', '-o', 'pgid=,lstart=,command=', '-p', String(pid)], { encoding: 'utf8', env }).trim();
   // lstart is five fields in the C locale: "Mon Oct 26 15:04:05 2026".
   const m = /^(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(.*)$/.exec(out);
   return m ? { pgid: Number(m[1]), lstart: m[2].replace(/\s+/g, ' '), command: m[3] } : null;

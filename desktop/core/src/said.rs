@@ -1,13 +1,15 @@
 // What was said in this computer's threads, for the sidebar's search
 // (`threads.said`; docs/protocol/threads.md, "Searching what was said"): when
-// to ask the runner, which answer still counts, and which threads to list.
-// There's no window or connection in it, and nothing shows it yet: where its
-// rows go is still to be picked. Whoever draws them calls `typed` as the
-// words change, waits PAUSE_MS, sends `params` if the ask is still `due`, and
-// gives the answer to `answered`, which says if it's to be asked again.
+// to ask the runner, which answer still counts, which threads to list, and
+// which words to mark. There's no window or connection in it: gpui's
+// inside_threads.rs calls `typed` as the words change, waits PAUSE_MS, sends
+// `params` if the ask is still `due`, and gives the answer to `answered`,
+// which says if it's to be asked again.
 use crate::archive_search::searchable;
+use crate::inbox::fold;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// The experiment's id in hello's `experiments`.
 pub const EXPERIMENT: &str = "archiveSearch";
@@ -25,6 +27,17 @@ pub enum Who {
     You,
     Agent,
     Tool,
+}
+
+impl Who {
+    /// As a row names them, before what was said.
+    pub fn name(self) -> &'static str {
+        match self {
+            Who::You => "You",
+            Who::Agent => "Agent",
+            Who::Tool => "Tool",
+        }
+    }
 }
 
 /// A thread the words were said in, and the event that says them best
@@ -96,13 +109,15 @@ struct Found {
     query: String,
     hits: Vec<Hit>,
     partial: bool,
+    /// Asked twice, and neither was answered.
+    failed: bool,
 }
 
 /// The search's side of it.
 #[derive(Clone, Debug, Default)]
 pub struct Said {
     /// The runner has thread search off, or doesn't know the method: it isn't
-    /// asked again until the next hello.
+    /// asked again until the next hello, or the experiment is switched on.
     off: bool,
     tickets: u64,
     asking: Option<Ask>,
@@ -112,16 +127,25 @@ pub struct Said {
 }
 
 impl Said {
-    /// A new hello: the runner may have thread search now.
+    /// A new hello: the runner may have thread search now, and what the old
+    /// connection failed to answer is worth asking again.
     pub fn hello(&mut self) {
         self.off = false;
+        if self.found.as_ref().is_some_and(|f| f.failed) {
+            self.found = None;
+        }
     }
 
     /// The box reads `query`, called as often as it's drawn: the question to
-    /// put once typing pauses, if there's a new one. `on`: the experiment is
-    /// on for this computer's runner. Whatever was asked before is let go.
+    /// put once typing pauses, if there's a new one. `on`: the runner has the
+    /// experiment on, not only the switch, or it says "off" and isn't asked
+    /// again. Call it as that changes too. Whatever was asked
+    /// before is let go.
     pub fn typed(&mut self, query: &str, on: bool) -> Option<Ask> {
         let query = query.trim();
+        if !on {
+            self.off = false;
+        }
         if !on || self.off || !searchable(query) {
             self.asking = None;
             self.found = None;
@@ -151,8 +175,7 @@ impl Said {
     }
 
     /// The runner's answer to `ask`, or its error's code. One that fails is
-    /// put once more, and then finds nothing and says nothing: the threads
-    /// found by name are there all the same.
+    /// put once more, and then it's `failed`.
     pub fn answered(&mut self, ask: &Ask, answer: Result<&Value, i64>) -> Then {
         if !self.due(ask) {
             return Then::Late;
@@ -182,6 +205,7 @@ impl Said {
                 .map(|a| a.iter().filter_map(Hit::decode).collect())
                 .unwrap_or_default(),
             partial: v["partial"].as_bool() == Some(true),
+            failed,
         });
         Then::Shown
     }
@@ -194,6 +218,11 @@ impl Said {
     /// It ran out of time for `query`: there may be more threads.
     pub fn partial(&self, query: &str) -> bool {
         self.for_words(query).is_some_and(|f| f.partial)
+    }
+
+    /// It couldn't be searched for `query`, asked twice.
+    pub fn failed(&self, query: &str) -> bool {
+        self.for_words(query).is_some_and(|f| f.failed)
     }
 
     /// The threads to list for the box as it reads now, best first, each
@@ -216,6 +245,40 @@ impl Said {
     fn for_words(&self, query: &str) -> Option<&Found> {
         self.found.as_ref().filter(|f| f.query == query.trim())
     }
+}
+
+/// Where the words of a search are in `text`, as byte ranges, left to right:
+/// whole words, and the last one typed the start of one too unless it's under
+/// three letters, as the runner matches them (`typedMatch`). Case and accents
+/// don't matter.
+pub fn marks(text: &str, query: &str) -> Vec<Range<usize>> {
+    let wanted: Vec<String> = words(query).into_iter().map(|r| fold(&query[r])).collect();
+    let Some(last) = wanted.last() else {
+        return Vec::new();
+    };
+    let starts = !last.is_ascii() || last.len() >= 3;
+    words(text)
+        .into_iter()
+        .filter(|r| {
+            let word = fold(&text[r.clone()]);
+            wanted.contains(&word) || (starts && word.starts_with(last.as_str()))
+        })
+        .collect()
+}
+
+/// Each run of letters and digits, with the accents written after them.
+fn words(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (at, c) in text.char_indices() {
+        let accent = ('\u{300}'..='\u{36f}').contains(&c);
+        let end = at + c.len_utf8();
+        match out.last_mut() {
+            Some(word) if word.end == at && (accent || c.is_alphanumeric()) => word.end = end,
+            _ if c.is_alphanumeric() => out.push(at..end),
+            _ => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -317,6 +380,47 @@ mod tests {
         let next = said.typed("walnuts go", true).expect("asked");
         assert!(!said.due(&ask));
         assert_eq!(said.answered(&next, Err(-32000)), Then::Again, "its own go");
+    }
+
+    #[test]
+    fn switched_off_and_on_again_it_is_asked_again() {
+        let mut said = Said::default();
+        let ask = said.typed("walnut", true).expect("asked");
+        said.answered(&ask, Ok(&json!({ "threads": [], "off": "experiment" })));
+        assert_eq!(said.typed("walnut", true), None);
+        assert_eq!(said.typed("walnut", false), None);
+        assert!(said.typed("walnut", true).is_some());
+    }
+
+    #[test]
+    fn a_new_connection_asks_again_only_what_failed() {
+        let mut said = Said::default();
+        let ask = said.typed("walnut", true).expect("asked");
+        said.answered(&ask, Err(-2));
+        said.answered(&ask, Err(-1));
+        said.hello();
+        let ask = said.typed("walnut", true).expect("asked again");
+        said.answered(&ask, Ok(&answer(&["a"])));
+        said.hello();
+        assert_eq!(said.typed("walnut", true), None);
+        assert_eq!(ids(&said, "walnut", &[]), ["a"]);
+    }
+
+    #[test]
+    fn marks_whole_words_and_the_last_ones_start() {
+        let got = |text: &'static str, query: &str| -> Vec<&'static str> {
+            marks(text, query).into_iter().map(|r| &text[r]).collect()
+        };
+        assert_eq!(
+            got(
+                "The waln\u{fc}t's other walnuts, not a thermos",
+                "the Walnut"
+            ),
+            ["The", "waln\u{fc}t", "walnuts"]
+        );
+        assert_eq!(got("wa\u{308}lnut boards", "w\u{e4}ln"), ["wa\u{308}lnut"]);
+        assert_eq!(got("walnuts and a walnut", "walnut bo"), ["walnut"]);
+        assert!(got("anything", " ?! ").is_empty());
     }
 
     #[test]

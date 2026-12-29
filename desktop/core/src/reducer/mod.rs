@@ -32,7 +32,7 @@ pub use event::*;
 pub use feed::{FeedAction, ThreadFeed};
 pub use format::{cost_text, duration, short_tokens, token_line, TurnTokens};
 pub use groups::{BackgroundWork, DiffPreview, WorkSummary};
-pub use model::{PrependResult, TranscriptChange, TranscriptModel};
+pub use model::{AfterCard, PrependResult, TranscriptChange, TranscriptModel};
 pub use note_view::{
     gap_view, is_out_of_note, note_view, schedule_view, NoteFact, NoteKind, NoteTone, NoteView,
 };

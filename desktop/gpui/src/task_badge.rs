@@ -27,8 +27,7 @@ impl Threadbear {
         self.task_badges().iter().any(|b| b.count > 0)
     }
 
-    /// The Tasks button's counts and tip. A ready task's blue dot becomes
-    /// the star beside a count rather than hiding under one.
+    /// The Tasks button's counts and tip.
     pub(crate) fn dress_tasks_button(&self, button: &mut crate::rails::RailButton) {
         let badges = self.task_badges();
         let shown: Vec<(BadgeColor, usize)> = badges
@@ -36,9 +35,6 @@ impl Threadbear {
             .filter(|b| b.count > 0)
             .map(|b| (b.color, b.count))
             .collect();
-        let unread = self.has_unread_tasks();
-        button.dot = unread && shown.is_empty();
-        button.star = unread && !shown.is_empty();
         button.stack = shown;
         button.aria = Some("Tasks".to_owned());
         button.tip = match views::badges_tip(&badges) {

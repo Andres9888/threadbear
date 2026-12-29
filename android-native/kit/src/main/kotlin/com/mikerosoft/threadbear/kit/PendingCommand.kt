@@ -156,7 +156,7 @@ sealed interface PendingCommand {
     /** The line a control that's timed out shows: where it's got to. */
     val timedOutNote: String? get() = when (this) {
         is TimedOut -> when {
-            id == null -> "The phone couldn't reach Threadbear's server. Try again."
+            id == null -> OUT_OF_REACH
             taken -> "The Mac has this but hasn't said how it went yet."
             else -> "The Mac hasn't picked this up. It may be asleep or offline; it runs when the Mac is back."
         }
@@ -168,6 +168,8 @@ sealed interface PendingCommand {
         const val DEADLINE_MS = 20_000L
         /** What a cancelled command's failure says (the backend's own note too). */
         const val CANCELLED = "Cancelled"
+        /** The backend hasn't had it. */
+        const val OUT_OF_REACH = "The phone couldn't reach Threadbear's server. Try again."
     }
 }
 

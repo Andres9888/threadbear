@@ -217,6 +217,19 @@ test('a subscribe watches a tail and the row, and new rows reach clients only', 
   assert.equal(last[1]!.decision, 'deny');
 });
 
+test("another machine's question Convex refuses as a field name is answered by its number", async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const questions = ['Which?', 'Write x\nBlocked.', '7'].map((question) => ({ question, multiSelect: false, options: [{ label: 'A' }] }));
+  h.subs.get('relay:remoteThread')![0]!.onUpdate({ runnerId: 'mac-mini', status: 'waiting', pendingApproval: { approvalId: 'q1', kind: 'question', seq: 22, questions } });
+  const respond = h.relay.call(T, 'approvals.respond', { threadId: T, approvalId: 'q1', decision: 'answered', answers: { 'Which?': 'A', 'Write x\nBlocked.': 'B', 7: 'C' } });
+  await new Promise((r) => setImmediate(r));
+  const cmd = h.calls.find((c) => c.fn === 'relay:queueCommand')!;
+  assert.deepEqual((cmd.args.args as { answers: unknown }).answers, { 'Which?': 'A', 1: 'B', 7: 'C' });
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await respond;
+});
+
 test('a subscriber receives only its missing late events, independent of another reader', async () => {
   const h = harness();
   await h.relay.call(T, 'threads.events', { threadId: T });
@@ -433,11 +446,6 @@ test("a follow-up started in a new thread goes to the thread's runner as a creat
   const { thread } = (await made) as { thread: { id: string; cwd: string; accountId: string; runnerId: string } };
   assert.deepEqual([thread.id, thread.cwd, thread.accountId, thread.runnerId], ['fresh', '/Users/b/x', 'claude-main', 'mac-mini']);
   assert.equal(h.relay.owns('fresh'), true);
-  // A box runs its one thread: refused here, before anything is queued.
-  const box = harness({ apiVersion: 166 });
-  box.remote.runners[0]!.box = { service: 'svc' } as never;
-  await assert.rejects(box.relay.call(T, 'threads.carryOn', { threadId: T, index: 0, text: 'Ship it' }), /virtual runner/);
-  assert.ok(!box.calls.some((c) => c.fn === 'relay:queueCommand'));
 });
 
 test('the watch stops a minute after nobody is subscribed', async () => {
@@ -1194,6 +1202,24 @@ test("sharing answers with the link, read from that runner's row once it shows i
   await done(2);
   assert.deepEqual(((await off) as { thread: { share: unknown } }).thread.share, { access: 'off', slug: 'def' });
   await assert.rejects(h.relay.call(T, 'threads.share', { threadId: T, access: 'people' }), /access must be/);
+});
+
+test("sharing another runner's thread without its pictures waits for its row to say so, and is refused where it would be ignored", async () => {
+  let share: { access: string; slug: string; pictures?: boolean } = { access: 'link', slug: 'abc' };
+  const h = harness({ row: () => ({ ...idle, share }) });
+  // A runner from before it shares them whatever it's asked, so nothing is queued.
+  await assert.rejects(h.relay.call(T, 'threads.share', { threadId: T, pictures: false }), /too old to leave the pictures out/);
+  assert.equal(h.calls.filter((c) => c.fn === 'relay:queueCommand').length, 0);
+  share = { access: 'link', slug: 'abc', pictures: true };
+  const out = h.relay.call(T, 'threads.share', { threadId: T, pictures: false });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await new Promise((r) => setImmediate(r));
+  share = { access: 'link', slug: 'abc', pictures: false };
+  h.clock.advance(1000);
+  assert.deepEqual(((await out) as { thread: { share: unknown } }).thread.share, share);
+  assert.deepEqual(h.calls.filter((c) => c.fn === 'relay:queueCommand').at(-1)!.args.args, { pictures: false });
 });
 
 test("a link that never reaches the row says so, rather than showing none", async () => {

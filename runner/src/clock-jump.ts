@@ -1,5 +1,5 @@
-// A pause the process didn't see: a Mac waking from sleep, or a box its
-// provider paused and resumed (docs/virtual-runners.md). The process carries
+// A pause the process didn't see: a Mac waking from sleep, or a Cloud
+// machine its provider paused and resumed. The process carries
 // on with a websocket whose other end is long gone, and the Convex client
 // only notices when the socket times out: on Fly that took 60 s, against
 // 3.3 s with this (the spike's agent.ts, 16 Nov 2026). A pause shows up as

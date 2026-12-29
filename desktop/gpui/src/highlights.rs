@@ -107,8 +107,7 @@ impl PanePreview {
 }
 
 /// What's kept of a preview across launches, with the folders and files Back
-/// goes through. A web page has gone to the browser by now (files.rs
-/// `begin_preview`), so it counts as nothing open.
+/// goes through. Web links are only open for this session.
 pub(crate) fn remembered_open(p: &PanePreview) -> Option<crate::pane_store::Open> {
     let (path, folder) = match &p.target {
         Target::File(path) => (path.clone(), false),
@@ -122,6 +121,7 @@ pub(crate) fn remembered_open(p: &PanePreview) -> Option<crate::pane_store::Open
         title: p.title.clone(),
         from: p.from.clone(),
         back,
+        machine: None,
     })
 }
 
@@ -895,7 +895,7 @@ impl SidePane {
     /// another one.
     pub(crate) fn choose_section(&mut self, thread_id: &str, id: &str, cx: &mut Context<Self>) {
         if self.previews.get(thread_id).is_some_and(|p| p.from != id) {
-            self.previews.remove(thread_id);
+            self.close_preview(thread_id, cx);
         }
         self.chosen.insert(thread_id.to_owned(), id.to_owned());
         self.remember_section(thread_id);
@@ -991,7 +991,7 @@ impl SidePane {
     // MARK: opening things
 
     /// A click on a highlight: a file previews in the pane (a project file opens
-    /// in its app), a page goes to the browser for now (`AppModel.open`).
+    /// in its app), a page follows the web link preference (`AppModel.open`).
     pub(crate) fn open_highlight(
         &mut self,
         item: &Highlight,
@@ -1028,15 +1028,7 @@ impl SidePane {
                     });
                 }
             }
-            FollowTarget::Pr => {
-                let cwd = self.thread(cx).map(|t| t.cwd);
-                let url = url.to_owned();
-                if let Some(app) = self.app.upgrade() {
-                    cx.defer(move |cx| {
-                        app.update(cx, |app, cx| app.open_pr_panel(&url, cwd, cx));
-                    });
-                }
-            }
+            FollowTarget::Pr => self.preview_pull_request(url, cx),
             FollowTarget::Web => {
                 // Where Default says, as a web link in a reply goes: the browser
                 // unless the pane is set (`openLink`).
@@ -1044,16 +1036,7 @@ impl SidePane {
                     == threadbear_core::reply_links::WebLinkAction::Panel
                 {
                     if let Some(thread) = self.thread(cx) {
-                        let from = self.section_for(&thread);
-                        self.show_preview(
-                            PanePreview::new(
-                                Target::Page(url.to_owned()),
-                                core::text::address(url),
-                                from,
-                            ),
-                            &thread.id,
-                            cx,
-                        );
+                        self.preview_web_link(url, &thread, cx);
                         return;
                     }
                 }
@@ -1061,6 +1044,55 @@ impl SidePane {
             }
             FollowTarget::Ignore => {}
         }
+    }
+
+    fn preview_pull_request(&self, url: &str, cx: &mut Context<Self>) {
+        let cwd = self.thread(cx).map(|t| t.cwd);
+        let url = url.to_owned();
+        if let Some(app) = self.app.upgrade() {
+            cx.defer(move |cx| {
+                app.update(cx, |app, cx| app.open_pr_panel(&url, cwd, cx));
+            });
+        }
+    }
+
+    pub(crate) fn preview_web_link(
+        &mut self,
+        url: &str,
+        thread: &ThreadSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        use threadbear_core::open_policy::{link_kind, LinkKind};
+        let LinkKind::Web(url) = link_kind(url) else {
+            crate::open_gate::open_web(url, cx);
+            return;
+        };
+        // A Highlight is an ordinary link, even when a patch on the same
+        // site exists. Keep it out of the patch's signed-in session.
+        let mut section = self.section_for(thread);
+        if !app.read(cx).panel_available(&section, cx) {
+            section = HIGHLIGHTS.to_owned();
+            self.choose_section(&thread.id, &section, cx);
+        }
+        self.show_preview(
+            PanePreview::new(
+                Target::Page(url.clone()),
+                core::text::address(&url),
+                section.clone(),
+            ),
+            &thread.id,
+            cx,
+        );
+        // Opening the dock can update the side pane. Let this borrow end first.
+        let owner = thread.id.clone();
+        cx.defer(move |cx| {
+            if app.read(cx).pane_thread().is_some_and(|t| t.id == owner) {
+                crate::reply_links::show_pane(&app, &section, cx);
+            }
+        });
     }
 
     /// Opens a file on this runner in its own app (OpenGate's rule: a
@@ -1111,7 +1143,7 @@ impl SidePane {
     }
 
     /// Shows a subfolder navigation preview inside `Files` (`threadbear.files`)
-    /// or a web page note. File and standalone folder previews open as their
+    /// or a web page. File and standalone folder previews open as their
     /// own BearDock panels (`Threadbear::open_preview_panel`).
     pub(crate) fn show_preview(
         &mut self,
@@ -1119,6 +1151,14 @@ impl SidePane {
         thread_id: &str,
         cx: &mut Context<Self>,
     ) {
+        if let Target::Page(url) = &mut preview.target {
+            use threadbear_core::open_policy::{link_kind, LinkKind};
+            let LinkKind::Web(web) = link_kind(url) else {
+                crate::open_gate::open_web(url, cx); // Show the usual refusal.
+                return;
+            };
+            *url = web;
+        }
         // It takes an explanation's place, as a preview of its own would.
         self.stop_explaining(thread_id);
         self.preview_opened += 1;
@@ -1126,6 +1166,7 @@ impl SidePane {
         self.chosen
             .entry(thread_id.to_owned())
             .or_insert_with(|| preview.from.clone());
+        self.close_preview(thread_id, cx);
         self.previews.insert(thread_id.to_owned(), preview);
         self.menu = None;
         crate::popup_host::close(cx);
@@ -1152,27 +1193,26 @@ impl SidePane {
                 self.note_move(&key, &current, &to, crate::folders::Move::Back);
             }
         }
-        match current.back.split_last() {
-            None => {
-                self.previews.remove(thread_id);
-            }
-            Some((last, rest)) => {
-                let mut previous = last.clone();
-                previous.back = rest.to_vec();
-                self.preview_opened += 1;
-                previous.opened = self.preview_opened;
-                self.previews.insert(thread_id.to_owned(), previous);
-                if let Some(thread) = self.thread(cx) {
-                    self.begin_preview(&thread, cx);
-                }
+        self.close_preview(thread_id, cx);
+        if let Some((last, rest)) = current.back.split_last() {
+            let mut previous = last.clone();
+            previous.back = rest.to_vec();
+            self.preview_opened += 1;
+            previous.opened = self.preview_opened;
+            self.previews.insert(thread_id.to_owned(), previous);
+            if let Some(thread) = self.thread(cx) {
+                self.begin_preview(&thread, cx);
             }
         }
-        cx.notify();
     }
 
     pub(crate) fn close_preview(&mut self, thread_id: &str, cx: &mut Context<Self>) {
-        self.previews.remove(thread_id);
-        cx.notify();
+        if let Some(preview) = self.previews.remove(thread_id) {
+            if matches!(preview.target, Target::Page(_)) {
+                crate::web_panels::close_web_link(preview.opened, cx);
+            }
+            cx.notify();
+        }
     }
 
     pub(crate) fn remove_highlight(
@@ -1227,7 +1267,12 @@ impl SidePane {
             MenuAction::PreviewFile { path, title } => {
                 self.preview_path(&path, Some(title), thread, cx)
             }
-            MenuAction::PreviewPage { url } => crate::files::open_web(&url, cx),
+            MenuAction::PreviewPage { url }
+                if crate::reply_links::prs_in_pane() && crate::pr_view::pr_url(&url).is_some() =>
+            {
+                self.preview_pull_request(&url, cx)
+            }
+            MenuAction::PreviewPage { url } => self.preview_web_link(&url, thread, cx),
             MenuAction::OpenFile { path } => self.open_externally(&path, cx),
             MenuAction::OpenLinkFile { path } => {
                 crate::open_gate::open_link_file(&path, self.origin(cx), cx)
@@ -3213,7 +3258,12 @@ impl SidePane {
                     .truncate()
                     .text_size(px(style::size::LABEL))
                     .font_semibold()
-                    .child(preview.title.clone()),
+                    .child(match &preview.target {
+                        Target::Page(url) => {
+                            crate::web_panels::web_link_origin(url, preview.opened, cx)
+                        }
+                        _ => preview.title.clone(),
+                    }),
             );
             row = row.child(self.preview_buttons(preview, thread, p, cx));
         } else {

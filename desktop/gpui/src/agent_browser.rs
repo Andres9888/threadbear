@@ -1,9 +1,10 @@
 // The Browser pane: the pages a thread's agents are using through BrowserBear,
-// in the agents' own browser (Helium, in real windows behind Mike's) or in his
+// in the agents' own browser (Helium, with no window unless he's given it
+// some, which then open behind his) or in his
 // own Chrome profiles. A port of the Swift app's AgentBrowserPanel.swift,
 // BrowserBearPipe.swift and BrowserBear.swift (docs/protocol/panels.md, "The Browser
-// panel"). Each row has a still of the page and Show window, which brings the
-// real window forward. Nothing is streamed or drawn live here: Mike disliked
+// panel"). Each row has a still of the page and, when it has a window, Show
+// window, which brings that forward. Nothing is streamed or drawn live here: Mike disliked
 // the page drawn inside Threadbear (6 Nov 2026), so since 8 Nov he uses a page
 // in its own window and the pane only says what's open. So there's no web
 // view, and nothing here reaches a page: BrowserBear does what it's asked
@@ -1045,24 +1046,29 @@ impl SidePane {
                     .child(action.clone()),
             );
         }
-        let (show_tab, show_thread, show_model) = (tab.clone(), thread.to_owned(), model.clone());
-        let show = PushButton::new(
-            SharedString::from(format!("browser-show-{}", tab.id())),
-            "Show window",
-            format!(
-                "Bring this page's window to the front, in {}",
-                tab.place(browser_name)
-            ),
-        )
-        .small()
-        .busy(b.pending.contains(&pending_key("panelShow", tab)))
-        .render(cx, move |_, _, cx| {
-            show_model.update(cx, |b, cx| b.show(&show_tab, &show_thread, cx))
-        });
-        let mut buttons = h_flex().gap(px(6.)).child(show);
+        let mut buttons = vec![];
+        if tab.has_window() {
+            let (show_tab, show_thread, show_model) =
+                (tab.clone(), thread.to_owned(), model.clone());
+            buttons.push(
+                PushButton::new(
+                    SharedString::from(format!("browser-show-{}", tab.id())),
+                    "Show window",
+                    format!(
+                        "Bring this page's window to the front, in {}",
+                        tab.place(browser_name)
+                    ),
+                )
+                .small()
+                .busy(b.pending.contains(&pending_key("panelShow", tab)))
+                .render(cx, move |_, _, cx| {
+                    show_model.update(cx, |b, cx| b.show(&show_tab, &show_thread, cx))
+                }),
+            );
+        }
         if yours {
             let (done_tab, done_model) = (tab.clone(), model.clone());
-            buttons = buttons.child(
+            buttons.push(
                 PushButton::new(
                     SharedString::from(format!("browser-done-{}", tab.id())),
                     "Done",
@@ -1093,7 +1099,10 @@ impl SidePane {
                     .child(picture)
                     .child(words),
             )
-            .child(buttons)
+            // No empty line under a page with no buttons.
+            .when(!buttons.is_empty(), |s| {
+                s.child(h_flex().gap(px(6.)).children(buttons))
+            })
             .into_any_element()
     }
 
@@ -1118,7 +1127,10 @@ impl SidePane {
         let rows: Vec<Value> = tabs
             .iter()
             .map(|t| {
-                let mut buttons = vec!["Show window"];
+                let mut buttons = vec![];
+                if t.has_window() {
+                    buttons.push("Show window");
+                }
                 if t.yours() {
                     buttons.push("Done");
                 }

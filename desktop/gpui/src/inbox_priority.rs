@@ -21,8 +21,9 @@ use threadbear_core::task_capture::{due_label, today, NaiveDate};
 use threadbear_core::task_mentions::short_title;
 use threadbear_core::task_views::{Clock, TaskView};
 
-/// What the index was built from: the tasks' fingerprint and the day.
-pub(crate) type IndexKey = (u64, NaiveDate);
+/// What the index was built from: the tasks' fingerprint, the day, and this
+/// machine's offset from UTC, which a due time's day goes by.
+pub(crate) type IndexKey = (u64, NaiveDate, i32);
 
 /// The index and its tiers, kept until a task or the day changes.
 #[derive(Clone)]
@@ -43,15 +44,17 @@ impl Threadbear {
         if !self.task_workspace_on() {
             return None;
         }
+        let clock = Clock::local(crate::now_ms());
         let key = (
             fingerprint(self.tasks.by_project.values().flatten()),
-            today(),
+            clock.today(),
+            clock.zone.local_minus_utc(),
         );
         let cache = &self.tasks.thread_index.0;
         if let Some(index) = cache.borrow().as_ref().filter(|i| i.key == key) {
             return Some(index.clone());
         }
-        let tasks = thread_tasks(self.tasks.by_project.values().flatten(), key.1);
+        let tasks = thread_tasks(self.tasks.by_project.values().flatten(), &clock);
         let index = ThreadIndex {
             key,
             tiers: Rc::new(tiers(&tasks)),

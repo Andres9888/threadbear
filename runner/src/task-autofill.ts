@@ -5,14 +5,13 @@
 // date and kind) are filled here by Opus, in the background,
 // taking as long as it takes. It only sets what the words give a reason
 // for, and a field changed meanwhile, by Mike or an agent, stays. With
-// runner.json's `tasks.alwaysDue`, a personal (unfiled) task always gets a
-// due date, but not an idea (alwaysDueOn, weekendDue).
+// runner.json's `tasks.alwaysDue`, every open task with due on automatic
+// gets a date, including ideas and project work.
 import type { Logger } from './log.ts';
 import type { GenerateParams, ModelResult } from './models/index.ts';
 import type { AutoField, ProjectTask, TaskEdit } from './project-tasks-store.ts';
 import { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX } from './project-task-limits.ts';
 import { cleanTitle } from './runner/messages.ts';
-import { listMemberships } from './task-activity.ts';
 
 // The lists a task can be put on by the model: Up next and Ideas only when
 // the words say so; Backlog is where it already is.
@@ -46,11 +45,10 @@ const RULES: Record<Exclude<AutoField, 'title'>, string[]> = {
   kind: [`kind: one of ${TASK_KINDS.join(', ')} for work on something being built (a bug to fix, a feature to add, a chore to tidy), else null. Everyday errands are null.`],
 };
 
-// For a personal task with tasks.alwaysDue on (Mike, 19 Dec 2026: every open
-// personal task gets a date, except parked ideas).
+// Parked ideas without a stated date get their review date locally.
 const ALWAYS_DUE = [
   'due: always a date as YYYY-MM-DD, worked out from today\'s date below. The day the words name, even a hedged one ("today", "by Friday", "next week"); else the soonest sensible day: today or tomorrow for a quick message, call or reply, the coming weekend for chores, errands and jobs at home.',
-  '  null only when it is an idea or something to think about rather than to do.',
+  '  For a task on Ideas or being put there, use the stated date or return null so the runner can set a review date.',
 ];
 
 export type TaskFillDeps = {
@@ -69,8 +67,10 @@ export type TaskFillDeps = {
   tagExamples?(): Record<string, string[]>;
   // The folder the task's project works in, for the private-folder check.
   cwd?(task: ProjectTask): string | undefined;
-  // runner.json's tasks.alwaysDue: a personal task always gets a due date.
+  // runner.json's tasks.alwaysDue: an open task always gets a due date.
   alwaysDue?(): boolean;
+  // A date set and then cleared looks unchanged, but is no longer automatic.
+  canFillDue?(): boolean;
 };
 
 // The local date and its weekday, as the model is told today's.
@@ -80,7 +80,7 @@ export function localDay(ms: number | Date): { iso: string; weekday: string } {
   return { iso, weekday: d.toLocaleDateString('en-GB', { weekday: 'long' }) };
 }
 
-// The date a personal task gets when the words name none and the model
+// The date an ordinary task gets when the words name none and the model
 // gave none (tasks.alwaysDue), in local time: Monday to Friday the coming
 // Saturday, Saturday the Sunday, Sunday the next Saturday.
 export function weekendDue(ms: number): string {
@@ -90,11 +90,14 @@ export function weekendDue(ms: number): string {
   return localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() + (day === 6 ? 1 : 6 - day))).iso;
 }
 
-// Whether a task gets a date whatever the words say: due on automatic and
-// empty, unfiled (a personal one: a project's tasks keep the plain rule),
-// and the setting on.
-function alwaysDueOn(d: TaskFillDeps, task: ProjectTask, fields: readonly AutoField[]): boolean {
-  return fields.includes('due') && !task.due && !listMemberships(task).length && d.alwaysDue?.() === true;
+function getIdeaReviewDate(nowMs: number): string {
+  const d = new Date(nowMs);
+  return localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 8 * 7)).iso;
+}
+
+// The date a task gets by default when it always has one (tasks.alwaysDue).
+export function getDefaultDue(list: string | null | undefined, nowMs: number): string {
+  return list === 'Ideas' ? getIdeaReviewDate(nowMs) : weekendDue(nowMs);
 }
 
 // One line per tag, with up to TAG_EXAMPLES titles of tasks that have it.
@@ -163,7 +166,8 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
   const text = (fields.includes('title') ? (task.details ?? task.title) : [task.title, task.details?.trim()].filter(Boolean).join('\n\n')).trim();
   if (!text || !fields.length) return undefined;
   const today = localDay(d.now());
-  const alwaysDue = alwaysDueOn(d, task, fields);
+  const alwaysDue = fields.includes('due') && !task.due && d.alwaysDue?.() === true;
+  const parked = alwaysDue && task.list === 'Ideas' ? '\nCurrent list: Ideas' : '';
   const projects = fields.includes('projects') ? d.projects() : [];
   const current = task.projectIds?.length ? `\nCurrent projects: ${task.projectIds.join(', ')}` : '';
   // Opus, not Haiku (18 Dec 2026): as quick here, since starting the CLI
@@ -173,7 +177,7 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
     if (!d.generate) return undefined;
     let res: ModelResult<string>;
     try {
-      res = await d.generate({ feature: 'task-titles', strong: true, cwd: d.cwd?.(task), system: system(fields, today, projects, d.tags().slice(0, 60), fields.includes('tags') ? d.tagExamples?.() : undefined, alwaysDue), prompt: `Text: ${text.slice(0, 4000)}${fields.includes('projects') ? current : ''}`, maxTokens: 400 });
+      res = await d.generate({ feature: 'task-titles', strong: true, cwd: d.cwd?.(task), system: system(fields, today, projects, d.tags().slice(0, 60), fields.includes('tags') ? d.tagExamples?.() : undefined, alwaysDue), prompt: `Text: ${text.slice(0, 4000)}${parked}${fields.includes('projects') ? current : ''}`, maxTokens: 400 });
     } catch (e) {
       // Only reached with alwaysDue's fallback to give: otherwise main.ts logs it.
       if (!alwaysDue) throw e;
@@ -206,7 +210,7 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
       case 'priority': return now.priority === task.priority;
       case 'projects': return JSON.stringify(now.projectIds ?? []) === JSON.stringify(task.projectIds ?? []);
       case 'tags': return JSON.stringify(now.tags ?? []) === JSON.stringify(task.tags ?? []);
-      case 'due': return now.due === task.due;
+      case 'due': return !now.due && now.due === task.due && (d.canFillDue?.() ?? true);
       case 'kind': return now.kind === task.kind;
     }
   };
@@ -248,11 +252,9 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
       }
     }
   }
-  // A personal task the model gave no date: the coming weekend, unless it's
-  // an idea (on Ideas, or being put there), was filed in a project, or
-  // closed meanwhile, or someone set a date (same, above).
-  if (alwaysDue && edit.due === undefined && same('due') && (edit.list ?? now.list) !== 'Ideas' && !edit.projectIds && !listMemberships(now).length && now.state !== 'done' && now.state !== 'dropped') {
-    edit.due = weekendDue(d.now());
+  // Use the final list, including any change made while the model was working.
+  if (alwaysDue && edit.due === undefined && same('due') && now.state !== 'done' && now.state !== 'dropped') {
+    edit.due = getDefaultDue(edit.list ?? now.list, d.now());
     filled.push('due');
     d.log.info('task due by default', { taskId: task.id, due: edit.due });
   }

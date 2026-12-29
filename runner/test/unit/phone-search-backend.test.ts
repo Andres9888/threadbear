@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
+import { assertLinear } from '../helpers/linear.ts';
 import { searchLine } from '../../src/search-line.ts';
 
 const TOKEN = 'phone-token';
@@ -162,11 +163,9 @@ test("a search's line: about two rows, the word near its start, cut between word
 
 test("a search's line takes no longer for a message of nothing but blank lines or brackets", () => {
   for (const c of ['\n', '\r', '\u2028', ' ', ' \n', '[', '[a](', '[a](b(', '[a](b(c)', '[a](b)(', '![', '```\n', '#', '- ', '**', '🇬🇧', 'a ']) {
-    const message = `${c.repeat(Math.ceil(12_000 / c.length))} walnut`;
-    const from = performance.now();
-    assert.match(searchLine(message, 'walnut'), /walnut/);
-    const ms = performance.now() - from;
     // It took 360 ms for blank lines.
-    assert.ok(ms < 60, `${JSON.stringify(c)}: ${Math.round(ms)} ms`);
+    assertLinear((n) => {
+      assert.match(searchLine(`${c.repeat(Math.ceil(n / c.length))} walnut`, 'walnut'), /walnut/);
+    }, 12_000, JSON.stringify(c), 60);
   }
 });

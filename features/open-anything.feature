@@ -3,26 +3,54 @@ Feature: Open Anything
   I want one box that opens any thread, panel, project or page
   So I can get there without hunting through the sidebar and the rails
 
-  # Mike picked this design, "A, the palette", in thread 5d33618f.
+  # Mike picked this design, "A, the palette", in thread 5d33618f, and its
+  # tabs in thread bdb5ab30: with one list, three panels and four live pages
+  # came before the thread he wanted.
 
   Background:
     Given the app is connected to a runner with the demo threads
 
   @nav.openanything
-  Scenario: ⌘K puts the box up with the pages and their keys, and Esc puts it away
+  Scenario: ⌘K puts the box up on Threads, with the pages and their keys a tab away, and Esc puts it away
     When I press "k" with "cmd"
     Then the Open Anything box is up
-    And the box lists "Inbox | ⌘1" under "Go to"
-    And the box lists "Settings | ⌘," under "Go to"
+    And the box's tab is "Threads"
+    And the box lists "Inbox | ⌘1" under "App"
+    And the box lists "Settings | ⌘," under "App"
+    When I click the box's "App" tab
+    Then the box's tab is "App"
     And the box's pick is "Inbox"
     When I press Escape
     Then the Open Anything box is down
 
   @nav.openanything
-  Scenario: What was opened lately is under Recent
+  Scenario: What was opened lately is first before anything's typed
     When I open the thread "Rename the Settings tabs"
     And I press "k" with "cmd"
-    Then the box lists "Rename the Settings tabs | thread" under "Recent"
+    Then the box's tab is "Threads"
+    And the box's pick is "Rename the Settings tabs"
+
+  # "settings" is a page's whole name, so the box goes to it. The start of one
+  # isn't: the tabs would jump about on the way to a longer word.
+  @nav.openanything
+  Scenario: The arrows change tab and stay in it, and the tab gone to stays while it has a match
+    When I press "k" with "cmd"
+    And I type "settings" in the Open Anything box
+    Then the box's tab is "App"
+    And the box's pick is "Settings"
+    When I type "setting" in the Open Anything box
+    Then the box's tab is "Threads"
+    And the box's pick is "Rename the Settings tabs"
+    When I press the left arrow 1 time
+    Then the box's tab is "App"
+    And the box's pick is "Settings"
+    When I press the up arrow
+    Then the box's pick is "Settings"
+    When I type "sett" in the Open Anything box
+    Then the box's tab is "App"
+    When I type "dark mode" in the Open Anything box
+    Then the box's tab is "Threads"
+    And the box's pick is "Add dark mode to the dashboard"
 
   @nav.openanything
   Scenario: A thread something else started has that mark where its icon goes
@@ -82,19 +110,21 @@ Feature: Open Anything
     When I press Return in the Open Anything box
     Then Settings shows "keyboard"
 
-  # "usage" finds "Make a poster for the meetup" by its words, and Threads
-  # come before App, but a page named for what's typed is the pick.
+  # "usage" finds "Make a poster for the meetup" by its words, and the box
+  # shows Threads first, but a page named exactly that is what Return opens.
   @nav.openanything
   Scenario: A page named for what's typed is the pick over a thread that mentions it
     When I press "k" with "cmd"
     And I type "usage" in the Open Anything box
     Then the box lists the thread "Make a poster for the meetup"
     And the box lists "Usage" under "App"
+    And the box's tab is "App"
     And the box's pick is "Usage"
 
   @nav.openanything
   Scenario: The arrows move the pick, and ⌘Return opens a thread in a panel of its own
     When I press "k" with "cmd"
+    And I click the box's "App" tab
     And I press the down arrow
     Then the box's pick is "Scheduled"
     When I type "dark mode" in the Open Anything box
@@ -162,6 +192,18 @@ Feature: Open Anything
     Then the librarian finds "Make uploads resume after a crash | running"
     And the box's pick is the librarian's "Make uploads resume after a crash"
     And the box lists the thread "Make uploads resume after a crash"
+
+  # Its row is under Threads, so asking from another tab goes there.
+  @nav.openanything.ask @ask-box
+  Scenario: Tab asks the librarian from any tab, and shows Threads for the answer
+    When I press "k" with "cmd"
+    And I type "usag" in the Open Anything box
+    Then the box lists "Ask the librarian | ⇥" under "Librarian"
+    When I press the left arrow 1 time
+    Then the box's tab is "App"
+    When I press Tab
+    Then the box's tab is "Threads"
+    And the librarian answers "No thread like that"
 
   @nav.openanything.ask @ask-box
   Scenario: The arrows reach the librarian's row, and Return on it asks

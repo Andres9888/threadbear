@@ -53,6 +53,7 @@ import { mayHaveArrived } from './network-cause.ts';
 import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, REMOTE_ACCESS_MODES, RpcError, isEffortLevel, isPermissionMode, isRemoteAccessMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type MailReply, type ReviewDraft, type ReviewShot } from './protocol.ts';
 import type { FromMac } from './runner/new-threads.ts';
 import { WAITING_FOR } from './wait-state.ts';
+import { wireAnswers } from './runner/messages.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
 import { pageSizeFor } from './review-media.ts';
@@ -158,9 +159,6 @@ const ACCESS_API = 187;
 // "shouldHaveShown"` (Quiet inbox's "Should've shown me"); before it the
 // backend drops it, so it isn't sent, and the thread just comes back.
 const SHOULD_HAVE_SHOWN_API = 156;
-// Deleting an archived thread on a virtual runner (convex/boxes.ts
-// deleteThread, version.ts 119).
-const DELETE_BOX_THREAD_API = 119;
 // Design reviews on another runner from the desktop app (convex/relay.ts
 // designReviews, respondReview, reviewImages; version.ts 131).
 const RELAY_REVIEWS_API = 131;
@@ -356,7 +354,7 @@ export type RelayThreadRow = {
   wakeWhen?: { said: string; topic?: string; person: string; agent?: true; watched?: true };
   lastActivityAt?: string;
   // Whether it's shared (the threads row's `share`; the sidebar's table has none).
-  share?: { access?: string; slug?: unknown };
+  share?: { access?: string; slug?: unknown; pictures?: unknown };
 };
 
 // The work of its own a watched thread waits on, from the working line its
@@ -493,14 +491,10 @@ export type RelayDeps = {
   reviewsCacheDir?: string;
   // Whether an app connection is subscribed to the thread (rpc.ts).
   subscribed: (threadId: string) => boolean;
-  // This runner's own sync runner id, so a live watch stops if a thread moves here
-  // and a box's thread can resolve its Mac login.
+  // This runner's own sync runner id, so a live watch stops if a thread moves here.
   ownRunnerId?: () => string | undefined;
   // Whether this runner now owns the thread locally (runner.has(threadId)).
   isLocal?: (threadId: string) => boolean;
-  // Deletes an archived thread of a virtual runner in the backend
-  // (boxes:deleteThread, on the main Mac's key). Left out: not possible.
-  deleteBoxThread?: (threadId: string) => Promise<unknown>;
   clock: Clock;
   log: Logger;
 };
@@ -922,11 +916,6 @@ export class Relay {
     return { watching: [...this.watches.values()].filter((w) => w.unsub.length).length, held, reads: this.reads, bytes: this.bytes };
   }
 
-  /** A thread started from here elsewhere (a virtual runner's, virtual-runners.ts), openable before the sidebar's list has its row. */
-  noteMade(row: RemoteThread): void {
-    this.made.set(row.threadId, row);
-  }
-
   private find(threadId: string): RemoteThread | undefined {
     const listed = this.deps.remote().threads.find((t) => t.threadId === threadId);
     if (listed) {
@@ -1215,11 +1204,11 @@ export class Relay {
   }
 
   /** The share once the row shows it as asked, read a few times while the row catches up. */
-  private async sharedAs(w: Watch, access: 'off' | 'link', notSlug?: string): Promise<Share | undefined> {
+  private async sharedAs(w: Watch, access: 'off' | 'link' | undefined, notSlug?: string, pictures?: boolean): Promise<Share | undefined> {
     for (let i = 0; ; i++) {
       const share = await this.shareOf(w.threadId);
       this.assertActive(w);
-      if (share && share.access === access && share.slug !== notSlug) {
+      if (share && (access === undefined || share.access === access) && share.slug !== notSlug && (pictures === undefined || share.pictures === pictures)) {
         // Said in this reply, so not again when the watch sees the row.
         if (this.find(w.threadId)) w.shareSaid = JSON.stringify(share);
         return share;
@@ -1233,6 +1222,7 @@ export class Relay {
     // Not "done" without it: the app keeps the share it had, so an off it
     // can't confirm would still show the link as on.
     const name = this.runnerName(w.runnerId);
+    if (pictures !== undefined) throw new RpcError(ErrorCode.other, `${name} has ${pictures ? 'put the pictures back' : 'left the pictures out'}, but Convex doesn't show that yet. Open Share again in a moment.`);
     throw new RpcError(ErrorCode.other, access === 'link'
       ? `${name} has shared it, but its link hasn't reached Convex yet. Open Share again in a moment.`
       : `${name} has stopped sharing it, but Convex doesn't show that yet. Open Share again in a moment.`);
@@ -1324,9 +1314,7 @@ export class Relay {
 
   private runnerName(runnerId: string): string {
     const r = this.runner(runnerId);
-    // A box's own name is its machine's id: its virtual runner's ("Cloud (Fly)") says where it is.
-    const service = r?.box?.service ? this.deps.remote().services?.find((s) => s.id === r.box?.service)?.name : undefined;
-    return service ?? r?.name ?? 'the other runner';
+    return r?.name ?? 'the other runner';
   }
 
   private watch(threadId: string): Watch {
@@ -2349,7 +2337,14 @@ export class Relay {
         const approvalId = String(p.approvalId ?? '');
         const decision = String(p.decision ?? '');
         const message = typeof p.message === 'string' ? p.message : undefined;
-        await this.command(w.runnerId, threadId, 'respond', { approvalId, decision, ...(message ? { message } : {}), ...(p.answers && typeof p.answers === 'object' ? { answers: p.answers } : {}) }, { done: true });
+        const given = p.answers && typeof p.answers === 'object' ? (p.answers as Record<string, string>) : undefined;
+        if (given && !w.loaded) {
+          await this.load(w);
+          this.assertActive(w);
+        }
+        const asked = w.cards.get(approvalId)?.pending ?? (w.row?.pendingApproval?.approvalId === approvalId ? w.row.pendingApproval : undefined);
+        const answers = given && asked?.kind === 'question' ? wireAnswers(asked.questions as { question: string }[], given) : given;
+        await this.command(w.runnerId, threadId, 'respond', { approvalId, decision, ...(message ? { message } : {}), ...(answers ? { answers } : {}) }, { done: true });
         if (this.active(w)) {
           w.decided.set(approvalId, { decision, ...(message ? { message } : {}) });
           const card = w.cards.get(approvalId);
@@ -2541,17 +2536,23 @@ export class Relay {
       case 'threads.share': {
         return await this.withMutation(threadId, async (stale) => {
           const access = p.access;
-          if (access !== 'off' && access !== 'link') throw new RpcError(ErrorCode.badParams, 'access must be "off" or "link"');
+          const pictures = p.pictures;
+          if (pictures !== undefined && typeof pictures !== 'boolean') throw new RpcError(ErrorCode.badParams, 'pictures must be a boolean');
+          // Left out with `pictures`: only that changes.
+          if (access !== 'off' && access !== 'link' && (access !== undefined || pictures === undefined)) throw new RpcError(ErrorCode.badParams, 'access must be "off" or "link"');
           const newLink = p.newLink === true;
           // A new link is one whose slug isn't the old one.
-          const old = newLink ? (await this.shareOf(threadId))?.slug : undefined;
+          const was = newLink || pictures !== undefined ? await this.shareOf(threadId) : undefined;
+          const old = newLink ? was?.slug : undefined;
+          // An older runner would ignore it and go on sharing them.
+          if (pictures !== undefined && was?.pictures === undefined) throw new RpcError(ErrorCode.badParams, `Threadbear on ${this.runnerName(w.runnerId)} is too old to leave the pictures out. Update it there first.`);
           if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-          await this.command(w.runnerId, threadId, 'share', { access, ...(newLink ? { newLink: true } : {}) }, { done: true });
+          await this.command(w.runnerId, threadId, 'share', { ...(access === undefined ? {} : { access }), ...(newLink ? { newLink: true } : {}), ...(pictures === undefined ? {} : { pictures }) }, { done: true });
           if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
           // The command says nothing back, and the app shows the link from
           // the reply, so it's read from that runner's row, which it writes
           // as soon as it has shared (sync.ts, the share command).
-          const share = await this.sharedAs(w, access, old);
+          const share = await this.sharedAs(w, access, old, pictures);
           if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
           return { thread: { ...this.summary(threadId), ...(share ? { share } : {}) } };
         });
@@ -2665,8 +2666,6 @@ export class Relay {
         if (index === undefined || !Number.isInteger(index) || index < 0 || !text.trim() || text.length > CARRY_ON_TEXT_MAX) throw new RpcError(ErrorCode.badParams, CARRY_ON_GONE);
         this.needsBackend(w, CARRY_ON_API_VERSION, 'Starting a follow-up in a new thread');
         const to = w.runnerId;
-        // A box runs its one thread, so it starts no other (the backend refuses it too).
-        if (this.runner(to)?.box) throw new RpcError(ErrorCode.other, `${this.runnerName(to)} is one thread's box on a virtual runner, so it can't start another thread. Start it from this Mac instead.`);
         const t = this.find(threadId);
         const done = await this.command(to, threadId, 'create', { text: '', carryOn: { threadId, index, text } }, { done: true, ms: CALL_MS });
         return this.madeThread(to, done.threadId, { ...(t ? { cwd: t.cwd, accountId: t.accountId, provider: t.provider } : {}) });
@@ -2674,20 +2673,7 @@ export class Relay {
       case 'threads.subagent':
         return this.unsupported(w, "Reading a sub-agent's work");
       case 'threads.delete': {
-        // A virtual runner's thread only: no Mac has its files and its box
-        // is gone once it's archived, so the backend deletes it (boxes.ts
-        // deleteThread): its save, any kept box and its rows. Another Mac's
-        // is still deleted there (parity.ts).
-        const del = this.deps.deleteBoxThread;
-        if (!del || !this.runner(w.runnerId)?.box) return this.unsupported(w, describe(method));
-        this.needsBackend(w, DELETE_BOX_THREAD_API, 'Deleting it');
-        try {
-          await del(threadId);
-        } catch (e) {
-          throw new RpcError(ErrorCode.other, sayWhy(e));
-        }
-        this.made.delete(threadId);
-        return {};
+        return this.unsupported(w, describe(method));
       }
       default:
         return this.unsupported(w, describe(method));
@@ -3051,27 +3037,16 @@ export class Relay {
 
   /** Another runner's logins for the new-thread pickers, from the backend's accounts rows. */
   async logins(runnerId: string): Promise<{ accounts: unknown[]; pools: unknown[]; usagePools?: unknown[]; defaults: Record<string, unknown> }> {
-    // A box lists no logins of its own (its key can't, BOX_CALLS): it runs
-    // on this Mac's login its cloud token is for, so that one is shown,
-    // with its models, from this Mac's own rows. A box always registers its
-    // single Claude login under `claude-main` (main.ts), even when that login
-    // is a secondary account (`claude-two`) on this Mac, so map the matched
-    // account's id to `claude-main` for chip lookup and updates.
-    const box = this.runner(runnerId)?.box;
-    const own = box ? this.deps.ownRunnerId?.() : undefined;
-    const rows = (await this.read('relay:remoteAccounts', { runnerId: own ?? runnerId })) as (Account & { runnerId?: string })[];
-    const login = box?.login?.toLowerCase();
-    const matched = own ? rows.filter((a) => a.provider === 'claude' && (!login || a.email?.toLowerCase() === login || a.id.toLowerCase() === login)) : rows;
-    const picked = own ? (login ? (matched.find((a) => !a.planEnded && !a.signedOut) ?? matched[0]) : (matched.find((a) => a.id === 'claude-main') ?? matched[0])) : undefined;
-    const mine = own ? (picked ? [{ ...picked, id: 'claude-main' }] : []) : matched;
+    const mine = (await this.read('relay:remoteAccounts', { runnerId })) as (Account & { runnerId?: string })[];
     const accounts = mine.map(({ runnerId: _r, ...a }) => ({ ...a, configDir: '' }));
     const recent = this.deps.remote().threads.filter((t) => t.runnerId === runnerId).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))[0];
-    const usagePools = !box && (this.src().apiVersion ?? 0) >= 101 ? await this.read('relay:remotePools', { runnerId }) : undefined;
-    return { accounts, pools: [], ...(Array.isArray(usagePools) ? { usagePools } : {}), defaults: { cwd: recent?.cwd ?? '', accountId: own ? (accounts[0]?.id ?? 'claude-main') : (recent?.accountId ?? accounts[0]?.id ?? ''), models: {}, efforts: {} } };
+    const usagePools = (this.src().apiVersion ?? 0) >= 101 ? await this.read('relay:remotePools', { runnerId }) : undefined;
+    return { accounts, pools: [], ...(Array.isArray(usagePools) ? { usagePools } : {}), defaults: { cwd: recent?.cwd ?? '', accountId: recent?.accountId ?? accounts[0]?.id ?? '', models: {}, efforts: {} } };
   }
 }
 
-type Share = { access: 'off' | 'link'; slug: string };
+// pictures: absent from a runner that can't leave them out (before API 191).
+type Share = { access: 'off' | 'link'; slug: string; pictures?: boolean };
 
 // files.read's answer: at most `maxBytes` of the file, as files.ts cuts one.
 function fileOf(path: string, bytes: Uint8Array, mediaType: string, modifiedAt: string, maxBytes?: number): RelayFile {
@@ -3083,7 +3058,7 @@ function fileOf(path: string, bytes: Uint8Array, mediaType: string, modifiedAt: 
 // A threads row's share as the app takes it: "people" (API 7) reads as off.
 function toShare(s: RelayThreadRow['share']): Share | undefined {
   if (!s || typeof s.slug !== 'string') return undefined;
-  return { access: s.access === 'link' ? 'link' : 'off', slug: s.slug };
+  return { access: s.access === 'link' ? 'link' : 'off', slug: s.slug, ...(typeof s.pictures === 'boolean' ? { pictures: s.pictures } : {}) };
 }
 
 // The row has the input as one line; the card draws it under the key a

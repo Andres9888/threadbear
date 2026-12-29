@@ -15,8 +15,13 @@ export function firstName(fullName: string): string | undefined {
 // part of the passwd entry's comment (what `chfn` sets), falling back to
 // the login name the same way.
 function accountName(): string | undefined {
+  return firstName(accountFullName() ?? '');
+}
+
+/** The account's whole name ("Mike Cann"), or its login name without one. */
+export function accountFullName(): string | undefined {
   try {
-    if (process.platform === 'darwin') return firstName(execFileSync('id', ['-F'], { encoding: 'utf8', timeout: 2000 }));
+    if (process.platform === 'darwin') return execFileSync('id', ['-F'], { encoding: 'utf8', timeout: 2000 }).trim() || undefined;
     const user = os.userInfo().username;
     let gecos = '';
     try {
@@ -24,7 +29,7 @@ function accountName(): string | undefined {
     } catch {
       // no getent: the login name
     }
-    return firstName(gecos.split(',')[0] ?? '') ?? firstName(user);
+    return gecos.split(',')[0]?.trim() || user.trim() || undefined;
   } catch {
     return undefined;
   }

@@ -2169,6 +2169,23 @@ fn an_event_is_found_in_its_row_and_the_group_it_is_folded_into() {
     assert_eq!(from_events(vec![]).row_at(1), None);
     // Every group it names is a row in the list.
     assert!(model.row("g:t:c1").is_some());
+    // The same by the row's id, for a place remembered inside one.
+    assert_eq!(model.group_over("t:c2").as_deref(), Some("g:t:c1"));
+    assert_eq!(model.group_over("a:a1"), None);
+    assert_eq!(model.group_over("t:older"), None);
+}
+
+/// A message a search found that an edit has cut since isn't there to go to.
+#[test]
+fn an_event_an_edit_cut_is_not_held() {
+    let model = from_events(vec![
+        user(1, "Where do the shelves go"),
+        text(2, "a1", "On the left wall"),
+        event(3, "thread.rewound", json!({"fromSeq": 1, "toSeq": 2})),
+        user(4, "Where does the lamp go"),
+    ]);
+    let held: Vec<i64> = (0..6).filter(|seq| model.holds(*seq)).collect();
+    assert_eq!(held, [3, 4]);
 }
 
 /// `row_at`'s group for every event is a row, and opening it shows the event's.

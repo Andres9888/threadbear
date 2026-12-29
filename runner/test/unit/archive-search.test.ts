@@ -8,7 +8,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { tmpDir } from '../helpers/tmp.ts';
-import { exactMatch, rankedMatch, recencyFactor, words } from '../../src/archive-docs.ts';
+import { exactMatch, rankedMatch, recencyFactor, typedMatch, words } from '../../src/archive-docs.ts';
 import { snippet } from '../../src/archive-snippet.ts';
 import { ArchiveIndex, cleanCut, type Cut } from '../../src/archive-index.ts';
 import { ArchiveSearch, FolderPrivacy, formatRange, formatSearch, keptThreadIds, lockHolderAlive, privateThread, type ArchiveToolControl, type IndexedThread } from '../../src/archive-search.ts';
@@ -68,6 +68,10 @@ function setup(values: string[] = []) {
     scrub: (t) => redactSecrets(known.mask(t)).text,
     maskSpans: (t, b, a) => known.maskSpans(t, b, a),
   });
+  // All of a thread in one go: the 100 ms it has by default ran out part way
+  // on a slow Mac's update build (27 Dec).
+  const catchUp = index.catchUp.bind(index);
+  index.catchUp = (id, cuts, maxMs = 60_000) => catchUp(id, cuts, maxMs);
   return { home, threadsDir, index, known };
 }
 
@@ -1448,6 +1452,24 @@ test('typing: a first pass that ran out of time is said, however quick the secon
   } as typeof best;
   const got = index.said({ query: 'waln', limit: 30, deadline: Date.now() + 10_000 });
   assert.deepEqual([got.threads.length, got.cut], [1, true]);
+});
+
+test('typing: a last word common only as the start of others is still looked for as it stands', () => {
+  const { index, threadsDir } = setup();
+  const common = new Thread(threadsDir, A);
+  for (let i = 0; i < 40; i++) common.add(agent(`the plan ${i}`));
+  new Thread(threadsDir, B).add(agent('a walnut board'));
+  new Thread(threadsDir, C).add(agent('printed in PLA'));
+  for (const id of [A, B, C]) index.catchUp(id);
+  // The pass that takes it as a start runs out of time, so the words as they stand are looked for too.
+  const inside = index as unknown as { best(o: { query: string }, matchOf: typeof typedMatch): { cut?: boolean } };
+  const { best } = inside;
+  inside.best = function (this: unknown, o, matchOf) {
+    const got = best.call(this, o, matchOf);
+    return matchOf === typedMatch ? { ...got, cut: true } : got;
+  };
+  const got = index.said({ query: 'walnut pla', limit: 30, deadline: Date.now() + 10_000 });
+  assert.deepEqual(got.threads.map((t) => t.threadId).sort(), [B, C]);
 });
 
 test("the user's search: what was taken back or withheld since doesn't show, though the index still has it", async () => {

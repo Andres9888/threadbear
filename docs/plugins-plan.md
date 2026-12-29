@@ -1,7 +1,7 @@
 # Plugins: the plan that replaces patches
 
-Status, 23 Dec 2026 (thread eef61e14): stages 1 and 2 are built and on for Mike
-as an experiment, and stage 3 is under way ("Built in stages"). Mike has
+Status, 28 Dec 2026 (thread eef61e14): stages 1 and 2 are built and on for Mike
+as an experiment, and stage 3 is nearly done ("Built in stages"). Mike has
 decided that patches go and plugins replace them. The rest is a proposal, from
 a council of Codex, Grok and Gemini, a look at Mike's own patches, and a read of
 Ghostex's public extension catalogue. Plugins get a page of their own on the left
@@ -304,7 +304,11 @@ In every case:
 Built on 23 Dec 2026, the layout Mike picked (permissions asked when you turn it on, over
 a page with everything on it and a box at the side): `page.json` has the icon, colour,
 paragraph, three lines on using it and made-up rows, which the app draws as a picture of
-the plugin in a thread (docs/protocol/plugins.md, "The page"). The rest of this is for the
+the plugin in a thread (docs/protocol/plugins.md, "The page"). On 28 Dec 2026 Mike picked
+screenshots first for every plugin's page, then what it's for, how you use it as steps, and
+how it works; he passed over its GitHub README drawn there and a picture for each step. A
+plugin in a clone of a GitHub repo links to it. It doesn't say who made it: a folder you
+unzipped can say it came from anyone's (Gemini Neon). The rest of this is for the
 directory's pages, and `sample` there takes the place of `preview.json`.
 
 The page is the author's files, laid out by us. Beside `ui.json`:
@@ -398,7 +402,7 @@ about four months, some by outside authors, so a directory grows slowly.
    Windows, and other computers' threads.
 2. **After-turn checks** (built 23 Dec 2026), then **worktree setup** as a repo's own
    setting, not a plugin (above, built 23 Dec 2026). With both, this repo's
-   `checks.ts` goes, once every runner of Mike's reads the setting.
+   `checks.ts` went on 28 Dec, once every runner of Mike's read the setting.
 3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
    An agent can do each. Built-in panels (Convex, Simulator) become ordinary
    built-in features and stop being "patches" underneath. Under way:
@@ -422,6 +426,22 @@ about four months, some by outside authors, so a directory grows slowly.
    - Built for the rest, 23 Dec 2026: a page on this computer whose port is worked
      out as it's shown (`storybook`), a picture for an icon (`tandem`), and his own
      list's `for` taking several folders or every project (`lint`, `storybook`).
+   - Most of it was the wrong thing to move. After a month Mike had opened three
+     project panels (YouTube, Storybook, Bruce) and pressed no project button, so on
+     28 Dec 2026 he kept YouTube, Lint and Storybook and had the rest deleted, their
+     patches too, this repo's two among them. Lint went the same day, once he'd seen
+     what it did: "just letting the model do its thing is better than trying to second
+     guess it". It had caught something about once in 40 turns. A plugin earns its place
+     by being where the work is done (comments, Storybook) or showing up only when
+     something's wrong. Don't offer to bring back a dashboard, a set of links, or a
+     check on the agent's work.
+   - **Each plugin is a repo of its own** (Mike, 28 Dec 2026: "other people can contribute to this
+     plugin if they want to"). The first is
+     [threadbear-storybook](https://github.com/mikecann/threadbear-storybook). It needed a panel
+     that starts its own server (docs/protocol/plugins.md, "A panel with a server"), as the old
+     one ran a script on Mike's Mac to find the port. Its plugin now has no code: the runner
+     picks the port, knows when it's up and ends it (Gemini Neon's idea, over a script that
+     looks for one with `lsof`).
 4. **Plugin pages and the directory.** Sample panels, pictures and clips, then
    listing, updates from it, reports and the block list. Under way:
    - Mike picked how you find one, 24 Dec 2026: the page asks "What would you like

@@ -11,6 +11,7 @@ import { internal } from './_generated/api';
 import type { Id } from './_generated/dataModel';
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from './_generated/server';
 import { cloudPlace, type CloudGrant } from './cloudControl';
+import { hostSizeV } from './cloudHostStates';
 import { destroy as destroyOnFly, FlyRefusal, provision as provisionOnFly } from './cloudFly';
 import { actionAuth, checkRunnerId, runnerAuth, sha256 } from './lib';
 import { cloudHost as host, machines } from './machines';
@@ -28,6 +29,7 @@ type Secrets = { fly: string; boot: string };
 const setup = {
   runnerId: v.string(), name: v.string(), ownerRunnerId: v.string(),
   app: v.string(), org: v.string(), region: v.string(), commit: v.string(), keyExpiresAt: v.number(),
+  size: v.optional(hostSizeV),
 };
 
 /** Asks for a cloud runner. Answers once it's under way: `cloud` says how it's going. */
@@ -122,7 +124,7 @@ export const cloud = query({
     full: v.boolean(),
     runner: v.optional(v.object({
       runnerId: v.string(), name: v.string(), org: v.string(), region: v.string(), createdAt: v.number(), keyExpiresAt: v.number(),
-      app: v.string(), state: v.string(), error: v.optional(v.string()), refused: v.optional(v.literal(true)),
+      app: v.string(), size: hostSizeV, state: v.string(), error: v.optional(v.string()), refused: v.optional(v.literal(true)),
     })),
   }),
   handler: async (ctx, { key }) => {
@@ -133,7 +135,7 @@ export const cloud = query({
     if (!row) return { canSeal, full };
     const { kind } = row.hostState;
     const error = 'error' in row.hostState ? row.hostState.error : undefined;
-    return { canSeal, full, runner: { runnerId: row.runnerId, name: row.name, org: row.org, region: row.region, createdAt: row.createdAt, keyExpiresAt: row.keyExpiresAt, app: row.app, state: kind, ...(error ? { error } : {}), ...('refused' in row.hostState && row.hostState.refused ? { refused: true as const } : {}) } };
+    return { canSeal, full, runner: { runnerId: row.runnerId, name: row.name, org: row.org, region: row.region, createdAt: row.createdAt, keyExpiresAt: row.keyExpiresAt, app: row.app, size: row.size ?? 'small', state: kind, ...(error ? { error } : {}), ...('refused' in row.hostState && row.hostState.refused ? { refused: true as const } : {}) } };
   },
 });
 
@@ -164,7 +166,7 @@ export const exchange = mutation({
 // One step at a time for a runner, whichever it is and however late it
 // starts: longer than any step takes (cloudFly.ts, CALL_MS a call).
 const STEP_MS = 180_000;
-const spec = v.object({ app: v.string(), region: v.string(), runnerId: v.string(), url: v.string(), commit: v.string(), disk: v.string() });
+const spec = v.object({ app: v.string(), region: v.string(), runnerId: v.string(), url: v.string(), commit: v.string(), disk: v.string(), size: v.optional(hostSizeV) });
 export const begin = internalMutation({
   args: { hostId: v.id('cloudHosts'), state: v.union(v.literal('creating'), v.literal('removing')) },
   returns: v.union(v.null(), v.object({ sealed: v.string(), spec, lease: v.number() })),
@@ -173,7 +175,7 @@ export const begin = internalMutation({
     if (row?.hostState.kind !== state || row.busyUntil > Date.now() || row.url !== process.env.CONVEX_CLOUD_URL) return null;
     const lease = Date.now() + STEP_MS;
     await ctx.db.patch('cloudHosts', hostId, { busyUntil: lease });
-    return { lease, sealed: row.sealed, spec: { app: row.app, region: row.region, runnerId: row.runnerId, url: row.url, commit: row.commit, disk: row.disk } };
+    return { lease, sealed: row.sealed, spec: { app: row.app, region: row.region, runnerId: row.runnerId, url: row.url, commit: row.commit, disk: row.disk, size: row.size } };
   },
 });
 

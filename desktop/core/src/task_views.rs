@@ -928,6 +928,11 @@ impl Clock {
         Self { now_ms, zone }
     }
 
+    /// The day a task is due by this clock.
+    pub fn due_day(&self, due: Option<&str>) -> Option<NaiveDate> {
+        due_day(due?, &self.zone)
+    }
+
     pub fn today(&self) -> NaiveDate {
         self.day_of_ms(self.now_ms).unwrap_or_default()
     }

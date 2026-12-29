@@ -47,6 +47,7 @@ extension EnvironmentValues {
 struct LinkedText: View {
     let pieces: [PRPiece]
     @Environment(\.prFacts) private var facts
+    @Environment(\.foundWords) private var found
     @Environment(\.scenePhase) private var scenePhase
 
     init(_ text: AttributedString) { pieces = PRPiece.pieces(text) }
@@ -57,21 +58,23 @@ struct LinkedText: View {
 
     var body: some View {
         let prs = prs
+        let part = found?.part(of: pieces.map { if case let .words(text) = $0 { String(text.characters) } else { "" } }.joined())
         if prs.isEmpty {
-            words
+            words.foundLine(part)
         } else {
             words
                 .textRenderer(PRPillRenderer())
                 .onAppear { facts?.want(prs) }
                 .onChange(of: prs) { facts?.want(prs) }
                 .onChange(of: scenePhase) { if scenePhase == .active { facts?.want(prs) } }
+                .foundLine(part)
         }
     }
 
     private var words: Text {
         pieces.enumerated().reduce(Text(verbatim: "")) { line, piece in
             switch piece.element {
-            case let .words(text): Text("\(line)\(Text(text))")
+            case let .words(text): Text("\(line)\(Text(text.marking(found)))")
             case let .pill(pr, link, written): Text("\(line)\(pill(piece.offset, pr, link, written))")
             }
         }

@@ -20,7 +20,7 @@ type PutArgs = Parameters<SegmentBackend['putSegment']>[0];
 // `answer` answers that without running it.
 export type Hook = { lose?: true; throw?: unknown; answer?: PutAnswer } | undefined;
 
-// An action's ctx (as box-backend.ts's actionCtx, which this doesn't import:
+// An action's ctx (as action-backend.ts's actionCtx, which this doesn't import:
 // that file moves the process's clock to midday, and the archive tests run
 // workers on the real one).
 function actionCtx(b: ReturnType<typeof memoryBackend>) {

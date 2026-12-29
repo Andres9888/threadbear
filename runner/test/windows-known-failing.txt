@@ -6,8 +6,7 @@
 # harness makes repos through /bin/sh, as do format-replay's and
 # format-tool's, 20 Nov, and format-trust's, 21 Nov, and land-machine's,
 # 6 Dec),
-# and box mode's (box-mode, box-save, added 19 Nov: a box is a Linux machine,
-# and their tests make its repos through /bin/sh), and check.sh's pass
+# and check.sh's pass
 # records' (check-cache, 22 Nov: it runs check.sh, which is bash, as
 # check-only does), and Grok's out-of-balance turns' (grok-out-of-usage,
 # 24 Nov: it starts the pretend ACP agent, a .mjs run by its #! line, as
@@ -25,8 +24,6 @@ acp-grok.test.ts
 acp-subagents.test.ts
 agent-write-trust.test.ts
 background.test.ts
-box-mode.test.ts
-box-save.test.ts
 check-cache-run.test.ts
 check-cache.test.ts
 check-only.test.ts

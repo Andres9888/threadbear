@@ -9,14 +9,19 @@ import kotlinx.serialization.json.JsonObject
  * slug so sharing again brings the same link back. Anything else (the old
  * "people") reads as not shared.
  */
-data class PhoneShare(val access: String, val slug: String) {
+data class PhoneShare(
+    val access: String,
+    val slug: String,
+    /** Whether its pictures are shared with it (API 191). Null from a runner that can't leave them out, which gets no switch. */
+    val pictures: Boolean? = null,
+) {
     val byLink get() = access == "link"
 
     companion object {
         /** Null for a thread never shared, or a share in a shape this phone doesn't know. */
         fun read(o: JsonObject?): PhoneShare? {
             val slug = o?.str("slug")?.takeIf { it.isNotEmpty() } ?: return null
-            return PhoneShare(o.str("access") ?: "off", slug)
+            return PhoneShare(o.str("access") ?: "off", slug, o.bool("pictures"))
         }
     }
 }
@@ -61,8 +66,13 @@ object ShareLinks {
  */
 sealed interface ShareAsk {
     val value: String
-    /** phone:share's `access`. */
-    val access: String
+    /**
+     * phone:share's `access`. Null for the pictures' switch, which changes only
+     * that: on a sheet that hadn't heard sharing stopped, it would put the link back.
+     */
+    val access: String?
+    /** phone:share's `pictures`: only when that's what was asked. */
+    val pictures: Boolean? get() = null
 
     data object On : ShareAsk {
         override val value get() = "link"
@@ -76,12 +86,18 @@ sealed interface ShareAsk {
         override val value get() = "new:$replacing"
         override val access get() = "link"
     }
+    data class Pictures(override val pictures: Boolean) : ShareAsk {
+        override val value get() = "pictures:$pictures"
+        override val access get() = null
+    }
 
     companion object {
         fun of(value: String?): ShareAsk? = when {
             value == null -> null
             value == On.value -> On
             value == Off.value -> Off
+            value == Pictures(true).value -> Pictures(true)
+            value == Pictures(false).value -> Pictures(false)
             value.startsWith("new:") -> NewLink(value.removePrefix("new:"))
             else -> null
         }
@@ -96,6 +112,12 @@ sealed interface ShareAsk {
 data class ShareView(
     /** What the switch shows. */
     val on: Boolean,
+    /** What the Include pictures switch shows; null: none to show. */
+    val pictures: Boolean?,
+    /** The words under it. */
+    val picturesSay: String?,
+    /** Its spinner. */
+    val picturing: Boolean,
     /** The link to show; null while there's none yet or it's being replaced. */
     val link: String?,
     /** Copy and Send: only once the link really opens (the row says shared). */
@@ -124,6 +146,8 @@ object ShareSheet {
     const val REFUSED = "The runner couldn't change this thread's sharing."
     const val NO_SITE = "This server doesn't say where its website is, so there's no link to show."
     const val SHARED = "Anyone with the link can read this thread, and new replies show up as they come in. No sign-in."
+    const val WITH_PICTURES = "Its pictures are on the page, and the first one is in the link's preview."
+    const val NO_PICTURES = "The page says “Private picture” where one was. File names and what's written about a picture still show."
     const val PRIVATE = "Only you can see this thread."
 
     /**
@@ -135,11 +159,13 @@ object ShareSheet {
         val on = when (asked) {
             ShareAsk.On, is ShareAsk.NewLink -> true
             ShareAsk.Off -> false
-            null -> share?.byLink == true
+            null, is ShareAsk.Pictures -> share?.byLink == true
         }
         val replacing = asked is ShareAsk.NewLink && share?.slug == asked.replacing
         val link = if (on && share != null && !replacing) ShareLinks.link(site, share.slug) else null
-        val caughtUp = (share?.byLink == true) == on && !replacing && (asked !is ShareAsk.On || share != null)
+        val pictures = if (on) share?.pictures?.let { asked?.pictures ?: it } else null
+        val caughtUp = (share?.byLink == true) == on && !replacing && (asked !is ShareAsk.On || share != null) &&
+            (asked !is ShareAsk.Pictures || share?.pictures == asked.pictures)
         // Spinning until the row shows what was asked, even once the runner's said done.
         val going = !caughtUp && when (state) {
             is PendingCommand.Sending, is PendingCommand.Queued, is PendingCommand.Taken, is PendingCommand.Done -> true
@@ -151,10 +177,13 @@ object ShareSheet {
             ?: NO_SITE.takeIf { on && site == null }
         return ShareView(
             on = on,
+            pictures = pictures,
+            picturesSay = pictures?.let { if (it) WITH_PICTURES else NO_PICTURES },
+            picturing = going && asked is ShareAsk.Pictures,
             link = link,
             canSend = link != null && share?.byLink == true,
             says = if (on) SHARED else PRIVATE,
-            switching = going && asked !is ShareAsk.NewLink,
+            switching = going && asked !is ShareAsk.NewLink && asked !is ShareAsk.Pictures,
             renewing = going && asked is ShareAsk.NewLink,
             making = on && link == null && site != null,
             locked = state.locked,

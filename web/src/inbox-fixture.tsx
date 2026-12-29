@@ -4,7 +4,9 @@
 // queries below and nothing else (the rest stay loading). ?dark=1 for the
 // dark look, ?refuse=1 to refuse a tick, ?few=1 for three tasks, ?off=1 for
 // no view ticked for the Inbox, ?quiet=1 for no threads in it. Searching for
-// "dentist" finds a thread in each section by a message. ?at=<seq>&q=<words>
+// "walnut" finds two threads by name and four by a message, anything else but
+// "dentist" nothing; ?old=1 has a backend from before a search said where,
+// and fixture.connect(false) in the console loses the connection. ?at=<seq>&q=<words>
 // opens a long thread at a message, by the address the app itself uses: 2100
 // near the end, 2185 a tool call in folded work, 900 some pages back, 20 past
 // where it stops, 1500 one that's gone, 2201 one with no line of its own, 2301
@@ -80,12 +82,15 @@ const threads = [
   thread('th4', 'Speed up the search', 1, { status: 'running', working: 'Reading the index code', ...(params.get('council') ? { council: council(params.get('council')!) } : {}) }),
 ];
 
-// What phone:search finds for "dentist", a word in none of their rows but the last's.
-const said = [
-  threads.at(-1)!,
-  thread('s1', 'Friday', 60 * 24 * 9, { waitState: 'done' }),
-  thread('s2', 'Plan the week off', 60 * 30, { waitState: 'hibernating', snoozedUntil: new Date(Date.now() + 3 * 86_400_000).toISOString() }),
-  thread('s3', 'Wisdom tooth', 60 * 24 * 200, { waitState: 'archived', archivedAt: '2026-06-01T00:00:00Z', keywords: 'dentist' }),
+// What phone:search finds for "walnut": the last by its name, the rest only by
+// a message. All of them open on the long thread below.
+const hit = (seq: number, who: string | undefined, line: string) => (on('old') ? {} : { hit: { seq, line, ...(who ? { who } : {}), at: at(seq) } });
+const said = () => [
+  { ...threads.find((t) => t.threadId === 'long')!, ...hit(2100, 'agent', 'Two walnut offcuts are left over from shelf 210, so it can be walnut as well. The first pass is done. The boards are cut to length and the shelf sits level, so what is left is the sanding…') },
+  thread('s1', 'Measure up for <b>Friday</b>', 60 * 24 * 9, { waitState: 'done', ...hit(2101, 'you', 'Will the walnut offcuts do for the second shelf?') }),
+  thread('s2', 'Plan the week off', 60 * 30, { waitState: 'hibernating', snoozedUntil: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...hit(2185, 'tool', 'Bash: grep -n "walnut" cutting-list.md orders/2026/timber-yard-and-everything-else-that-was-bought-for-the-shelves.md') }),
+  thread('s4', 'Glue the frame', 60 * 24 * 150, { waitState: 'archived', archivedAt: '2026-08-01T00:00:00Z', cwd: '/code/workshop', projects: undefined, ...hit(900, 'agent', '…to the timber yard and back before noon, <i>with</i> the walnuts, a WALNUT board and the chestnut…') }),
+  thread('s3', 'Timber order: oak and walnut', 60 * 24 * 200, { waitState: 'archived', archivedAt: '2026-06-01T00:00:00Z' }),
 ];
 
 // A long thread, for opening at a message: question, work, answer, over and over.
@@ -115,7 +120,7 @@ const longThread = Array.from({ length: LONG }, (_, i) => i + 1)
     if (step === 0) return { ...row, role: 'assistant', summary: true, text: seq % 100 === 0 ? `Two walnut offcuts are left over from shelf ${seq / 10}, so it can be **walnut** as well.\n\n${body[0]}\n\n- Walnut for the top\n- Oak for the sides` : `${body[seq % 3]}\n\n${body[(seq + 1) % 3]}` };
     return { ...row, role: 'tool', toolKind: step % 2 ? 'command' : 'read', text: seq === 2185 ? 'Bash: grep -n "walnut" cutting-list.md orders/2026/timber-yard-and-everything-else-that-was-bought-for-the-shelves.md' : `Read plans/shelf-${Math.ceil(seq / 10)}/step-${step}.md` };
   });
-threads.push(thread('long', 'Build the shelves', 2));
+threads.push(thread('long', 'Build the shelves', 2), ...(on('quiet') ? [] : [thread('th5', 'Oil the Walnut table', 90, { waitState: 'done' })]));
 const page = ({ beforeSeq = Infinity, limit = 30 }: { beforeSeq?: number; limit?: number }) => {
   const older = longThread.filter((m) => m.seq < beforeSeq);
   return { messages: older.slice(-limit), hasMore: older.length > limit };
@@ -128,7 +133,7 @@ if (params.has('at')) {
 
 const either = { any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent', 'high'] }] };
 const answers: Record<string, () => unknown> = {
-  'phone:me': () => ({ id: 'fixture', apiVersion: 166 }),
+  'phone:me': () => ({ id: 'fixture', apiVersion: on('old') ? 184 : 190 }),
   'phone:threadsAt': () => ({ at: Date.now(), rows: threads }),
   'phone:threadsSince': () => ({ rows: [], gone: [] }),
   'phone:counts': () => ({ hibernating: 0, den: 0 }),
@@ -156,6 +161,8 @@ const kept = new Map<string, unknown>();
 const tail = () => page({});
 const listeners = new Set<() => void>();
 let failing = false;
+let connected = true;
+const connections = new Set<(c: { isWebSocketConnected: boolean }) => void>();
 const client = {
   watchQuery: (query: FunctionReference<'query'>, args: { threadId?: string }) => ({
     onUpdate: (update: () => void) => {
@@ -165,20 +172,23 @@ const client = {
     localQueryResult: () => {
       const name = getFunctionName(query);
       const key = `${name} ${args?.threadId ?? ''}`;
-      if (!kept.has(key)) kept.set(key, name === 'phone:threadRow' ? { ...threads.find((x) => x.threadId === args.threadId), view: 'inbox' } : name === 'phone:messages' ? (args.threadId === 'long' ? tail() : { messages: [], hasMore: false }) : answers[name]?.());
+      if (!kept.has(key)) kept.set(key, name === 'phone:threadRow' ? { ...[...threads, ...said()].find((x) => x.threadId === args.threadId), hit: undefined, view: 'inbox' } : name === 'phone:messages' ? (args.threadId === 'long' || args.threadId?.startsWith('s') ? tail() : { messages: [], hasMore: false }) : answers[name]?.());
       return kept.get(key);
     },
     journal: () => undefined,
   }),
-  query: async (query: FunctionReference<'query'>, args: { text?: string; beforeSeq?: number; limit?: number }) => {
+  query: async (query: FunctionReference<'query'>, args: { text?: string; why?: boolean; beforeSeq?: number; limit?: number }) => {
+    const name = getFunctionName(query);
+    if (name === 'phone:me') return answers[name]!();
     await new Promise((r) => setTimeout(r, on('slow') ? 1000 : 400));
-    if (getFunctionName(query) === 'phone:messages') {
+    if (name === 'phone:messages') {
       if (!failing) return page(args);
       failing = false;
       throw new Error('the page could not be read');
     }
-    console.info(`asked ${getFunctionName(query)} ${JSON.stringify(args)}`);
-    return getFunctionName(query) === 'phone:search' && args.text === 'dentist' ? said : [];
+    console.info(`asked ${name} ${JSON.stringify(args)}`);
+    if (args.why && on('old')) throw new Error('ArgumentValidationError: Object contains extra field `why`');
+    return name === 'phone:search' && args.text && 'walnut'.startsWith(args.text.split(' ').at(-1)!) ? said() : [];
   },
   mutation: async (mutation: FunctionReference<'mutation'>, args: { taskId?: string; state?: TaskState }) => {
     await new Promise((r) => setTimeout(r, 600));
@@ -189,14 +199,21 @@ const client = {
     listeners.forEach((l) => l());
     return 2;
   },
-  connectionState: () => ({ isWebSocketConnected: true }),
-  subscribeToConnectionState: () => () => {},
+  connectionState: () => ({ isWebSocketConnected: connected }),
+  subscribeToConnectionState: (told: (c: { isWebSocketConnected: boolean }) => void) => {
+    connections.add(told);
+    return () => connections.delete(told);
+  },
 } as unknown as ConvexReactClient;
 
 Object.assign(window, {
   fixture: {
     fail: () => {
       failing = true;
+    },
+    connect: (on: boolean) => {
+      connected = on;
+      connections.forEach((told) => told({ isWebSocketConnected: on }));
     },
     reply: (count = 1) => {
       for (let i = 0; i < count; i++) {

@@ -99,6 +99,11 @@ pub struct Composer {
     sent_hop: Option<std::time::Instant>,
     /// A refused send's draft, to put back at the next render.
     restore: Option<RestoreDraft>,
+    /// Answers typed on a card that's gone, to put in the box at the next
+    /// render (composer_carry.rs).
+    pub(crate) leftover: Vec<threadbear_core::card_carry::LeftAnswer>,
+    /// What there was to find them in at the last look.
+    pub(crate) looked_at: Option<crate::composer_carry::LookedAt>,
     /// The model picker's search and column, kept while it's open.
     pub(crate) model_picker: Option<Entity<ModelPickerView>>,
     /// The same picker as the limit box's Continue now opens it, whose
@@ -165,10 +170,6 @@ pub struct Composer {
     /// The box's spelling marks and the text they were found in
     /// (composer_spelling.rs).
     pub(crate) spell: crate::composer_spelling::SpellState,
-    /// The token card's paste field, for that login (token_card.rs): its
-    /// words go out with Set and are never kept.
-    pub(crate) token_field: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
-    pub(crate) token_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -422,6 +423,8 @@ impl Composer {
             stopping: None,
             sent_hop: None,
             restore: None,
+            leftover: Vec::new(),
+            looked_at: None,
             model_picker: None,
             limit_picker: None,
             carry_on_pick: false,
@@ -438,8 +441,6 @@ impl Composer {
             pending_box: None,
             pending_saved: None,
             held_extras: Vec::new(),
-            token_field: None,
-            token_sub: None,
             palette: PaletteState::default(),
             palette_asked: None,
             palette_scroll: ScrollHandle::new(),
@@ -757,9 +758,10 @@ impl Composer {
     /// U+FFFC pasted as text.
     /// The words and pictures in the box, for drafts.rs to keep.
     /// What to keep through a quit: what's waiting to be given back (not
-    /// drawn yet), messages still held for a restarting runner, then the box.
+    /// drawn yet), messages still held for a restarting runner, then the box
+    /// and the answers waiting to go in it.
     pub(crate) fn draft_for_saving(&self, cx: &App) -> (String, Vec<ImageRef>) {
-        let (text, images) = self.draft(cx);
+        let (text, images) = self.with_leftover(self.draft(cx));
         let mut all = RestoreDraft::plain(text, images);
         if let Some(id) = &self.thread_id {
             for held in crate::thread::held_drafts(id, cx).into_iter().rev() {
@@ -834,6 +836,8 @@ impl Composer {
             .open_card(cx)
             .is_some_and(|c| !c.is_done() && Some(c.source_seq) == self.card.source_seq);
         self.holds_anything(cx)
+            || !self.leftover.is_empty()
+            || (!open && self.unsent_answers(cx).is_some())
             || (open
                 && (!self.card.picks.is_empty()
                     || self
@@ -1070,10 +1074,18 @@ impl Composer {
             }
             return;
         }
-        let picks = self.saved_picks();
+        // The card's picks go with it only while the card's up: after that
+        // what's typed there is still unsent (composer_carry.rs).
+        let picks = self
+            .open_card(cx)
+            .is_some()
+            .then(|| self.saved_picks())
+            .flatten();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.forget_chips();
-        self.clear_picks(cx);
+        if picks.is_some() {
+            self.clear_picks(cx);
+        }
         let composer = cx.entity().downgrade();
         let restore = RestoreDraft {
             text: draft_text,
@@ -1514,6 +1526,8 @@ impl Composer {
                 self.card.notes = saved.notes;
                 self.card.next_picks = saved.next_picks;
                 self.card.explain = saved.explain;
+                // The card may have gone while they were away.
+                self.looked_at = None;
                 self.push_card_state(cx);
             }
         }
@@ -2993,6 +3007,7 @@ impl Render for Composer {
             if let Some(restore) = self.restore.take() {
                 self.apply_restore(restore, window, cx);
             }
+            self.put_leftover_in_box(window, cx);
         }
         self.renumber_chips(cx);
         // With answers picked the box is for anything else; under asks with
@@ -3030,10 +3045,7 @@ impl Render for Composer {
         // The box: the limit box and open card, each over a line, then the
         // message.
         let limit = self.render_limit_box(window, cx);
-        // A thread on a virtual runner whose login needs a cloud token
-        // (token_card.rs), in the same place.
-        let token_card = self.render_token_card(window, cx);
-        // A thread waiting for Cloud (cloud_card.rs), there too.
+        // A thread waiting for Cloud (cloud_card.rs), in the same place.
         let cloud_card = self.render_cloud_card(cx);
         // An edit is a message of its own: the open card waits for after it.
         let card = if self.editing.is_some() {
@@ -3189,7 +3201,6 @@ impl Render for Composer {
                                 }),
                             )
                             .children(council_strip)
-                            .children(token_card)
                             .children(cloud_card)
                             .children(limit)
                             .children(card)

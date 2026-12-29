@@ -6,10 +6,10 @@
 // The patches load here as on a stranger's Mac: a home folder with nothing
 // of Mike's in it (no ~/dev/me/poddle, no keys), so a `when` that looks for
 // something of Mike's comes out false. What's left must match SHOWN below.
-// Adding to SHOWN means every fork shows it: only things anyone can use
-// (public pages, the repo's own scripts), never Mike's accounts. Something
-// only Mike needs gets a `when` that checks for something only he has, as
-// app-store.ts's onMikesMac does.
+// It's nothing since 28 Dec 2026, when this repo's two patches went. Adding
+// to SHOWN means every fork shows it: only things anyone can use (public
+// pages, the repo's own scripts), never Mike's accounts. Something only Mike
+// needs is a plugin in his own ~/.threadbear.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,10 +22,7 @@ import { plainShell } from '../../src/system-tools.ts';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
-const SHOWN = {
-  actions: [['Website', 'https://threadbear.mikecann.app/']],
-  panels: ['Worktrees'],
-};
+const SHOWN: { actions: string[][]; panels: string[] } = { actions: [], panels: [] };
 
 // Things of Mike's that a stranger's copy must never show, whatever SHOWN
 // says, so a careless update to SHOWN still fails.
@@ -47,7 +44,7 @@ test("a fork's own patches show nothing of Mike's", async () => {
     return { ok: r.status === 0, exitCode: r.status ?? undefined, text: `${r.stdout ?? ''}${r.stderr ?? ''}`, truncated: false, durationMs: 0 };
   };
   const set = await applyLive(base, { cwd: copy, threadId: 'fork-view', run });
-  // Something of Mike's that fails here (the app-store panel's badge running
+  // Something of Mike's that fails here (the app-store panel's badge ran
   // Poddle's script) stays quiet: two forks' check-ups said "Patch
   // `app-store` won't load: node ~/dev/me/poddle/scripts/asc-status.mjs
   // failed" (discussions/85, 21 Nov).
@@ -63,11 +60,8 @@ test("a fork's own patches show nothing of Mike's", async () => {
     SHOWN,
   );
 
-  // With plugins switched on, Worktrees is a plugin and the patch's own goes.
-  fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'runner.json'), JSON.stringify({ experiments: { plugins: true } }, null, 2));
-  const on = await applyLive(base, { cwd: copy, threadId: 'fork-view', run });
-  assert.deepEqual(on.panels.map((p) => p.title), []);
+  // Nor does it suggest anyone a plugin.
+  assert.equal(fs.existsSync(path.join(copy, '.threadbear', 'plugins.json')), false);
 });
 
 // Text the app and runner show people or send to agents runs in every fork,
@@ -149,6 +143,13 @@ test("text that runs in a fork names none of Mike's machines or addresses", () =
     });
   }
   assert.deepEqual(found, []);
+});
+
+test('desktop spec instructions work on a fork’s own test Mac', () => {
+  const script = fs.readFileSync(path.join(REPO, 'desktop/scripts/spec.sh'), 'utf8');
+  for (const line of script.split(/\r?\n/)) {
+    if (!/^\s*#/.test(line)) assert.doesNotMatch(line, MIKES_OWN);
+  }
 });
 
 // The repo is public and forked, so a real address of Mike's in it is in

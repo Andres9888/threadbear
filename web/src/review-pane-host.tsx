@@ -14,7 +14,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { markStrokes, part, pathData, seedOf, type AgentMark, type DesignReview, type ReviewOption, type ReviewShot } from './review-model';
 import { fitWidth, pageLayout } from './review-pane-fit';
-import { FITTED, isZoomed, overflows, panBy, percent, place, step as zoomStep, toggleAt, zoomAt, zoomsInPane, type Space, type Zoom, type ZoomStep } from './picture-zoom';
+import { FITTED, isPageZoomed, isZoomed, overflows, panBy, percent, place, step as zoomStep, toggleAt, zoomAt, zoomsInPane, type Space, type Zoom, type ZoomStep } from './picture-zoom';
 import './review-pane.css';
 
 /** Why the app stopped a page (html_canvas.rs, card_watch.rs): it's sent as its still from then on. */
@@ -149,7 +149,7 @@ function Shot(props: {
   // The section's width, and how tall its words are (all but the box).
   const [frame, setFrame] = useState({ w: 0, words: 0 });
   const media = useRef<HTMLMediaElement | null>(null);
-  // A picture zooms and pans (picture-zoom.ts): a pinch or ⌘-scroll about
+  // A picture or page zooms and pans (picture-zoom.ts): a pinch or ⌘-scroll about
   // the point under the fingers, a drag or a plain scroll once zoomed, a
   // double-click between fitting and actual size, ⌘0, ⌘= and ⌘- once it's
   // been clicked. Another option starts again, as its shots are new.
@@ -254,12 +254,15 @@ function Shot(props: {
     onTime(index, el.currentTime);
   };
 
-  // A still picture or a page, live or not; not a clip or a sound.
+  // A picture, or a page (live or its still), not a clip or a sound. While
+  // a live page is zoomed its clicks, drags and scrolls are the pane's, to
+  // move around it with; back at fitting, they're the page's again.
   const zoomable = zoomsInPane(shot, { still: !!pic?.url, live });
+  const naturalW = live ? page.width : width;
+  const naturalH = live ? page.height : height;
   const space = useCallback(
-    // A live page is laid out at its own size, whatever its still's is (or with none yet).
-    (): Space => ({ natural: live ? { w: page.width, h: page.height } : { w: width, h: height }, view: { w: size.w, h: size.h }, upscale: true }),
-    [live, page.width, page.height, width, height, size.w, size.h],
+    (): Space => ({ natural: { w: naturalW, h: naturalH }, view: { w: size.w, h: size.h }, upscale: true }),
+    [naturalW, naturalH, size.w, size.h],
   );
   const local = (e: { clientX: number; clientY: number }) => {
     const r = box.current?.getBoundingClientRect();
@@ -281,6 +284,7 @@ function Shot(props: {
       setZoom((z) => panBy(z, space(), -e.deltaX * unit, -e.deltaY * unit));
     };
     const pinch = (e: Event) => {
+      e.preventDefault();
       const { x, y, factor } = (e as CustomEvent<{ x: number; y: number; factor: number }>).detail;
       setZoom((z) => zoomAt(z, space(), factor, local({ clientX: x, clientY: y })));
     };
@@ -292,7 +296,12 @@ function Shot(props: {
     };
   }, [zoomable, space]);
   const placed = zoomable && size.w > 0 ? place(zoom, space()) : undefined;
-  const zoomed = zoomable && isZoomed(zoom);
+  const zoomed = zoomable && (live ? isPageZoomed(zoom) : isZoomed(zoom));
+  // A live page clicked into had the keys: ⌘0 and the rest are the pane's now.
+  useEffect(() => {
+    const el = box.current;
+    if (live && zoomed && el?.contains(document.activeElement)) el.focus({ preventScroll: true });
+  }, [live, zoomed]);
   const scale = placed && size.w > 0 ? placed.width / size.w : 1;
   const drawn = zoomed && placed ? { transform: `translate(${placed.left}px, ${placed.top}px) scale(${scale})`, transformOrigin: '0 0' } : undefined;
   const zoomKeys = (e: ReactKeyboardEvent) => {
@@ -348,7 +357,15 @@ function Shot(props: {
         role="img"
         aria-label={label}
         tabIndex={zoomable ? -1 : undefined}
-        title={live ? (zoomed ? 'Pinch back to fit to use the page' : 'Pinch to zoom') : zoomable ? 'Pinch or ⌘-scroll to zoom, double-click for actual size' : undefined}
+        title={
+          !zoomable
+            ? undefined
+            : live
+              ? zoomed
+                ? 'Double-click or pinch back out to use the page'
+                : undefined
+              : 'Pinch or ⌘-scroll to zoom, double-click for actual size'
+        }
         onKeyDown={zoomKeys}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
@@ -399,18 +416,16 @@ function Shot(props: {
             src={pic!.cardUrl}
             sandbox="allow-scripts"
             title={label}
-            // Zoomed in, the page is drawn bigger with the picture and takes no
-            // clicks, so a drag or a scroll pans it; back to fit, it's usable again.
             style={{
               width: page.width,
               height: page.height,
-              transform: zoomed && placed ? `translate(${placed.left}px, ${placed.top}px) scale(${(scale * size.w) / page.width})` : `scale(${size.w / page.width})`,
-              pointerEvents: zoomed ? 'none' : undefined,
+              transform: zoomed && placed ? `translate(${placed.left}px, ${placed.top}px) scale(${placed.width / page.width})` : `scale(${size.w / page.width})`,
               opacity: frameLoaded ? 1 : 0,
             }}
             onLoad={() => setFrameLoaded(true)}
           />
         ) : null}
+        {live && zoomed ? <div className="rp-shield" aria-hidden /> : null}
         {stopped ? <div className="rp-stopped">{stopped}</div> : null}
         {pill}
         {isVideo && mediaUrl && started ? (
@@ -699,15 +714,18 @@ function App() {
         setState(payload);
       },
       command(cmd: unknown) {
-        const c = cmd as { kind?: string; on?: boolean; x?: number; y?: number; factor?: number } | null;
+        const c = cmd as { kind?: string; on?: boolean; x?: number; y?: number; factor?: number; dy?: number } | null;
         if (c?.kind === 'pause') stopPlaying();
         // Out of sight a while: its pages come down (their workers end with
         // them) and load again once it's back.
         if (c?.kind === 'park') setParked(c.on === true);
-        // A trackpad pinch, from the host (canvas_webkit.m): the picture under it zooms.
+        // A trackpad pinch or a ⌘-scroll, from the host (canvas_webkit.m), as a
+        // live page would keep both to itself: the picture or page under it zooms.
+        // A ⌘-scroll (`dy`) over anything else scrolls, as it would have.
         if (c?.kind === 'zoomAt' && typeof c.x === 'number' && typeof c.y === 'number' && typeof c.factor === 'number') {
           const at = document.elementFromPoint(c.x, c.y)?.closest('.rp-media');
-          at?.dispatchEvent(new CustomEvent('rp-zoom', { detail: { x: c.x, y: c.y, factor: c.factor } }));
+          const free = at?.dispatchEvent(new CustomEvent('rp-zoom', { cancelable: true, detail: { x: c.x, y: c.y, factor: c.factor } })) ?? true;
+          if (free && c.dy) document.querySelector('.rp')?.scrollBy(0, -c.dy);
         }
       },
     };

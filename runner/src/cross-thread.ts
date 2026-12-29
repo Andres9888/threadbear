@@ -1,6 +1,6 @@
 // Automatic cross-thread info sharing (docs/guide.md, "Between related threads").
 //
-// Two complementary parts (off only on cloud boxes):
+// Two complementary parts:
 // 1. Turn-start sibling briefs (zero LLM calls): when a fresh thread sends its
 //    first message, a status-stratified local TF-IDF ranker finds up to 3
 //    matching recent threads (reserving slots for live running/inbox threads

@@ -227,4 +227,64 @@ import Testing
         h.takeLateImages([MessageImage(seq: 922, url: "https://x/922.png"), MessageImage(seq: 900, url: "https://x/900.png"), MessageImage(seq: 1001, url: "https://x/1001.png")])
         #expect(h.images.map(\.seq).sorted() == [922, 1001])
     }
+
+    /// Reading back through a thread as the phone comes back from a long time
+    /// away: what came meanwhile is read in between, and nothing here goes.
+    @Test func comingBackAfterAWholePageKeepsWhatWasThere() {
+        var h = MessageHistory(), newer = MessageHistory()
+        h.takeLive(page(921...1000, hasMore: true))
+        h.takeOlder(page(721...920, hasMore: true), before: 921)
+        #expect(!h.misses(page(990...1069, hasMore: true)))
+        #expect(h.misses(page(1301...1380, hasMore: true)))
+        newer.takeLive(page(1301...1380, hasMore: true))
+        newer.takeOlder(page(1101...1300, hasMore: true), before: 1301)
+        #expect(!h.meets(newer))
+        newer.takeOlder(page(901...1100, hasMore: true), before: 1101)
+        #expect(h.meets(newer))
+        h.take(newer)
+        #expect(h.messages.map(\.seq) == Array(721...1380))
+        #expect(h.live?.messages.count == 80 && h.nextBefore == 721)
+    }
+
+    /// The pages read back to meet what's shown go past its first message:
+    /// those would come in above the one being read and push it off.
+    @Test func whatIsReadBackPastTheFirstMessageStaysOut() {
+        var h = MessageHistory(), newer = MessageHistory()
+        h.takeLive(page(71...150, hasMore: true))
+        newer.takeLive(page(171...250, hasMore: true))
+        newer.takeOlder(page(1...170, hasMore: false), before: 171)
+        h.take(newer)
+        #expect(h.messages.map(\.seq) == Array(71...250))
+        #expect(h.live?.messages.count == 80 && h.nextBefore == 71)
+        // And they're still there to load.
+        h.takeOlder(page(1...70, hasMore: false), before: 71)
+        #expect(h.messages.map(\.seq) == Array(1...250) && !h.hasMore)
+    }
+
+    /// A thread with all it can hold loaded: what came makes room for itself.
+    @Test func whatCameWhileAwayPushesNothingOutAtTheTop() {
+        var h = MessageHistory()
+        h.takeLive(page(4001...4080, hasMore: true))
+        for end in stride(from: 4000, to: 1000, by: -200) { h.takeOlder(page(end - 199...end, hasMore: true), before: end + 1) }
+        var first = 4001
+        // Until they slide off its top.
+        while h.firstSeq == 1001 { first += 79; h.takeLive(page(first...first + 79, hasMore: true)) }
+        let top = h.firstSeq, last = first + 79
+        var newer = MessageHistory()
+        newer.takeLive(page(last + 1001...last + 1080, hasMore: true))
+        for end in stride(from: last + 1000, to: last, by: -200) { newer.takeOlder(page(end - 199...end, hasMore: true), before: end + 1) }
+        h.take(newer)
+        #expect(h.firstSeq == top)
+        #expect(h.messages.last?.seq == last + 1080)
+    }
+
+    /// A whole short thread, as it grows past a page: it said there was more
+    /// before its first message, and Load earlier came in at the top.
+    @Test func aThreadGrowingPastAPageHasNothingBeforeItsStart() {
+        var h = MessageHistory()
+        h.takeLive(page(1...80, hasMore: false))
+        h.takeLive(page(5...84, hasMore: true))
+        #expect(h.messages.map(\.seq) == Array(1...84))
+        #expect(!h.hasMore && h.nextBefore == nil)
+    }
 }

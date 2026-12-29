@@ -1809,7 +1809,7 @@ test('owner rotation keeps both queues during handover, then only the new one ca
   assert.equal(await take(fresh), true);
 });
 
-test('hourly cleanup clears old and unattributed owner commands and leaves the new key, phone and save alone', async (t) => {
+test('hourly cleanup clears old and unattributed owner commands and leaves the new key and phone alone', async (t) => {
   t.after(() => { process.env.RUNNER_KEY = OWNER; });
   const s = await setup();
   await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [thread('B', MINI)] });
@@ -1818,7 +1818,6 @@ test('hourly cleanup clears old and unattributed owner commands and leaves the n
   delete commandRow(s, legacy).issuerOwnerHash;
   const older = await send(OWNER);
   delete commandRow(s, older).issuerOwnerHash;
-  const save = await s.ctx.db.insert('commands', { runnerId: MINI, threadId: 'B', kind: 'save', args: {}, state: 'pending', createdAt: Date.now() });
   const old = await send(OWNER);
   const phoneId = await call(s.ctx, phone.send, { token: TOKEN, threadId: 'B', text: 'hello' });
   process.env.RUNNER_KEY = 'next-owner';
@@ -1826,17 +1825,16 @@ test('hourly cleanup clears old and unattributed owner commands and leaves the n
   assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: older }), false);
   assert.equal(commandRow(s, older).state, 'failed');
   assert.deepEqual(commandRow(s, older).args, {});
-  assert.deepEqual((await listed(s)).sort(), [fresh, phoneId, save].sort());
+  assert.deepEqual((await listed(s)).sort(), [fresh, phoneId].sort());
   await call(s.ctx, sync.dropExpiredSenders, {});
   const sweep = (s.scheduled as { fn: string; args: Record<string, unknown> }[]).find((j) => j.fn.endsWith('dropLegacyCommands'));
   assert.ok(sweep);
   await call(s.ctx, sync.dropLegacyCommands, sweep.args);
   for (const id of [legacy, old]) assert.equal(commandRow(s, id).state, 'failed');
-  assert.deepEqual((await listed(s)).sort(), [fresh, phoneId, save].sort());
-  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: save }), true);
+  assert.deepEqual((await listed(s)).sort(), [fresh, phoneId].sort());
 });
 
-test('a box start needs its original key to still be active at insertion', async () => {
+test('a command needs its original key to still be active at insertion', async () => {
   const s = await setup();
   const fields = { runnerId: MINI, kind: 'create', args: { text: 'first', from: 'mac' }, createdAt: Date.now() };
   const { queued } = load('machines');
@@ -1845,18 +1843,16 @@ test('a box start needs its original key to still be active at insertion', async
   assert.equal(s.rows('commands').length, 0);
 });
 
-test("Daybreak 242: a phone's command from before issuerTokenId fails closed; the main Mac's and a box's own still run", async () => {
+test("Daybreak 242: a phone's command from before issuerTokenId fails closed; the main Mac's own still run", async () => {
   const s = await setup();
   const q = await queueEveryKind(s);
   // As rows a phone queued before 7 Dec 2026 look: no token on them.
   for (const id of Object.values(q.ids)) delete commandRow(s, id).issuerTokenId;
   const runners = (await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'send', args: { text: 'from the main Mac' } })) as string;
-  // A box's save, as boxes.ts queues it: the backend's own.
-  const save = await s.ctx.db.insert('commands', { runnerId: MINI, threadId: 'B', kind: 'save', args: {}, state: 'pending', createdAt: Date.now() });
-  assert.deepEqual((await listed(s)).sort(), [runners, save].sort());
+  assert.deepEqual(await listed(s), [runners]);
   for (const id of Object.values(q.ids)) assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id, videos: true }), false);
   assertDropped(s, q, SENDER_UNKNOWN_NOTE);
-  for (const id of [runners, save]) assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id }), true);
+  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: runners }), true);
 });
 
 test('Daybreak 242: a token whose row is gone, or an id that names no token, is no sender', async () => {

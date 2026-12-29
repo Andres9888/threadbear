@@ -924,6 +924,9 @@ impl ThreadPane {
         // Its matches marked while the find bar is up (thread/find.rs).
         if self.find.is_some() {
             self.mark_reply(key, &state, cx);
+        } else {
+            // Else a search's words, in the message it opened (thread/found.rs).
+            self.mark_found_words(key, &state, cx);
         }
         state
     }

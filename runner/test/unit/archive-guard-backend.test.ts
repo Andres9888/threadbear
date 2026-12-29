@@ -310,17 +310,6 @@ test('a runner purged with more segments than a call ends: none is shown between
   }
 });
 
-test("a cloud box, whose key is no runner key, shares only with the owner's leave", async () => {
-  const b = await setup();
-  await threadOf(b, T, STUDIO, 7, 1);
-  const seg = await segment(b, STUDIO);
-  await report(b, STUDIO, FINE);
-  await b.ctx.db.patch(b.rows('archiveUsage').find((u) => u.runnerId === STUDIO)!._id, { allowed: undefined });
-  assert.deepEqual(await shown(b, seg, 7, [0]), [0]);
-  await b.ctx.db.insert('boxes', { serviceId: 's', threadId: T, runnerId: STUDIO, provider: 'fly', boxState: 'running', boxStateTimers: [], sealedThreadKey: 's', repo: { origin: 'o', subfolder: '', baseBranch: 'main' }, login: 'claude-main', createdAt: 1 });
-  assert.deepEqual(await shown(b, seg, 7, [0]), []);
-});
-
 test("a runner whose key is revoked shares no more than before, its thread or another's segment", async () => {
   const b = await setup();
   await threadOf(b, T, LAPTOP, 7, 1);

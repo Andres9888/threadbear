@@ -33,9 +33,6 @@ import { keptElsewhere, keptFrom } from './pools.ts';
 export type FromMac = { messageId: string; notOwner?: true; outside?: string; ceiling?: PermissionMode; origin?: 'runner' | 'schedule'; note?: string };
 const asSent = ({ note: _, ...m }: FromMac): SendOptions => m;
 
-// What a box's thread says when it was made again (boxThreadLost).
-export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: its last cloud machine stopped before it saved them. It carries on here in a fresh copy of the repo.";
-
 // The most access a new thread may have when its first message reaches
 // its agent (runner/ceiling.ts), kept on its record so a queue, a restart
 // or a handover keeps it too (Daybreak finding 224, 2 Dec 2026: an Ask
@@ -203,9 +200,8 @@ export const newThreadsPart = {
     // Projects it starts in (New Thread on a project's page), joined
     // before its first turn, so that turn already has the project's brief.
     projectIds?: string[];
-    // Box mode's one thread, made under the id the backend gave it
-    // (boxThread), or one the main Mac started on this cloud runner, which
-    // chose it (`fromMac`, sync.ts create).
+    // One the main Mac started on this cloud runner, which chose its id
+    // (`fromMac`, sync.ts create).
     id?: string;
     fromMac?: FromMac;
     // It waits here to start on Cloud (cloud-starts.ts).
@@ -298,37 +294,6 @@ export const newThreadsPart = {
     const st = this.threads.get(sender.threadId);
     const now = st && !st.rt.deleted ? heldMode(st.rec) : (this.modeElsewhere?.(sender.threadId) ?? (this.draining ? undefined : 'ask'));
     if (now !== undefined && raises(ceilingMode(sender.mode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
-  },
-
-  // Box mode: the box's thread never reached it. Its last box stopped
-  // before it saved anything, so this one started with nothing to restore,
-  // and the create was that box's. Before, it said there was nothing to
-  // save every time it was asked, so it never slept and ran until its
-  // day's hours were up. The thread is made again here as it was named,
-  // with no turn and a note saying what was lost, so it saves and sleeps,
-  // and the next message carries on from it.
-  // Fails closed to `ask` if the original permissionMode isn't known, and
-  // seeds the event log past `afterSeq` so new events never collide with
-  // seqs already mirrored on the backend.
-  boxThreadLost(this: Runner, params: { id: string; cwd: string; title?: string; model?: string; permissionMode?: PermissionMode; afterSeq?: number }): ThreadSummary {
-    const { st } = this.makeThread({
-      text: params.title?.trim() || 'Cloud thread',
-      id: params.id,
-      cwd: params.cwd,
-      accountId: 'claude-main',
-      ...(params.title?.trim() ? { title: params.title } : {}),
-      ...(params.model ? { model: params.model } : {}),
-      permissionMode: params.permissionMode ?? 'ask',
-      worktree: false,
-      keepPick: true,
-    });
-    if (params.afterSeq && params.afterSeq > 0) {
-      this.store.log(st.rec.id).seedSeq(params.afterSeq);
-      st.rec.lastSeq = params.afterSeq;
-    }
-    this.emit(st, { type: 'system.note', text: BOX_THREAD_LOST_NOTE, boxLost: true });
-    this.markDirty(st);
-    return this.summary(st);
   },
 
   // The tour's sample threads (docs/protocol.md, threads.samples; samples.ts):
@@ -459,12 +424,7 @@ export const newThreadsPart = {
     id?: string;
     fromMac?: FromMac;
   }, ids?: { id: string; sessionId: string }, probed?: ReadonlySet<string>): { rec: ThreadRecord; account: Account; poolId?: string; notes: string[]; loginNote?: string } {
-    // A box runs one thread (docs/virtual-runners.md, decision 1): only that
-    // one, once, under its own id. Anything else asks the main Mac
-    // (create_thread from a box files a request, as from any runner key).
-    if (this.boxThread !== undefined) {
-      if (params.id !== this.boxThread || this.threads.has(this.boxThread)) throw new RpcError(ErrorCode.badParams, "This runner is a box for one thread, so it can't start another here.");
-    } else if (params.id !== undefined && (!params.fromMac || this.threads.has(params.id))) throw new RpcError(ErrorCode.badParams, 'Only a box names the id of a new thread.');
+    if (params.id !== undefined && (!params.fromMac || this.threads.has(params.id))) throw new RpcError(ErrorCode.badParams, 'Only the main Mac names the id of a new thread.');
     // New threads belong on the new release.
     if (this.draining) throw new RpcError(ErrorCode.busy, 'This runner is handing over to a new one; start the thread there.');
     // A blank folder means the default, not the runner's own folder.

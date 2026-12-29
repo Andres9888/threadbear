@@ -6,9 +6,8 @@
 // and sinks into the Tasks page's quiet line after two weeks: a subtask
 // closed while its work is unfinished costs the user's trust in the list,
 // one left open costs nothing.
-import type { ProjectTask } from './project-tasks-store.ts';
+import { getTaskSnapshot, type ProjectTask } from './project-tasks-store.ts';
 import type { ThreadRecord } from './store.ts';
-import { getTaskSnapshot } from './task-ready.ts';
 
 // The most subtasks one model call is shown, and the reply a thread is
 // shown by (its last assistant message, clipped).

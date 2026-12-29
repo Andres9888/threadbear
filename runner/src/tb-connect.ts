@@ -165,16 +165,16 @@ function isOwnRunnerUrl(cfg: Config, url: string, env: NodeJS.ProcessEnv): boole
   }
 }
 
-async function sayHello(client: RunnerClient, timeoutMs: number): Promise<void> {
-  const call = client.call('hello', { client: 'tb', version: '1' });
+async function callWithin<T>(client: RunnerClient, timeoutMs: number, method: string, params?: Record<string, unknown>): Promise<T> {
+  const call = client.call<T>(method, params);
   // Avoid unhandled rejection if the timeout wins and closing the client rejects `call`.
   call.catch(() => {});
   let timer: ReturnType<typeof awakeTimeout> | undefined;
   try {
-    await Promise.race([
+    return await Promise.race([
       call,
       new Promise<never>((_, reject) => {
-        timer = awakeTimeout(timeoutMs, () => reject(new RunnerNotProvedError("The runner didn't answer hello in time.", { timedOut: true })));
+        timer = awakeTimeout(timeoutMs, () => reject(new RunnerNotProvedError(`The runner didn't answer ${method} in time.`, { timedOut: true })));
       }),
     ]);
   } finally {
@@ -223,7 +223,7 @@ export async function connectTb(cfg: Config, url: string = runnerUrl(cfg), opts:
       if (bounded && helloLeft <= 0) {
         throw new RunnerNotProvedError("The runner didn't answer hello in time.", { timedOut: true });
       }
-      await sayHello(client, bounded ? Math.min(helloTimeoutMs, helloLeft) : helloTimeoutMs);
+      await callWithin(client, bounded ? Math.min(helloTimeoutMs, helloLeft) : helloTimeoutMs, 'hello', { client: 'tb', version: '1' });
       return client;
     } catch (e) {
       const closeCode = await resolveCloseCode(client, e, bounded ? Math.min(CLOSE_INFO_WAIT_MS, Math.max(0, deadline - now())) : 0);
@@ -440,7 +440,7 @@ function ownSecrets(home: string): boolean {
 
 const sameKey = (a: string, b: string) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-export type OwnerOnlyDeps = CallerDeps & { connect?: (url: string, token: string) => Promise<RunnerClient> };
+export type OwnerOnlyDeps = CallerDeps & { connect?: (url: string, token: string, opts: RunnerClientOptions) => Promise<RunnerClient>; retryMs?: number; askMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number; restarting?: (home: string) => boolean };
 
 // The data dir a runner keeps by default for this user: from the account's
 // own home (the password database), not $HOME, which the caller sets.
@@ -468,7 +468,7 @@ export function onDisk(p: string): string {
 //   group leader's or, on Linux, its session leader's): asks the runner at
 //   the port in its runner.json whether it's a limited thread after all, and
 //   goes ahead if it says not, or if nothing at all is listening there (the
-//   runner stopped). A runner that's there and won't answer is refused.
+//   runner stopped, not one starting or handing over). A runner that's there and won't answer is refused.
 // - Anything else (in a thread, or can't tell: a look failing, always on
 //   Windows): only with the default data dir, whose secrets are its own (no
 //   links), so the token and keys are the runner's own and a stand-in data
@@ -501,22 +501,48 @@ export async function ownerOnly(cfg: Config, env: NodeJS.ProcessEnv = process.en
     }
   }
   const url = `ws://127.0.0.1:${readRunnerJson(cfg.home).port || DEFAULT_PORT}/rpc`;
-  let client: RunnerClient;
-  try {
-    client = await (deps.connect ?? ((u, t) => RunnerClient.connect(u, t)))(url, token);
-  } catch (e) {
-    return terminal && (e as NodeJS.ErrnoException)?.code === 'ECONNREFUSED' ? undefined : cant;
-  }
-  try {
-    const whoami = await client.call<{ threadId?: string; limited?: boolean; mode?: string }>('auth.whoami');
-    if (whoami.limited) return `This thread is on ${whoami.mode}, and this command uses the runner's own keys. Ask the user to run it from a terminal.`;
-    // The runner must see the thread this tb is under, on Full access.
-    if (keys.length && !whoami.threadId) return cant;
-    return undefined;
-  } catch (e) {
-    // An older runner has no auth.whoami: fine from a terminal, not otherwise.
-    return terminal && (e as { code?: unknown })?.code === ErrorCode.methodNotFound ? undefined : cant;
-  } finally {
-    client.close();
+  const connect = deps.connect ?? ((u, t, o) => RunnerClient.connect(u, t, o));
+  const sleep = deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = deps.now ?? Date.now;
+  const restarting = deps.restarting ?? runnerStartingOrDraining;
+  // On a loaded Mac the runner's process lookup times out (4503) or its
+  // proof comes late, and asking again soon gets an answer.
+  const until = now() + (deps.retryMs ?? CONNECT_RETRY_MS);
+  // Times it connected and then got no answer, limited as connectTb limits hello.
+  let unanswered = 0;
+  // Something was listening, or a runner is starting: nothing listening now is
+  // the gap between its old process and its new one, not a stopped runner.
+  let met = false;
+  for (let attempt = 1; ; attempt++) {
+    let transient = false;
+    let client: RunnerClient | undefined;
+    try {
+      client = await connect(url, token, { authTimeoutMs: Math.min(AUTH_TIMEOUT_MS, Math.max(1, until - now())) });
+      const whoami = await callWithin<{ threadId?: string; limited?: boolean; mode?: string }>(client, Math.min(deps.askMs ?? HELLO_TIMEOUT_MS, Math.max(1, until - now())), 'auth.whoami');
+      if (whoami.limited) return `This thread is on ${whoami.mode}, and this command uses the runner's own keys. Ask the user to run it from a terminal.`;
+      // The runner must see the thread this tb is under, on Full access.
+      if (keys.length && !whoami.threadId) return cant;
+      return undefined;
+    } catch (e) {
+      if (!client) {
+        const nothingThere = errorCodes(e).includes('ECONNREFUSED');
+        met ||= !nothingThere || restarting(cfg.home);
+        if (terminal && !met) return undefined;
+        transient = isTransientConnectError(e, () => met);
+      } else {
+        met = true;
+        // An older runner has no auth.whoami: fine from a terminal, not otherwise.
+        if (terminal && (e as { code?: unknown })?.code === ErrorCode.methodNotFound) return undefined;
+        // The close can still be on its way when the call is refused.
+        const code = await resolveCloseCode(client, e, Math.min(CLOSE_INFO_WAIT_MS, Math.max(0, until - now())));
+        if (!(code === 4503 && client.closeInfo?.reason === HANDING_OVER)) unanswered++;
+        transient = unanswered < MAX_HELLO_ATTEMPTS && isTransientHelloError(e, code);
+      }
+    } finally {
+      client?.close();
+    }
+    const delay = Math.min(CONNECT_RETRY_MAX_DELAY_MS, CONNECT_RETRY_DELAY_MS * 2 ** Math.min(attempt - 1, 4));
+    if (!transient || now() + delay >= until) return cant;
+    await sleep(delay);
   }
 }

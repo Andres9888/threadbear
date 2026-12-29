@@ -42,7 +42,8 @@ export class ArgError extends Error {
 }
 
 // uploadsDir: where POST /uploads keeps files, for attachments by uploadId.
-export type ToolContext = { token: string; urls: GoogleUrls; uploadsDir?: string; agentId?: string };
+// downloadsDir: where get_attachment leaves files for GET /downloads.
+export type ToolContext = { token: string; urls: GoogleUrls; uploadsDir?: string; downloadsDir?: string; agentId?: string };
 
 export type ToolDef = {
   name: string;
@@ -74,6 +75,8 @@ export async function google<T>(
   method: "GET" | "POST" | "PATCH" | "PUT",
   url: string,
   body?: unknown,
+  // The most the answer may be, for one that can be bigger than this process has room for.
+  maxBytes = Infinity,
 ): Promise<T> {
   const response = await fetch(url, {
     method,
@@ -87,7 +90,7 @@ export async function google<T>(
     redirect: "error",
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  const text = await response.text();
+  const text = maxBytes === Infinity ? await response.text() : await cappedText(response, maxBytes);
   if (!response.ok) {
     let detail = text.slice(0, 500);
     try {
@@ -100,6 +103,18 @@ export async function google<T>(
     throw new GoogleApiError(response.status, `Google answered ${response.status}: ${detail}`);
   }
   return (text ? JSON.parse(text) : {}) as T;
+}
+
+async function cappedText(response: Response, maxBytes: number): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of (response.body ?? []) as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    // Leaving the loop cancels the rest.
+    if (size > maxBytes) throw new ArgError(`That's over the ${Math.floor((maxBytes * 3) / 4 / 1024 / 1024)} MB this can fetch. Open the message in Gmail for it.`);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export const enc = encodeURIComponent;

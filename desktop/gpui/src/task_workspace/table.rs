@@ -3,7 +3,8 @@
 //! fit, is the core's (`task_table.rs`).
 use super::list::{render_priority, render_tags};
 use super::*;
-use threadbear_core::task_capture::{due_label, today, NaiveDate};
+use threadbear_core::inbox_priority::due_day;
+use threadbear_core::task_capture::{due_label, today};
 use threadbear_core::task_table::{fit_columns, TaskColumn, COLUMN_GAP, ROW_PAD};
 
 /// Before the first frame has measured the page.
@@ -188,7 +189,7 @@ impl Threadbear {
                     .into_any_element()
             }),
             TaskColumn::Due => {
-                let day: NaiveDate = task.due.as_deref()?.get(..10)?.parse().ok()?;
+                let day = due_day(task.due.as_deref())?;
                 let now = today();
                 Some(
                     div()

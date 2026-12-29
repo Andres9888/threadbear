@@ -371,10 +371,6 @@ test('live pages: the requests check what they are given', async () => {
   assert.throws(() => m['artifacts.recordOpen']({ path: path.join(s.dir, 'notes.md') }), /local HTML file/);
   assert.throws(() => m['artifacts.forget']({ id: 5 }), /Name the page/);
   assert.deepEqual(await m['artifacts.forget']({ id: pageSource(file) }), { forgotten: true });
-  // With the experiment off nothing is listed or recorded.
-  const off = livePageMethods(s.store, () => false);
-  off['artifacts.recordOpen']({ path: file });
-  assert.deepEqual(off['artifacts.list']({}), { on: false, pages: [] });
   assert.deepEqual(s.store.list(), []);
 });
 
@@ -382,16 +378,13 @@ test('live pages: wireLivePages records pinned HTML pages from runner.pin into t
   const { makeHarness } = await import('../helpers/fakes.ts');
   const dir = fs.realpathSync(tmpDir());
   const html = path.join(dir, 'demo.html');
-  const secondHtml = path.join(dir, 'second.html');
   const md = path.join(dir, 'notes.md');
   fs.writeFileSync(html, '<!doctype html><p>hi</p>');
-  fs.writeFileSync(secondHtml, '<!doctype html><p>two</p>');
   fs.writeFileSync(md, '# hi');
   const h = makeHarness();
   const { thread } = h.runner.create({ cwd: dir, text: 'Pin test' });
   const s = setup({ dir, threads: { [thread.id]: { title: 'Pin test', projects: [] } } });
-  let on = true;
-  wireLivePages(h.runner, s.store, () => on);
+  wireLivePages(h.runner, s.store);
   await h.runner.pin(thread.id, { path: html, title: 'Demo page' });
   await h.runner.pin(thread.id, { path: md, title: 'Notes' });
   await h.runner.pin(thread.id, { url: 'https://example.com', title: 'Link' });
@@ -400,7 +393,4 @@ test('live pages: wireLivePages records pinned HTML pages from runner.pin into t
   assert.equal(row.title, 'Demo page');
   assert.equal(row.shownByAgent, true);
   assert.deepEqual(row.threads, [{ id: thread.id, title: 'Pin test' }]);
-  on = false;
-  await h.runner.pin(thread.id, { path: secondHtml, title: 'Ignored while off' });
-  assert.equal(s.store.list().length, 1);
 });

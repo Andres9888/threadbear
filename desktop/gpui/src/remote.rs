@@ -14,8 +14,7 @@ use std::collections::{HashMap, HashSet};
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::logins::RunnerLogins;
 use threadbear_core::remote::{
-    self, PendingRemote, RecentUpdates, RemoteRunner, RemoteThreads, RunnerBox, RunnerInfo,
-    VirtualRunner,
+    self, PendingRemote, RecentUpdates, RemoteRunner, RemoteThreads, RunnerInfo,
 };
 
 /// What the app knows of the other runners; the app holds one of these.
@@ -53,54 +52,6 @@ pub(crate) struct RemoteState {
     pub(crate) heard: bool,
 }
 
-impl RemoteState {
-    /// The other runners that are machines, to pick from: never a box's
-    /// (a thread's own box on a virtual runner, docs/virtual-runners.md).
-    pub(crate) fn machines(&self) -> Vec<RemoteRunner> {
-        self.runners
-            .iter()
-            .filter(|r| r.runner_box.is_none())
-            .cloned()
-            .collect()
-    }
-
-    /// Whether that runner is a thread's box on a virtual runner.
-    pub(crate) fn is_box(&self, id: &str) -> bool {
-        self.runners
-            .iter()
-            .any(|r| r.id == id && r.runner_box.is_some())
-    }
-
-    /// A thread's box, when its runner is one.
-    pub(crate) fn box_of(&self, runner_id: Option<&str>) -> Option<&RunnerBox> {
-        let id = runner_id?;
-        self.runners
-            .iter()
-            .find(|r| r.id == id)?
-            .runner_box
-            .as_ref()
-    }
-
-    /// The virtual runners (`RemoteThreads.services`): Runs on's entries
-    /// after the machines.
-    pub(crate) fn services(&self) -> &[VirtualRunner] {
-        &self.index.services
-    }
-
-    /// `runners.list` leaves nothing out, so a box's runner that heartbeats
-    /// would show as a machine in Move to, Settings > Runners and the
-    /// schedule editor: those go by this list, kept to machines.
-    pub(crate) fn keep_machines(&mut self) {
-        let boxes: HashSet<String> = self
-            .runners
-            .iter()
-            .filter(|r| r.runner_box.is_some())
-            .map(|r| r.id.clone())
-            .collect();
-        self.all_runners.retain(|r| !boxes.contains(&r.id));
-    }
-}
-
 impl Threadbear {
     /// A thread's old runner let it go during a move: keep its row as that
     /// runner's, with its move and so its locked box, until the destination
@@ -132,6 +83,7 @@ impl Threadbear {
             if pane.read(cx).summary.id == id {
                 pane.update(cx, |p, cx| {
                     p.unsubscribe();
+                    p.thread_gone(true, cx);
                     p.summary_changed(&kept, cx);
                     p.connection_back(cx);
                 });
@@ -252,7 +204,6 @@ impl Threadbear {
         }
         self.remote.runners = remote.runners.clone();
         self.remote.index = remote;
-        self.remote.keep_machines();
         self.remote.heard = true;
         // Mike's runner order, for Settings > Runners.
         self.receive_runner_order();
@@ -309,10 +260,6 @@ impl Threadbear {
                 self.pending_updates.dress_remote_index(&mut summary, now);
             } else {
                 self.pending_updates.overlay_only(&mut summary, now);
-            }
-            // A box's thread waiting on a cloud token needs Mike (sidebar.rs dress_box).
-            if let Some(b) = self.remote.box_of(summary.runner_id.as_deref()) {
-                threadbear_core::sidebar::dress_box(&mut summary, b);
             }
             let before = self
                 .threads
@@ -447,16 +394,17 @@ impl Threadbear {
     }
 
     /// `runnerName(of:)`: "bruce" for another runner's thread.
-    /// A thread on a virtual runner is named after it ("Cloud (Fly)"):
-    /// its box's own name is only its machine's id.
     pub(crate) fn runner_name_of(&self, runner_id: &str) -> String {
         let Some(r) = self.remote.runners.iter().find(|r| r.id == runner_id) else {
-            return "another Mac".to_owned();
+            // One with no threads to list still has its name.
+            return self
+                .remote
+                .all_runners
+                .iter()
+                .find(|r| r.id == runner_id)
+                .map_or_else(|| "another Mac".to_owned(), |r| r.name.clone());
         };
-        match r.runner_box.as_ref().and_then(|b| b.service.as_deref()) {
-            Some(service) => self.service_name_of(service),
-            None => r.name.clone(),
-        }
+        r.name.clone()
     }
 
     /// `runnerLabel(of:)`: the runner's name on a sidebar row ("m5",
@@ -498,9 +446,7 @@ impl Threadbear {
 
     /// `runnerIcon(of:)`: the symbol for a thread's runner.
     pub(crate) fn runner_icon_symbol(&self, runner_id: Option<&str>) -> &'static str {
-        if self.remote.box_of(runner_id).is_some()
-            || runner_id.is_some_and(threadbear_core::cloud::is_cloud_runner)
-        {
+        if runner_id.is_some_and(threadbear_core::cloud::is_cloud_runner) {
             return crate::icons::VIRTUAL_RUNNER;
         }
         crate::icons::runner_symbol(

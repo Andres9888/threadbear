@@ -3,6 +3,7 @@
 // "Wait state"); this draws it, with the same map as every app, kept to it by
 // shared/cases/wait-states.json. No React here, so the tests can run it bare.
 import { folderName } from './format.ts';
+import { hasWords, searchWords, wordSpans } from './open-at.ts';
 
 export type SectionKey = 'starred' | 'inbox' | 'running' | 'hibernating' | 'archived';
 export const SECTIONS: SectionKey[] = ['starred', 'inbox', 'running', 'hibernating', 'archived'];
@@ -265,12 +266,50 @@ function placeKeysOf(r: ThreadRow): { key: string; label: string }[] {
   return r.projects?.length ? r.projects.map((p) => ({ key: `project\n${r.runnerId ?? ''}\n${p.id}`, label: p.title })) : [{ key: `folder\n${folderName(r.cwd)}`, label: folderName(r.cwd) }];
 }
 
-// Part of the title or last reply, as on the Mac, the librarian's search words
-// ("dentist" for a wisdom tooth appointment), or the place, as on the phone.
-// Case and accent insensitive.
-export function matches(r: ThreadRow, query: string): boolean {
+// What's typed in the search box, read once for all the threads: its words as
+// phone:search has them (searchWords), and the whole of it and its words folded.
+export type Search = { words: string[]; folded: string; foldedWords: string[] };
+export function readSearch(query: string): Search {
   const q = folded(query.trim());
-  return !q || [r.title, r.preview, r.keywords ?? '', ...placesOf(r)].some((s) => folded(s).includes(q));
+  return { words: searchWords(query), folded: q, foldedWords: searchWords(q) };
+}
+
+// Part of the title or last reply, as on the Mac, the librarian's search words
+// ("dentist" for a wisdom tooth appointment), or the place, as on the phone. Or
+// all its words apart, as phone:search finds one by name (namedFor in
+// convex/phone.ts), so its answer never adds a row among these.
+// Case and accent insensitive.
+export function matches(r: ThreadRow, { folded: q, foldedWords }: Search): boolean {
+  if (!q) return true;
+  const own: string[] = [];
+  for (const s of [r.title, r.preview, r.keywords ?? '']) {
+    const f = folded(s);
+    if (f.includes(q)) return true;
+    own.push(f);
+  }
+  if (placesOf(r).some((s) => folded(s).includes(q))) return true;
+  // One word and nothing else has been looked for already.
+  return foldedWords[0] !== q && hasWords(own.join(' '), foldedWords);
+}
+
+// Where a title has what was searched for, to mark: as `matches` finds it.
+export function titleSpans(title: string, { folded: q, foldedWords }: Search): [number, number][] {
+  if (!q) return [];
+  // The folded title, and where in the title each of its characters is.
+  let text = '';
+  const spots: [number, number][] = [];
+  let at = 0;
+  for (const c of title) {
+    const f = folded(c);
+    text += f;
+    for (let i = 0; i < f.length; i++) spots.push([at, at + c.length]);
+    at += c.length;
+    // An accent of its own goes with the letter before it.
+    if (!f && spots.length) spots[spots.length - 1]![1] = at;
+  }
+  const spans: [number, number][] = [];
+  for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) spans.push([i, i + q.length]);
+  return (spans.length ? spans : wordSpans(text, foldedWords)).map(([from, to]) => [spots[from]![0], spots[to - 1]![1]]);
 }
 
 // `place` is a placeKeysOf key, `placeLabel` its words for the menu.
@@ -290,13 +329,38 @@ export function passes(r: ThreadRow, f: Filter, now = Date.now()): boolean {
   return true;
 }
 
-// Whether a row is drawn. The open thread stays while it's a status filter
-// that it no longer passes: opening a thread reads it, and it shouldn't drop
-// out from under Mike the moment he does. `found`: the threads phone:search
-// found, some by a word in a message, which the row doesn't have to match.
-export function shows(r: ThreadRow, query: string, f: Filter, selected?: string, found?: ReadonlySet<string>): boolean {
-  if (!matches(r, query) && !found?.has(r.threadId)) return false;
-  return passes(r, f) || (r.threadId === selected && passes(r, { show: 'all', place: f.place }));
+// The open thread stays while it's a status filter that it no longer passes:
+// opening a thread reads it, and it shouldn't drop out from under Mike the
+// moment he does.
+const letsIn = (r: ThreadRow, f: Filter, selected?: string) => passes(r, f) || (r.threadId === selected && passes(r, { show: 'all', place: f.place }));
+
+// Whether a row is drawn under its own heading.
+export function shows(r: ThreadRow, search: Search, f: Filter, selected?: string): boolean {
+  return matches(r, search) && letsIn(r, f, selected);
+}
+
+// The rows of "Inside threads", the last section: what phone:search found that
+// doesn't match by name, so the answer coming in moves nothing above it.
+// `found`: the answer's threads in its order. `lists`: the lists' own rows,
+// then the answer's for those no list has. First those whose line has every
+// word searched for, as the search also finds a message with only one of them
+// and can put it higher; then the other lines. Ones with no `hits` go last:
+// the search doesn't say why it found them (an older backend, or a name with
+// only some of the words). With several words and a line that has them all,
+// those are left out: "tandem export captions" had 28 of them under 12 lines.
+// Within each the answer's order is kept, whatever happens in the threads.
+export function insideThreads<T extends ThreadRow>(found: string[], lists: (T[] | undefined)[], hits: ReadonlyMap<string, { line: string }>, search: Search, f: Filter, selected?: string): T[] {
+  if (!found.length) return [];
+  const byId = new Map<string, T>();
+  for (const rows of lists) for (const r of rows ?? []) if (!byId.has(r.threadId)) byId.set(r.threadId, r);
+  const [every, some, unsaid]: [T[], T[], T[]] = [[], [], []];
+  for (const id of found) {
+    const r = byId.get(id);
+    if (!r || matches(r, search) || !letsIn(r, f, selected)) continue;
+    const hit = hits.get(id);
+    (!hit ? unsaid : hasWords(hit.line, search.words) ? every : some).push(r);
+  }
+  return [...every, ...some, ...(every.length && search.words.length > 1 ? [] : unsaid)];
 }
 
 // What phone:search found that no list here has (unlisted in search-once.ts),

@@ -81,6 +81,14 @@ Feature: Acting on a thread from its sidebar row
     And the open thread is "Rename the Settings tabs"
 
   @sidebar.row.menu
+  Scenario: Regenerate title in a row's menu gives that thread a new title
+    When I open the thread "Rename the Settings tabs"
+    And I right-click the row "Morning brief" and leave its menu open
+    And I choose "Regenerate title" in the menu
+    Then the sidebar lists "Plan the morning"
+    And the open thread is "Rename the Settings tabs"
+
+  @sidebar.row.menu
   Scenario: Escape in the rename box leaves the name as it was
     When I open the thread "Rename the Settings tabs"
     And I right-click the row "Morning brief" and leave its menu open

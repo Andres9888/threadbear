@@ -27,8 +27,8 @@ class SearchTest {
         assertEquals(listOf("Release 1.2"), ThreadSearch.of("garden", sections, emptyList(), emptyList()).inbox.map { it.threadId })
         assertEquals(1, ThreadSearch.of("séttings", sections, emptyList(), listOf(archived)).archived.size)
         assertTrue(ThreadSearch.of("nothing like it", sections, listOf(asleep), listOf(archived)).isEmpty)
-        // What phone:search found past the den's 100 comes after the phone's
-        // own archived matches, once each, as Convex matched it (whole words).
+        // What phone:search found by name past the den's 100 comes after the
+        // phone's own archived matches, once each.
         val old = thread("Picker from last year", 9000).copy(archivedAt = NOW)
         val withOlder = ThreadSearch.of("picker", sections, emptyList(), listOf(archived, asleep), found = listOf(asleep, old))
         assertEquals(listOf("Old picker work", "Picker from last year"), withOlder.archived.map { it.threadId })
@@ -36,28 +36,78 @@ class SearchTest {
         assertTrue(ThreadSearch.of("dates", sections, listOf(dates), emptyList()).hibernating.isEmpty())
     }
 
-    @Test fun whatConvexFoundByAMessageGoesUnderItsOwnHeading() {
-        val here = thread("Friday", 1)
-        val sections = InboxSections.build(listOf(here), NOW)
+    @Test fun whatConvexFoundByNameGoesUnderItsOwnHeading() {
         val asleep = thread("Week off", 40).copy(waitState = WaitState.HIBERNATING, snoozedUntil = NOW.plusSeconds(86_400))
         val found = listOf(
-            here.copy(title = "Friday, as it was"),
             thread("Done", 5).copy(waitState = WaitState.DONE),
             thread("Going", 0, status = ThreadStatus.RUNNING),
             thread("Star", 5).copy(starredAt = NOW),
             asleep,
             thread("Gone", 900).copy(archivedAt = NOW),
-        )
-        val s = ThreadSearch.of("dentist", sections, emptyList(), emptyList(), found, now = NOW)
-        assertEquals(listOf("Friday", "Done"), s.inbox.map { it.title })
+        ).map { it.copy(keywords = "dentist") }
+        val s = ThreadSearch.of("dentist", InboxSections.build(emptyList(), NOW), emptyList(), emptyList(), found, now = NOW)
+        assertEquals(listOf("Done"), s.inbox.map { it.title })
         assertEquals(listOf("Going"), s.running.map { it.title })
         assertEquals(listOf("Star"), s.starred.map { it.title })
         assertEquals(listOf("Week off"), s.hibernating.map { it.title })
         assertEquals(listOf("Gone"), s.archived.map { it.title })
         // Loaded here as well: once, as it is here.
-        val loaded = ThreadSearch.of("dentist", sections, listOf(asleep.copy(title = "Newer")), emptyList(), found, now = NOW)
-        assertEquals(listOf("Newer"), loaded.hibernating.map { it.title })
-        assertTrue(ThreadSearch.of("dentist", sections, emptyList(), emptyList(), now = NOW).isEmpty)
+        val loaded = ThreadSearch.of("dentist", InboxSections.build(emptyList(), NOW), listOf(asleep.copy(title = "Newer dentist")), emptyList(), found, now = NOW)
+        assertEquals(listOf("Newer dentist"), loaded.hibernating.map { it.title })
+    }
+
+    private fun hit(line: String) = SearchHit(7, line, SearchHit.Who.YOU, NOW)
+
+    // The website's own cases from here to the marked titles (web/src/sections.test.ts).
+
+    @Test fun foundByWhatWasSaidGoesInsideNeverASecondTimeOrInPlaceOfAName() {
+        val named = thread("Call the dentist", 1)
+        val friday = thread("Friday", 2)
+        val tooth = thread("Tooth", 3)
+        val oldGone = thread("Week off", 900).copy(archivedAt = NOW)
+        val some = thread("Some of it", 4)
+        // The answer's own copy of a listed thread is from when it was asked.
+        val found = listOf(some, oldGone.copy(hit = hit("the dentist")), named.copy(hit = hit("the dentist")), tooth.copy(hit = hit("the dentist")), friday.copy(hit = hit("the dentist")))
+        val sections = InboxSections.build(listOf(named, friday, tooth.copy(title = "Tooth, renamed")), NOW)
+        val s = ThreadSearch.of("dentist", sections, emptyList(), emptyList(), found, now = NOW)
+        assertEquals(listOf("Week off", "Tooth, renamed", "Friday", "Some of it"), s.inside.map { it.title }, "best match first, those without a line last")
+        assertEquals(listOf("Call the dentist"), s.inbox.map { it.title })
+        assertTrue(s.archived.isEmpty(), "nothing found adds a row to the sections above")
+        assertEquals("the dentist", s.hits["Tooth"]?.line, "a row the phone has itself keeps the answer's line")
+        // One that has left the lists and waits for a fresh answer isn't there at all.
+        assertEquals(listOf("Tooth", "Friday", "Some of it"), ThreadSearch.of("dentist", sections, emptyList(), emptyList(), found, now = NOW, without = setOf("Week off")).inside.map { it.threadId })
+    }
+
+    @Test fun thoseWithEveryWordComeFirstAndLeaveOutThoseWithNoLine() {
+        val lines = mapOf("a" to "a fix", "c" to "Retry the upload, to fix it", "d" to "retry it", "e" to "fix: upload retrying")
+        fun inside(q: String, said: Set<String>): String {
+            val found = listOf("a", "b", "c", "d", "e").map { id -> thread(id, 1).copy(title = "-", hit = lines[id]?.takeIf { id in said }?.let(::hit)) }
+            return ThreadSearch.of(q, InboxSections.build(emptyList(), NOW), emptyList(), emptyList(), found, now = NOW).inside.joinToString("") { it.threadId }
+        }
+        assertEquals("cead", inside("Fix upload retry", lines.keys), "each as the search had them")
+        // A half-remembered name is still found, last.
+        assertEquals("adbce", inside("Fix upload retry", setOf("a", "d")), "no line has every word")
+        assertEquals("abcde", inside("Fix upload retry", emptySet()), "an older backend gives no lines")
+        assertEquals("acbde", inside("fix", setOf("a", "c")), "one word: every line has it, so that says nothing")
+    }
+
+    @Test fun aNameMatchesByAnyPartOrItsWordsApart() {
+        val t = thread("x", 1).copy(title = "Fix the Café menu", preview = "Landed the change", projects = listOf(ProjectRef("p", "Lets Build It")))
+        for (q in listOf("cafe", "  LANDED ", "build", "", "menu the caf", "menu!")) assertTrue(SearchWords(q).matches(t), q)
+        for (q in listOf("acme", "nothing like it", "men the cafe")) assertTrue(!SearchWords(q).matches(t), q)
+        assertTrue(SearchWords("dentist").matches(t.copy(keywords = "dentist appointment")))
+    }
+
+    @Test fun aTitleIsMarkedWhereTheSearchFoundIt() {
+        fun marked(title: String, q: String) = SearchWords(q).titleSpans(title).map { title.substring(it) }
+        assertEquals(listOf("Light"), marked("Draw the Lighthouse icon", "light"))
+        assertEquals(listOf("house ic"), marked("Draw the lighthouse icon", "house ic"), "any part of it, as the row is found")
+        assertEquals(listOf("Café", "cafe\u0301"), marked("🌊 Le Café, le cafe\u0301", "cafe"))
+        assertEquals(listOf("Icon", "lighthouse"), marked("Icon for the lighthouse", "lighthouse icon"), "or its words apart")
+        assertEquals(listOf("Café", "menu"), marked("Fix the Café menu", "menu cafe"), "with their accents")
+        assertEquals(listOf("cafe\u0301", "menu"), marked("Fix the cafe\u0301 menu", "menu caf"))
+        assertEquals(emptyList(), marked("Friday", "dentist"))
+        assertEquals(emptyList(), marked("Friday", ""))
     }
 
     /** A search as the screen has it: the lists and commands as they are, and what's drawn from them. */
@@ -72,7 +122,7 @@ class SearchTest {
         )
         fun tell() { ask.lists(listed()); ask.moves(pending) }
         private fun listed() = (inbox + asleep).map { it.threadId }.toSet()
-        /** "Heading: thread", drawn before [ask] hears of a change and after: a stale row isn't there for a frame either. */
+        /** "State thread", drawn before [ask] hears of a change and after: a stale row isn't there for a frame either. */
         fun drawn(): List<String> {
             fun now(): List<String> {
                 val found = ask.found.value
@@ -82,8 +132,17 @@ class SearchTest {
                     found.text, InboxSections.build(inbox, NOW), asleep, emptyList(), found.rows ?: emptyList(), now = NOW,
                     without = found.without(listed(), SearchMove.held(pending), NOW), back = back,
                 )
-                return listOf("inbox" to s.inbox, "running" to s.running, "hibernating" to s.hibernating, "archived" to s.archived)
-                    .flatMap { (heading, rows) -> rows.map { "$heading ${it.threadId}" } }
+                assertEquals(emptyList(), s.inbox + s.running + s.hibernating + s.archived, "found by what was said")
+                // Each by its own state, which says whose row it is: the list's or an old answer's.
+                val headings = listOf("inbox", "running", "hibernating", "archived")
+                return s.inside.map { t ->
+                    val heading = when {
+                        t.archivedAt != null -> "archived"
+                        t.waitState == WaitState.HIBERNATING -> "hibernating"
+                        else -> "inbox"
+                    }
+                    "$heading ${t.threadId}"
+                }.sortedBy { headings.indexOf(it.substringBefore(' ')) }
             }
             val first = now()
             tell()
@@ -232,6 +291,19 @@ class SearchTest {
         assertEquals(null, s.ask.found.value.rows)
     }
 
+    @Test fun tryAgainAsksAtOnceAndOnlyWhereItCouldnt() = runTest {
+        val s = Screen(this)
+        s.ask.want("dentist"); s.ask.retry(); pass(300)
+        s.ask.retry(); runCurrent()
+        assertEquals(1, s.asked.size)
+        s.asked.last().completeExceptionally(IllegalStateException("no")); runCurrent()
+        s.ask.retry(); runCurrent()
+        assertEquals(2, s.asked.size)
+        assertEquals(null, s.ask.found.value.trouble)
+        answer(s, said)
+        assertEquals(listOf("inbox Said"), s.drawn())
+    }
+
     @Test fun aLateAnswerThatSettlesItCancelsTheRetry() = runTest {
         val s = Screen(this)
         val b = thread("B", 6).copy(waitState = WaitState.DONE)
@@ -262,11 +334,6 @@ class SearchTest {
         assertEquals(listOf("inbox Said"), s.drawn())
     }
 
-    @Test fun theLibrariansWordsFindAThread() {
-        val tooth = thread("Wisdom tooth", 1).copy(keywords = "dentist appointment")
-        assertTrue(ThreadSearch.matches(tooth, "dentist"))
-    }
-
     @Test fun aStarredMatchStaysUnderStarred() {
         val asks = thread("asks", 0, needsYou = true).copy(starredAt = NOW)
         val sections = InboxSections.build(listOf(asks, thread("plain", 0)), NOW)
@@ -285,5 +352,17 @@ class SearchTest {
         assertTrue("everywhere" !in t.calls.single().second)
         PhoneBackend(t, "x").search("old", everywhere = true)
         assertEquals("true", t.calls.last().second["everywhere"].toString())
+        assertTrue("why" !in t.calls.last().second, "an older backend refuses the whole question over it")
+        PhoneBackend(t, "x").search("old", everywhere = true, why = true)
+        assertEquals("true", t.calls.last().second["why"].toString())
+    }
+
+    @Test fun theMessageItFoundIsReadAndABadOneLeftOut() {
+        fun read(hit: String) = PhoneThread.read(parseJson(
+            """{"threadId":"t","runnerId":"r","title":"T","cwd":"/w","accountId":"a","provider":"claude","status":"idle","needsYou":false,"unread":false,"preview":"","lastActivityAt":1000,"hit":$hit}""",
+        ) as kotlinx.serialization.json.JsonObject).hit
+        assertEquals(SearchHit(7, "the dentist", SearchHit.Who.AGENT, NOW), read("""{"seq":7,"line":"the dentist","who":"agent","at":"$NOW"}"""))
+        assertEquals(SearchHit(7, "the dentist", null, null), read("""{"seq":7,"line":"the dentist","who":"someone new"}"""))
+        assertEquals(null, read("""{"line":"the dentist"}"""))
     }
 }

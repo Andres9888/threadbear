@@ -1177,6 +1177,26 @@ impl Threadbear {
         // panel's tabs update before saving so dragged-out panels are kept.
         self.thread_panels_layout_changed(&layout, cx);
         self.thread_tabs_layout_changed(&layout, cx);
+        // Closing the host tab also closes a web link shown over it. A thread
+        // switch or temporarily hiding all panels keeps the preview.
+        if !self.thread_panels.switching_context {
+            if let Some(thread) = self.pane_thread() {
+                let side = self.side.clone();
+                if side
+                    .read(cx)
+                    .previews
+                    .get(&thread.id)
+                    .is_some_and(|preview| {
+                        matches!(preview.target, crate::highlights::Target::Page(_))
+                            && !self.hidden_panes.contains(&preview.from)
+                            && !layout.contains(&preview.from)
+                            && !self.dock.read(cx).layout().contains(&preview.from)
+                    })
+                {
+                    side.update(cx, |side, cx| side.close_preview(&thread.id, cx));
+                }
+            }
+        }
         self.review_panels_layout_changed(&layout, cx);
         if !self.thread_panels.switching_context
             && self.tasks.active_drawer.is_some()
@@ -1425,7 +1445,7 @@ impl Threadbear {
             | Command::ShowHibernating
             | Command::ShowArchived => {
                 // Its key and menu item do nothing when the runner keeps no
-                // list (for example a box runner or an older runner).
+                // list (an older runner).
                 if matches!(command, Command::ShowLivePages) && !self.live_pages.on {
                     return;
                 }
@@ -2929,6 +2949,7 @@ impl Threadbear {
         self.sync_window_title(window);
         // The Updates icon's ring turns in that layer too (rails.rs).
         crate::spinner::view_drawing(window);
+        crate::spinner::cover_left(if self.left_bar_showing() && self.left_bar_hides() { px(crate::rails::BAR_WIDTH) } else { px(0.) });
         // The layer the sidebar's arcs turn in (spinner.rs), which looks at
         // the dock to see when the Threads panel isn't in front.
         let (dock, dock_view) = (self.dock.clone(), self.dock_view.clone());
@@ -3313,13 +3334,17 @@ impl Threadbear {
         if let Some(thread) = self.pane_thread() {
             // A page panel draws its page itself, every frame, so the page
             // follows its slot (web_panels.rs); a preview over it is the pane's.
-            let previewing = self
+            let preview = self
                 .side
                 .read(cx)
                 .previews
                 .get(&thread.id)
-                .is_some_and(|pv| pv.from == section);
-            if !previewing {
+                .filter(|pv| pv.from == section);
+            // A web link over a section needs a fresh slot every frame too.
+            if preview.is_some_and(|pv| matches!(pv.target, crate::highlights::Target::Page(_))) {
+                return view.into_any_element();
+            }
+            if preview.is_none() {
                 if let Some(page) =
                     crate::web_panels::section(self, &thread, section, false, window, cx)
                 {

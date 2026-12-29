@@ -93,13 +93,11 @@ export const NET_PROBE_FIRST_MS = 5_000;
 export const NET_PROBE_MAX_MS = 60_000;
 export const NET_CARRY_ON_MAX = 5;
 export const NET_WAIT_MAX_MS = 24 * 3_600_000;
-// A box's thread, after its refused cloud token was replaced (holdForToken).
-export const CARRY_ON_TOKEN = "This machine's Claude token was refused partway through that turn, and a new one has been set. Carry on from where you left off.";
 export const CARRY_ON_BACK = 'Your login hit its usage limit partway through that turn and has room again now. Carry on from where you left off.';
 
 // Queued messages and saved events retain the wording from their runner.
 const LEGACY_CARRY_ON_RESTART = 'The runner stopped partway through that turn (Threadbear or the Mac restarted) and is back now. Carry on from where you left off.';
-const plainCarryOns = new Set([CARRY_ON_SIGNED_OUT, CARRY_ON_MOVED, CARRY_ON_RESTART, LEGACY_CARRY_ON_RESTART, CARRY_ON_NETWORK, CARRY_ON_TOKEN, CARRY_ON_BACK]);
+const plainCarryOns = new Set([CARRY_ON_SIGNED_OUT, CARRY_ON_MOVED, CARRY_ON_RESTART, LEGACY_CARRY_ON_RESTART, CARRY_ON_NETWORK, CARRY_ON_BACK]);
 
 // Card review must still see any appended text, even on a helper's continuation.
 export function isPlainCarryOn(text: string): boolean {

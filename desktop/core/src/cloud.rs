@@ -8,16 +8,76 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// What a new thread's `service` pick holds for Cloud: it's kept, defaulted to
-/// and warmed for as a virtual runner is (this Mac's folder and logins), and
-/// asked for with `cloud: true`. No virtual runner has this id: theirs are
-/// made from a provider's name (`fly-…`).
+/// and warmed for with this Mac's folder and logins, and asked for with
+/// `cloud: true`.
 pub const CLOUD: &str = "cloudRunner";
 
 /// Its name, in Runs on and wherever a thread says where it runs.
 pub const NAME: &str = "Cloud";
 
-/// What it costs, wherever it's offered.
-pub const COST: &str = "About 2¢ an hour while it works and US$1.50 a month for its disk.";
+/// How big its machine is: what each is on Fly is in convex/cloudFly.ts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Size {
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+impl Size {
+    pub const ALL: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
+
+    /// As the runner and the backend say it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Size::Small => "small",
+            Size::Medium => "medium",
+            Size::Large => "large",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Size> {
+        Size::ALL.into_iter().find(|s| s.id() == id)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Size::Small => "Small",
+            Size::Medium => "Medium",
+            Size::Large => "Large",
+        }
+    }
+
+    pub fn machine(self) -> &'static str {
+        match self {
+            Size::Small => "2 CPUs, 2 GB",
+            Size::Medium => "4 CPUs, 4 GB",
+            Size::Large => "8 CPUs, 8 GB",
+        }
+    }
+
+    /// Fly's prices of 28 Dec 2026 (https://fly.io/pricing.md) in Tokyo, the
+    /// dearest region it's keeping, so nobody's told less than they pay:
+    /// US$13.39, 26.78 and 53.55 for 30 days in Virginia, times 1.308.
+    pub fn rate(self) -> &'static str {
+        match self {
+            Size::Small => "about 2¢ an hour",
+            Size::Medium => "about 5¢ an hour",
+            Size::Large => "about 10¢ an hour",
+        }
+    }
+
+    /// What it costs, in a sentence.
+    pub fn cost(self) -> String {
+        format!(
+            "{}, {} while it's awake, and {DISK}.",
+            self.name(),
+            self.rate()
+        )
+    }
+}
+
+const DISK: &str = "US$1.50 a month for its disk";
 
 /// `ThreadSummary.cloudStart`: the thread waits to start on Cloud, its message
 /// in its queue.
@@ -50,6 +110,8 @@ pub struct GitHubCode {
 pub struct CloudState {
     pub fly: Fly,
     pub runner: Option<CloudRunner>,
+    /// How big it is can be chosen: the runner and the backend both take a size.
+    pub sizes: bool,
     /// The emails of this Mac's Claude logins that Cloud would get.
     pub logins: Vec<String>,
     /// Whether they go to it.
@@ -111,6 +173,9 @@ pub struct CloudRunner {
     pub region: String,
     #[serde(deserialize_with = "crate::wire::field")]
     pub app: String,
+    /// None: nothing has said. A runner from before there was a choice made a small one.
+    #[serde(deserialize_with = "size")]
+    pub size: Option<Size>,
     /// creating, booting, ready, removing or failed.
     #[serde(deserialize_with = "crate::wire::field")]
     pub state: String,
@@ -119,6 +184,11 @@ pub struct CloudRunner {
     /// Fly won't take its key any more: only the owner can delete its app.
     #[serde(deserialize_with = "crate::wire::field")]
     pub refused: bool,
+}
+
+fn size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Size>, D::Error> {
+    let said: Option<String> = crate::wire::field(d)?;
+    Ok(said.as_deref().and_then(Size::from_id))
 }
 
 impl CloudRunner {
@@ -161,7 +231,14 @@ impl CloudState {
         Some(CloudState {
             fly,
             runner: crate::wire::read::<CloudRunner>(v["runner"].clone())
-                .filter(|r| !r.runner_id.is_empty()),
+                .filter(|r| !r.runner_id.is_empty())
+                .map(|mut r| {
+                    if v["runner"]["size"].is_null() {
+                        r.size = Some(Size::Small);
+                    }
+                    r
+                }),
+            sizes: v["sizes"] == true,
             logins: v["logins"]
                 .as_array()
                 .into_iter()
@@ -235,16 +312,82 @@ impl Answer {
     }
 }
 
+/// Where the setup is before the runner has anything to say: the pages up to
+/// signing in to Fly, and the two that lead off Where it runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    What,
+    Where,
+    /// Asking for another provider, on GitHub.
+    Request,
+    /// Having an agent add one.
+    Agent,
+    Connect,
+}
+
+impl Page {
+    fn at(self) -> usize {
+        match self {
+            Page::What => WHAT,
+            Page::Where | Page::Request | Page::Agent => WHERE,
+            Page::Connect => CONNECT,
+        }
+    }
+}
+
 /// What Mike has said on the card so far that the runner hasn't been told:
 /// one for every waiting thread, as they set up the same Cloud.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picks {
+    pub page: Page,
+    pub size: Size,
+    /// The other provider they'd like, as typed.
+    pub provider: String,
     /// The organization's row clicked. None is the first that can pay.
     pub org: Option<String>,
     /// Use <name> was clicked: the card is on to the logins.
     pub org_settled: bool,
     /// Fly wouldn't end the sign-in, so it's still in their Fly account.
     pub fly_signed_in: bool,
+}
+
+impl Picks {
+    /// Back, on any page that isn't Fly's: that's `Press::Cancel`.
+    pub fn go_back(&mut self) {
+        if self.org_settled {
+            self.org_settled = false;
+            return;
+        }
+        self.page = match self.page {
+            Page::What | Page::Where => Page::What,
+            Page::Request | Page::Agent | Page::Connect => Page::Where,
+        };
+    }
+
+    fn provider(&self) -> &str {
+        match self.provider.trim() {
+            "" => "another provider",
+            name => name,
+        }
+    }
+
+    /// The GitHub issue that asks for it: its title and its words.
+    pub fn issue(&self) -> (String, String) {
+        let name = self.provider();
+        (
+            format!("Let Cloud run on {name}"),
+            format!("I'd like to run Threadbear's cloud runner on {name} instead of Fly."),
+        )
+    }
+
+    /// The new thread that adds it.
+    pub fn agent_brief(&self) -> String {
+        format!(
+            "Add {} as a place Cloud can run, next to Fly: signing in, then making, waking, sleeping and deleting the machine. Read docs/cloud-runner.md first, and tell me how you'd do it before you write any code.",
+            self.provider()
+        )
+    }
 }
 
 /// What a button does. The app makes the call; none of these is one by itself
@@ -265,12 +408,19 @@ pub enum Press {
     Cancel,
     /// On to the logins with this organization. No call.
     UseOrg(String),
-    /// Back to who pays. No call.
+    /// Back a page. No call.
     Back,
+    /// On to a page. No call.
+    Go(Page),
+    /// The issue asking for another provider, in the browser for them to post.
+    OpenIssue,
+    /// A new thread, not sent, that adds one.
+    StartAgent,
     /// `cloudRunner.create`.
     Create {
         org: String,
         share: bool,
+        size: Size,
     },
     /// `cloudRunner.remove`, asked about first.
     Remove(String),
@@ -388,11 +538,20 @@ fn listed(names: &[String]) -> String {
 }
 
 /// The setup window's steps, down its left side.
-pub const STEPS: [&str; 4] = ["Connect Fly", "Who pays", "Claude logins", "Create"];
-const CONNECT: usize = 0;
-const PAYS: usize = 1;
-const LOGINS: usize = 2;
-const CREATE: usize = 3;
+pub const STEPS: [&str; 6] = [
+    "What it is",
+    "Where it runs",
+    "Connect Fly",
+    "Who pays",
+    "Claude logins",
+    "Create",
+];
+const WHAT: usize = 0;
+const WHERE: usize = 1;
+const CONNECT: usize = 2;
+const PAYS: usize = 3;
+const LOGINS: usize = 4;
+const CREATE: usize = 5;
 
 /// A line of a step's body.
 #[derive(Clone, Debug, PartialEq)]
@@ -410,21 +569,48 @@ pub struct Setup {
     pub at: usize,
     pub card: Card,
     pub rows: Vec<Row>,
+    pub body: Body,
+    /// The quieter ways on, under the body.
+    pub links: Vec<CardButton>,
+}
+
+/// What a step has besides its rows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Body {
+    #[default]
+    Plain,
+    /// This Mac beside Cloud.
+    Compare,
+    /// Fly, and the sizes with the one picked. None when there's no choice of size.
+    Provider(Option<Size>),
+    /// The provider's name to type, and what goes out with it.
+    Ask(Vec<String>),
+}
+
+fn setup_at(at: usize, card: Card) -> Setup {
+    Setup {
+        at,
+        card,
+        rows: Vec::new(),
+        body: Body::Plain,
+        links: Vec::new(),
+    }
 }
 
 /// `for_thread`: it was opened from a thread that's waiting, not from the
 /// new-thread box.
 pub fn setup(answer: &Answer, picks: &Picks, for_thread: bool) -> Setup {
-    let step = |at, card| Setup {
-        at,
-        card,
-        rows: Vec::new(),
-    };
+    let step = setup_at;
     let state = match answer {
-        Answer::Asking => return step(CONNECT, card(Mark::Spinner, "Checking on Cloud", "")),
+        Answer::Asking => {
+            return step(
+                picks.page.at(),
+                card(Mark::Spinner, "Checking on Cloud", ""),
+            )
+        }
         Answer::Off(message) => {
             return step(
-                CONNECT,
+                picks.page.at(),
                 card(
                     Mark::Trouble,
                     "Cloud can't be set up right now",
@@ -447,30 +633,7 @@ pub fn setup(answer: &Answer, picks: &Picks, for_thread: bool) -> Setup {
         }
     }
     match &state.fly {
-        Fly::Idle => Setup {
-            at: CONNECT,
-            card: card(
-                Mark::Cloud,
-                "Run threads while your Mac is off",
-                "Cloud is a machine of your own, in your own Fly account.",
-            )
-            .with([lead(
-                "Connect Fly",
-                "Sign in to Fly, or make an account, in your browser",
-                Press::Connect,
-            )]),
-            rows: vec![
-                Row::Fact("Cost", COST.to_owned()),
-                Row::Fact(
-                    "Sleeps",
-                    "When nothing is running. Your next message wakes it.".to_owned(),
-                ),
-                Row::Fact(
-                    "Your Mac",
-                    "Can be off while threads run on Cloud.".to_owned(),
-                ),
-            ],
-        },
+        Fly::Idle => intro(state, picks),
         Fly::SignIn { url } => step(
             CONNECT,
             card(
@@ -502,10 +665,137 @@ pub fn setup(answer: &Answer, picks: &Picks, for_thread: bool) -> Setup {
                 .find(|o| picks.org.as_deref() == Some(&o.id))
                 .or_else(|| orgs.iter().find(|o| o.can_pay));
             match picked {
-                Some(org) if picks.org_settled => step(LOGINS, logins_card(org, &state.logins)),
+                Some(org) if picks.org_settled => step(LOGINS, logins_card(org, state, picks.size)),
                 _ => step(PAYS, payer_card(email, orgs, picked)),
             }
         }
+    }
+}
+
+/// The pages before Fly has been asked for anything.
+fn intro(state: &CloudState, picks: &Picks) -> Setup {
+    let back = |tip: &str| button("Back", tip, Press::Back);
+    let fact = |name, text: &str| Row::Fact(name, text.to_owned());
+    // What was picked when there was a choice counts for nothing without one.
+    let size = if state.sizes { picks.size } else { Size::Small };
+    let at = picks.page.at();
+    match picks.page {
+        Page::What => Setup {
+            rows: vec![
+                fact("Whose it is", "Yours. It's in your own account, and you pay the provider directly."),
+                fact("When idle", "It goes to sleep. Your next message wakes it in about 15 seconds."),
+                fact("Your code", "It gets its own copy of the repo, so push work you want it to see."),
+            ],
+            body: Body::Compare,
+            ..setup_at(
+                at,
+                card(
+                    Mark::Cloud,
+                    "What's a cloud runner?",
+                    "It's a computer on the internet that runs your threads, instead of this Mac.",
+                )
+                .with([lead(
+                    "Choose where it runs",
+                    "Go on to the provider and the machine's size",
+                    Press::Go(Page::Where),
+                )]),
+            )
+        },
+        Page::Where => Setup {
+            body: Body::Provider(state.sizes.then_some(size)),
+            links: vec![
+                button(
+                    "Request a provider",
+                    "Ask for another one on GitHub",
+                    Press::Go(Page::Request),
+                ),
+                button(
+                    "Have an agent add one",
+                    "Start a thread that adds another one to your copy of Threadbear",
+                    Press::Go(Page::Agent),
+                ),
+            ],
+            ..setup_at(
+                at,
+                card(
+                    Mark::Cloud,
+                    "Where should it run?",
+                    "Threadbear can only set up Fly for now.",
+                )
+                .with([
+                    back("Go back to what it is"),
+                    lead(
+                        "Continue with Fly",
+                        "Go on to connecting your Fly account",
+                        Press::Go(Page::Connect),
+                    ),
+                ]),
+            )
+        },
+        Page::Request => {
+            let (title, words) = picks.issue();
+            Setup {
+                body: Body::Ask(vec![title, words]),
+                ..setup_at(
+                    at,
+                    card(
+                        Mark::Cloud,
+                        "Request a provider",
+                        "This opens a GitHub issue for you to check and post.",
+                    )
+                    .with([
+                        back("Go back to where it runs"),
+                        lead(
+                            "Open on GitHub",
+                            "Open the issue in your browser. Nothing is posted until you do it there",
+                            Press::OpenIssue,
+                        ),
+                    ]),
+                )
+            }
+        }
+        Page::Agent => Setup {
+            body: Body::Ask(vec![picks.agent_brief()]),
+            ..setup_at(
+                at,
+                card(
+                    Mark::Cloud,
+                    "Have an agent add a provider",
+                    "This opens a new thread in your copy of Threadbear. It's a proper coding job, so expect to review it and try it before you rely on it.",
+                )
+                .with([
+                    back("Go back to where it runs"),
+                    lead(
+                        "Open the thread",
+                        "Open a new thread with these words in it, for you to change and send",
+                        Press::StartAgent,
+                    ),
+                ]),
+            )
+        },
+        Page::Connect => Setup {
+            rows: vec![
+                Row::Fact("Machine", size.cost()),
+                fact("Region", "The nearest to you."),
+                fact("Undo it", "Delete Cloud any time in Settings > Runners."),
+            ],
+            ..setup_at(
+                at,
+                card(
+                    Mark::Cloud,
+                    "Connect your Fly account",
+                    "Fly opens in your browser, to sign in or make an account. Threadbear makes one app there, and the key it keeps only works for that app.",
+                )
+                .with([
+                    back("Go back to where it runs"),
+                    lead(
+                        "Connect Fly",
+                        "Sign in to Fly, or make an account, in your browser",
+                        Press::Connect,
+                    ),
+                ]),
+            )
+        },
     }
 }
 
@@ -682,10 +972,12 @@ fn payer_card(email: &str, orgs: &[Org], picked: Option<&Org>) -> Card {
     card
 }
 
-fn logins_card(org: &Org, logins: &[String]) -> Card {
+fn logins_card(org: &Org, state: &CloudState, size: Size) -> Card {
+    let logins = &state.logins;
     let create = |share| Press::Create {
         org: org.id.clone(),
         share,
+        size: if state.sizes { size } else { Size::Small },
     };
     let back = button("Back", "Choose who pays again", Press::Back);
     if logins.is_empty() {
@@ -738,17 +1030,19 @@ fn making_step(runner: &CloudRunner, picks: &Picks) -> Setup {
         text += STILL_SIGNED_IN;
     }
     Setup {
-        at: CREATE,
-        card: card(Mark::Spinner, "Creating Cloud", text).with([button(
-            "Cancel and delete it",
-            "Stop, and delete what's been made on Fly. It asks first",
-            Press::Remove(runner.runner_id.clone()),
-        )]),
         rows: if runner.state == "creating" {
             vec![Row::Now(machine), Row::Next(tools)]
         } else {
             vec![Row::Done(machine), Row::Now(tools)]
         },
+        ..setup_at(
+            CREATE,
+            card(Mark::Spinner, "Creating Cloud", text).with([button(
+                "Cancel and delete it",
+                "Stop, and delete what's been made on Fly. It asks first",
+                Press::Remove(runner.runner_id.clone()),
+            )]),
+        )
     }
 }
 
@@ -782,9 +1076,11 @@ fn ready_step(state: &CloudState, runner: &CloudRunner, for_thread: bool) -> Set
         )
     };
     Setup {
-        at: STEPS.len(),
-        card: card(Mark::Cloud, "Cloud is ready", text).with([on]),
         rows,
+        ..setup_at(
+            STEPS.len(),
+            card(Mark::Cloud, "Cloud is ready", text).with([on]),
+        )
     }
 }
 
@@ -956,16 +1252,99 @@ mod tests {
         setup(answer, picks, false)
     }
 
+    fn sizes() -> Answer {
+        known(json!({ "fly": { "step": "idle" }, "sizes": true }))
+    }
+
     fn idle() -> Answer {
         known(json!({ "fly": { "step": "idle" } }))
     }
 
     #[test]
-    fn the_first_step_says_what_it_is_and_costs() {
-        let s = window(&idle(), &Picks::default());
-        assert_eq!((s.at, labels(&s.card)), (CONNECT, vec!["Connect Fly"]));
-        assert!(s.card.buttons[0].primary);
-        assert!(matches!(&s.rows[0], Row::Fact("Cost", c) if c.contains("US$1.50")));
+    fn it_says_what_it_is_then_where_then_connects() {
+        let mut picks = Picks::default();
+        let s = window(&idle(), &picks);
+        assert_eq!((s.at, s.body), (WHAT, Body::Compare));
+        assert_eq!(labels(&s.card), ["Choose where it runs"]);
+        picks.page = Page::Where;
+        let s = window(&sizes(), &picks);
+        assert_eq!((s.at, s.body), (WHERE, Body::Provider(Some(Size::Small))));
+        assert_eq!(labels(&s.card), ["Back", "Continue with Fly"]);
+        picks.page = Page::Connect;
+        let s = window(&sizes(), &picks);
+        assert_eq!(
+            (s.at, labels(&s.card)),
+            (CONNECT, vec!["Back", "Connect Fly"])
+        );
+        assert!(matches!(&s.rows[0], Row::Fact("Machine", c)
+            if c.starts_with("Small, about 2¢ an hour") && c.contains("US$1.50")));
+        // Still being asked, it doesn't jump ahead.
+        assert_eq!(window(&Answer::Asking, &Picks::default()).at, WHAT);
+    }
+
+    #[test]
+    fn the_size_picked_is_the_one_made_when_there_is_a_choice() {
+        let mut picks = Picks {
+            page: Page::Connect,
+            size: Size::Large,
+            ..Picks::default()
+        };
+        let machine = |a: &Answer, picks: &Picks| match &window(a, picks).rows[0] {
+            Row::Fact(_, text) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(machine(&sizes(), &picks).starts_with("Large, about 10¢"));
+        assert!(machine(&idle(), &picks).starts_with("Small, about 2¢"));
+        picks.org_settled = true;
+        let made = |a: &Answer| match &window(a, &picks).card.buttons[1].press {
+            Press::Create { size, .. } => *size,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(made(&choose(json!([]))), Size::Small);
+        let Answer::Known(mut state) = choose(json!([])) else {
+            unreachable!()
+        };
+        state.sizes = true;
+        assert_eq!(made(&Answer::Known(state)), Size::Large);
+        let of = |v: Value| {
+            let Answer::Known(s) = runner(v) else {
+                unreachable!()
+            };
+            s.runner.and_then(|r| r.size)
+        };
+        assert_eq!(of(json!({ "size": "medium" })), Some(Size::Medium));
+        assert_eq!(of(json!({})), Some(Size::Small));
+        assert_eq!(of(json!({ "size": "vast" })), None);
+    }
+
+    #[test]
+    fn another_provider_is_asked_for_by_name_and_back_leads_to_the_start() {
+        let mut picks = Picks {
+            page: Page::Agent,
+            provider: " Hetzner ".into(),
+            ..Picks::default()
+        };
+        let s = window(&idle(), &picks);
+        assert!(matches!(&s.body, Body::Ask(w) if w[0].starts_with("Add Hetzner as a place")));
+        assert_eq!(
+            (s.at, labels(&s.card)),
+            (WHERE, vec!["Back", "Open the thread"])
+        );
+        assert_eq!(picks.issue().0, "Let Cloud run on Hetzner");
+        picks.provider.clear();
+        assert_eq!(picks.issue().0, "Let Cloud run on another provider");
+        picks.go_back();
+        assert_eq!(picks.page, Page::Where);
+        picks.go_back();
+        picks.go_back();
+        assert_eq!(picks.page, Page::What);
+        picks = Picks {
+            page: Page::Connect,
+            org_settled: true,
+            ..Picks::default()
+        };
+        picks.go_back();
+        assert_eq!((picks.page, picks.org_settled), (Page::Connect, false));
     }
 
     #[test]
@@ -1055,6 +1434,7 @@ mod tests {
         let create = |share| Press::Create {
             org: "o1".into(),
             share,
+            size: Size::Small,
         };
         assert_eq!(s.card.buttons[1].press, create(false));
         assert_eq!(s.card.buttons[2].press, create(true));

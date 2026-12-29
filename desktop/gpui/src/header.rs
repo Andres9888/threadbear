@@ -4,6 +4,7 @@
 // transcript (ConnectionBanner, ErrorBanner, LimitBanner, SignInBanner,
 // RefusalOffer) and the notes that float over the panel (ArchivedToast,
 // InboxEndToast).
+use crate::a11y::A11yRole as _;
 use crate::app::Threadbear;
 use crate::shell;
 use crate::sidebar::{MenuAction, MenuRow};
@@ -895,6 +896,65 @@ impl Threadbear {
         cx.notify();
     }
 
+    /// Include pictures, in the share popover: whether the thread's pictures
+    /// are shared with it.
+    fn render_share_pictures(
+        id: &str,
+        with: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tip = if with {
+            "Leave this thread's pictures off the page and the link's preview"
+        } else {
+            "Put this thread's pictures on the page and the link's preview"
+        };
+        let id = id.to_string();
+        let secondary = style::secondary_text(cx);
+        v_flex()
+            .gap(px(4.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(style::size::LABEL))
+                            .child("Include pictures"),
+                    )
+                    .child(
+                        div()
+                            .id("share-pictures-tip")
+                            .test_support()
+                            .a11y_role(Role::GenericContainer)
+                            .aria_label(tip)
+                            .tip(tip)
+                            .child(
+                                crate::mac_switch::MacSwitch::new("share-pictures", with)
+                                    .disabled(busy)
+                                    .on_change({
+                                        let me = cx.entity().downgrade();
+                                        move |with, _, cx| {
+                                            me.update(cx, |this, cx| {
+                                                this.set_share_pictures(id.clone(), with, cx)
+                                            })
+                                            .ok();
+                                        }
+                                    }),
+                            ),
+                    ),
+            )
+            .when(!with, |s| {
+                s.child(
+                    div()
+                        .text_size(px(style::size::DETAIL))
+                        .text_color(secondary)
+                        .child("The page says \u{201c}Private picture\u{201d} where one was. File names and what's written about a picture still show."),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Who can read the thread, the link, and Copy (`SharePopover`).
     fn render_share_popover(
         &mut self,
@@ -964,6 +1024,11 @@ impl Threadbear {
             )
             .into_any_element(),
         ];
+        // Only for a thread whose runner can leave them out: an older one
+        // says nothing of `pictures`, and would go on sharing them.
+        let pictures = share_pictures(thread)
+            .filter(|_| on)
+            .map(|with| Self::render_share_pictures(&id, with, busy, cx));
         let id_for_new = id;
         let link_row = link.map(|link| {
             let (copy, open) = (link.clone(), link.clone());
@@ -1075,6 +1140,7 @@ impl Threadbear {
                                         ),
                                     )
                                 })
+                                .when_some(pictures, |s, p| s.child(p))
                                 .when_some(link_row, |s, l| s.child(l)),
                         ),
                 ),
@@ -1132,12 +1198,22 @@ impl Threadbear {
         new_link: bool,
         cx: &mut Context<Self>,
     ) {
+        let params = json!({ "threadId": id, "access": access, "newLink": new_link });
+        self.call_share(id, params, cx);
+    }
+
+    /// Whether a thread shared by link shares its pictures too.
+    pub(crate) fn set_share_pictures(&mut self, id: String, with: bool, cx: &mut Context<Self>) {
+        let params = json!({ "threadId": id, "pictures": with });
+        self.call_share(id, params, cx);
+    }
+
+    fn call_share(&mut self, id: String, params: Value, cx: &mut Context<Self>) {
         // One at a time per thread: a second New link while the first is on its
         // way made two, and the link shown first stopped working.
         if !self.share_busy.insert(id.clone()) {
             return;
         }
-        let params = json!({ "threadId": id, "access": access, "newLink": new_link });
         let going = crate::call_action(self.client.clone(), "threads.share", params);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2686,7 +2762,7 @@ impl Threadbear {
     /// (`ownCheckout`): the one the runner follows main in, or a fork's
     /// release checkout, or for a debug build the one it was compiled from,
     /// when the file is there. None when there's nowhere to work.
-    fn own_checkout(&self) -> Option<String> {
+    pub(crate) fn own_checkout(&self) -> Option<String> {
         if let Some(checkout) = self
             .runner_checkout
             .clone()
@@ -3146,7 +3222,12 @@ impl Threadbear {
         let link = self.share_link(t).unwrap_or_else(|| "none".into());
         let web = self.thread_web_link(&t.id).unwrap_or_else(|| "none".into());
         format!(
-            "ok access {access} link {link} popover {} web {web}",
+            "ok access {access} link {link} pictures {} popover {} web {web}",
+            match share_pictures(t) {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "none",
+            },
             if self.share_popover.as_deref() == Some(t.id.as_str()) {
                 "shown"
             } else {
@@ -3236,6 +3317,12 @@ fn best_refusal_target(accounts: &[threadbear_core::logins::Account]) -> Option<
 
 /// `RefusalRecovery.continuation`.
 const REFUSAL_CONTINUATION: &str = "Please continue with the task from where it stopped.";
+
+/// Whether its pictures are shared with it. None from a runner that can't
+/// leave them out.
+fn share_pictures(thread: &ThreadSummary) -> Option<bool> {
+    thread.share.as_ref()?["pictures"].as_bool()
+}
 
 fn share_is_on(thread: &ThreadSummary) -> bool {
     thread.share.as_ref().is_some_and(|s| s["access"] == "link")

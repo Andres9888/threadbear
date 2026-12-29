@@ -152,6 +152,14 @@ pub(crate) struct TaskUndo {
     pub(crate) summary: String,
 }
 
+/// Only one status write per task can use its current revision. While it
+/// saves (or a new row waits for its id), keep subsequent choices in order:
+/// Done, for example, retains whatever list the preceding choice set.
+enum StatusWrite {
+    Saving,
+    Queued(Vec<(Status, Option<String>)>),
+}
+
 #[derive(Default)]
 pub(crate) struct TasksState {
     pub(crate) activity: crate::task_activity::TaskActivityState,
@@ -217,6 +225,7 @@ pub(crate) struct TasksState {
     updated_during_load: HashSet<String>,
     optimistic_during_load: HashMap<String, ProjectTask>,
     next_pending: u64,
+    status_writes: HashMap<String, StatusWrite>,
 }
 
 impl Threadbear {
@@ -331,6 +340,9 @@ impl Threadbear {
                         for t in decode_list(&value["tasks"]) {
                             by_project.entry(t.project_id.clone()).or_default().push(t);
                         }
+                        for (project_id, rows) in &mut by_project {
+                            this.keep_pending_statuses(project_id, rows);
+                        }
                         this.tasks.by_project = merge_loaded_tasks(
                             &this.tasks.by_project,
                             by_project,
@@ -368,6 +380,28 @@ impl Threadbear {
         .detach();
     }
 
+    fn keep_pending_statuses(&self, project_id: &str, list: &mut [ProjectTask]) {
+        if let Some(old) = self.tasks.by_project.get(project_id) {
+            // A sibling's save can publish this row as still open while
+            // our tick is travelling. Keep it ticked until its own reply.
+            for row in list {
+                if let Some(write) = self.tasks.status_writes.get(&row.id) {
+                    // The first write's own broadcast can arrive before
+                    // its reply. Keep later choices visible in that gap.
+                    if let Some(local) = old.iter().find(|t| {
+                        t.id == row.id
+                            && (t.rev == row.rev || matches!(write, StatusWrite::Queued(_)))
+                    }) {
+                        row.state = local.state;
+                        row.list.clone_from(&local.list);
+                        row.closing.clone_from(&local.closing);
+                        row.answer.clone_from(&local.answer);
+                    }
+                }
+            }
+        }
+    }
+
     /// `tasks.updated`: one project's whole list.
     pub(crate) fn receive_project_tasks(&mut self, params: &Value, cx: &mut Context<Self>) {
         let Some(project_id) = params["projectId"].as_str() else {
@@ -380,6 +414,7 @@ impl Threadbear {
             .optimistic_during_load
             .retain(|_, t| t.project_id != project_id);
         let mut list = decode_list(&params["tasks"]);
+        self.keep_pending_statuses(project_id, &mut list);
         // Keep ones made here that the runner hasn't answered for yet.
         if let Some(old) = self.tasks.by_project.get(project_id) {
             list.extend(old.iter().filter(|t| t.id.starts_with("pending:")).cloned());
@@ -501,6 +536,92 @@ impl Threadbear {
         }
     }
 
+    /// Keep the row responsive without issuing a second write on an old rev.
+    fn queue_task_status(
+        &mut self,
+        task: &ProjectTask,
+        status: Status,
+        answer: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(write) = self.tasks.status_writes.get_mut(&task.id) else {
+            return false;
+        };
+        if status == Status::Done && self.tasks.expanded.as_deref() == Some(task.id.as_str()) {
+            self.tasks.expanded = None;
+        }
+        let mut after = task.clone();
+        if let Some(text) = answer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            after.answer = Some(text.to_owned());
+        }
+        match write {
+            StatusWrite::Saving => *write = StatusWrite::Queued(vec![(status, answer)]),
+            StatusWrite::Queued(choices) => choices.push((status, answer)),
+        }
+        after.state = status.state();
+        after.list = status.list_after(task.list.as_deref());
+        after.closing = None;
+        if task.id.starts_with("pending:") {
+            self.replace_task(after);
+        } else {
+            self.replace_task_optimistic(after);
+        }
+        cx.notify();
+        true
+    }
+
+    fn reload_unreadable_task(&mut self, cx: &mut Context<Self>) {
+        self.load_project_tasks(cx);
+        self.show_error(
+            "The runner returned an unreadable task. Check your changes.".into(),
+            cx,
+        );
+    }
+
+    fn apply_saved_task_status(
+        &mut self,
+        task: ProjectTask,
+        original_id: &str,
+        write: Option<StatusWrite>,
+        cx: &mut Context<Self>,
+    ) {
+        // A refresh may have removed the task or another writer moved it
+        // on. Only a create reply may introduce a new row.
+        let creating = original_id.starts_with("pending:");
+        let current = self.task_for(&task.project_id, &task.id);
+        if !creating && original_id != task.id {
+            self.reload_unreadable_task(cx);
+            return;
+        }
+        if (!creating && current.is_none()) || current.is_some_and(|now| now.rev > task.rev) {
+            if !matches!(write, Some(StatusWrite::Queued(_))) {
+                return;
+            }
+            self.load_project_tasks(cx);
+            self.show_error(
+                format!("Task #{} changed meanwhile. Load it again.", task.number),
+                cx,
+            );
+            return;
+        }
+        let Some(StatusWrite::Queued(choices)) = write else {
+            self.replace_task_if_newer(task);
+            return;
+        };
+        self.replace_task_if_newer(task.clone());
+        // The first change starts a write. The others queue behind that write.
+        for (status, answer) in choices {
+            let Some(row) = self.task_for(&task.project_id, &task.id) else {
+                break;
+            };
+            match status {
+                Status::Done => self.resolve_task(&row, answer, cx),
+                Status::Dropped => self.drop_task(&row, cx),
+                _ => self.set_task_status(&row, status, cx),
+            }
+        }
+    }
+
     /// Opens a closed task again as it was filed: in the Backlog or Up next
     /// if that's where it was.
     pub(crate) fn reopen_task(&mut self, task: &ProjectTask, cx: &mut Context<Self>) {
@@ -525,7 +646,10 @@ impl Threadbear {
         // Picking the status it already has still goes to the runner while
         // it reads "Agent finished": that is how the user says it isn't.
         let same = task.state == state && task.list == list;
-        if task.id.starts_with("pending:") || (same && !task.agent_finished()) {
+        if (same && !task.agent_finished())
+            || self.queue_task_status(task, status, None, cx)
+            || task.id.starts_with("pending:")
+        {
             return;
         }
         let before = task.clone();
@@ -542,17 +666,23 @@ impl Threadbear {
         let expected_gen = self.tasks.generation;
         self.replace_task_optimistic(after);
         cx.notify();
+        self.tasks
+            .status_writes
+            .insert(task.id.clone(), StatusWrite::Saving);
         let going = call_action(self.client.clone(), "tasks.update", params);
         cx.spawn(async move |this, cx| {
             let result = going.await;
             this.update(cx, |this, cx| {
+                let write = this.tasks.status_writes.remove(&before.id);
                 this.tasks.optimistic_during_load.remove(&before.id);
                 match result {
                     Ok(value) => {
                         if let Ok(task) =
                             serde_json::from_value::<ProjectTask>(value["task"].clone())
                         {
-                            this.replace_task_if_newer(task);
+                            this.apply_saved_task_status(task, &before.id, write, cx);
+                        } else {
+                            this.reload_unreadable_task(cx);
                         }
                     }
                     Err(error) => {
@@ -579,13 +709,13 @@ impl Threadbear {
         answer: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if task.id.starts_with("pending:") {
-            return;
-        }
         let note = answer
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        if task.state == State::Done && note.is_none() {
+        if (task.state == State::Done && note.is_none())
+            || self.queue_task_status(task, Status::Done, note.clone(), cx)
+            || task.id.starts_with("pending:")
+        {
             return;
         }
         let before = task.clone();
@@ -626,10 +756,14 @@ impl Threadbear {
         if let Some(text) = note {
             payload["answer"] = json!(text);
         }
+        self.tasks
+            .status_writes
+            .insert(task.id.clone(), StatusWrite::Saving);
         let going = call_action(self.client.clone(), "tasks.update", payload);
         cx.spawn(async move |this, cx| {
             let result = going.await;
             this.update(cx, |this, cx| {
+                let write = this.tasks.status_writes.remove(&before.id);
                 this.tasks.optimistic_during_load.remove(&before.id);
                 match result {
                     Ok(value) => {
@@ -645,7 +779,9 @@ impl Threadbear {
                                     entry.expected_rev = updated.rev;
                                 }
                             }
-                            this.replace_task_if_newer(updated);
+                            this.apply_saved_task_status(updated, &before.id, write, cx);
+                        } else {
+                            this.reload_unreadable_task(cx);
                         }
                     }
                     Err(error) => {
@@ -675,7 +811,10 @@ impl Threadbear {
     /// Drops (dismisses/deletes) a question or task and its open descendants
     /// optimistically, with a rev-checked Undo that restores every affected row.
     pub(crate) fn drop_task(&mut self, task: &ProjectTask, cx: &mut Context<Self>) {
-        if task.id.starts_with("pending:") || task.state == State::Dropped {
+        if task.state == State::Dropped
+            || self.queue_task_status(task, Status::Dropped, None, cx)
+            || task.id.starts_with("pending:")
+        {
             return;
         }
         let descendants = self.open_descendants(&task.project_id, &task.id);
@@ -719,6 +858,9 @@ impl Threadbear {
         );
         cx.notify();
 
+        self.tasks
+            .status_writes
+            .insert(task.id.clone(), StatusWrite::Saving);
         let going = call_action(
             self.client.clone(),
             "tasks.update",
@@ -727,6 +869,7 @@ impl Threadbear {
         cx.spawn(async move |this, cx| {
             let result = going.await;
             this.update(cx, |this, cx| {
+                let write = this.tasks.status_writes.remove(&before_rows[0].id);
                 for row in &before_rows {
                     this.tasks.optimistic_during_load.remove(&row.id);
                 }
@@ -744,7 +887,9 @@ impl Threadbear {
                                     entry.expected_rev = updated.rev;
                                 }
                             }
-                            this.replace_task_if_newer(updated);
+                            this.apply_saved_task_status(updated, &before_rows[0].id, write, cx);
+                        } else {
+                            this.reload_unreadable_task(cx);
                         }
                     }
                     Err(error) => {
@@ -1079,6 +1224,9 @@ impl Threadbear {
             Ok(t) => t,
             Err(_) => return,
         };
+        self.tasks
+            .status_writes
+            .insert(pending_id.clone(), StatusWrite::Saving);
         self.replace_task(pending);
         cx.notify();
         let going = call_action(self.client.clone(), "tasks.create", wire);
@@ -1086,6 +1234,7 @@ impl Threadbear {
         cx.spawn(async move |this, cx| {
             let result = going.await;
             this.update(cx, |this, cx| {
+                let write = this.tasks.status_writes.remove(&pending_id);
                 this.tasks.memberships.take();
                 if let Some(list) = this.tasks.by_project.get_mut(&project_id) {
                     list.retain(|t| t.id != pending_id);
@@ -1095,7 +1244,13 @@ impl Threadbear {
                         if let Ok(task) =
                             serde_json::from_value::<ProjectTask>(value["task"].clone())
                         {
-                            this.replace_task_if_newer(task);
+                            if task.project_id != project_id || task.parent_id != parent_id {
+                                this.reload_unreadable_task(cx);
+                            } else {
+                                this.apply_saved_task_status(task, &pending_id, write, cx);
+                            }
+                        } else {
+                            this.reload_unreadable_task(cx);
                         }
                     }
                     Err(error) => this.show_error(error.message, cx),

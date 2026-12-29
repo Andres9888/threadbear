@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
-import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/box-backend.ts';
+import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/action-backend.ts';
 
 const cloudHost = load('cloudHost');
 const cloudRunner = load('cloudRunner');
@@ -334,6 +334,22 @@ test('waking opens the key for the one machine, and only once it has checked in'
   s.fly.seen.length = 0;
   await call(s.a, cloudRunner.wake, { commandId, machineId: g.machineId, keyId: g.keyId });
   assert.deepEqual([s.fly.seen, s.fly.machines[0]!.state], [['GET machines', 'POST machines'], 'started']);
+});
+
+test('its machine is the size asked for, on a second try too, and small when none was', async (t) => {
+  for (const [size, cpus, memory_mb] of [[undefined, 2, 2048], ['small', 2, 2048], ['medium', 4, 4096], ['large', 8, 8192]] as const) {
+    await t.test(size ?? 'none', async (t) => {
+      const s = await setup(t);
+      s.fly.answer = (line) => (line === 'POST machines' ? 503 : undefined);
+      await s.ask(size ? { size } : {});
+      await s.run();
+      assert.equal(s.state(), 'creating');
+      s.fly.answer = () => undefined;
+      await s.pass(91_000);
+      assert.deepEqual(s.fly.machines[0]!.config.guest, { cpu_kind: 'shared', cpus, memory_mb });
+      assert.equal((await s.seen()).size, size ?? 'small');
+    });
+  }
 });
 
 test("something else in the app is left alone, and isn't used", async () => {

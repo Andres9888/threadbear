@@ -28,15 +28,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -51,12 +54,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.verticalScroll
+import com.mikerosoft.threadbear.android.LocalSnackbar
 import com.mikerosoft.threadbear.kit.ModelPicker
 import com.mikerosoft.threadbear.kit.ModelPickerContext
 import com.mikerosoft.threadbear.kit.PickerLoginRow
 import com.mikerosoft.threadbear.kit.PickerModelRow
 import com.mikerosoft.threadbear.kit.PickerPoolTab
 import java.time.Instant
+import kotlinx.coroutines.delay
 
 /**
  * Desktop-twin model picker bottom sheet (Option A):
@@ -68,6 +73,8 @@ import java.time.Instant
 fun ModelPickerSheet(
     context: ModelPickerContext,
     now: Instant = Instant.now(),
+    /** The last pick is still being sent: no other is taken, and once that shows, the choices fade. */
+    sending: Boolean = false,
     starredModels: List<String> = emptyList(),
     onToggleStar: ((provider: String, id: String) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -84,6 +91,17 @@ fun ModelPickerSheet(
     var selectedProvider by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var loginExpanded by remember { mutableStateOf(false) }
+
+    // Online it's sent in a tenth of a second: fading then would only flicker.
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(sending) {
+        slow = false
+        if (sending) {
+            delay(300)
+            slow = true
+        }
+    }
+    val faded = sending && slow
 
     val activeColumn = context.resolvePickerPool(selectedPool)
     val providers = context.pickerProviders(activeColumn)
@@ -171,6 +189,8 @@ fun ModelPickerSheet(
                                 provider = item.provider,
                                 showProviderInSubtitle = true,
                                 isStarred = true,
+                                enabled = !sending,
+                                faded = faded,
                                 onToggleStar = onToggleStar?.let { toggle ->
                                     {
                                         if (selectedProvider == null) selectedProvider = activeProvider
@@ -214,6 +234,8 @@ fun ModelPickerSheet(
                                 row = row,
                                 provider = section.provider,
                                 isStarred = starred,
+                                enabled = !sending,
+                                faded = faded,
                                 onToggleStar = onToggleStar?.let { toggle ->
                                     {
                                         if (selectedProvider == null) selectedProvider = activeProvider
@@ -238,6 +260,8 @@ fun ModelPickerSheet(
                                     row = row,
                                     provider = section.provider,
                                     isStarred = starred,
+                                    enabled = !sending,
+                                    faded = faded,
                                     onToggleStar = onToggleStar?.let { toggle ->
                                         {
                                             if (selectedProvider == null) selectedProvider = activeProvider
@@ -258,11 +282,16 @@ fun ModelPickerSheet(
                 item(key = "bottom-pad") { Spacer(Modifier.height(6.dp)) }
             }
 
+            // The screen's own is behind this sheet, which stays open after an effort or a login.
+            SnackbarHost(LocalSnackbar.current)
+
             if (context.effortLevels.isNotEmpty()) {
                 HorizontalDivider(color = colors.outlineVariant)
                 EffortBar(
                     levels = context.effortLevels,
                     selected = context.effectiveEffort,
+                    enabled = !sending,
+                    faded = faded,
                     onPick = { level ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPickEffort(level)
@@ -277,6 +306,8 @@ fun ModelPickerSheet(
                 activeProvider = activeProvider?.takeUnless { it == ModelPicker.STARRED_PROVIDER },
                 now = now,
                 expanded = loginExpanded,
+                enabled = !sending,
+                faded = faded,
                 onToggle = {
                     loginExpanded = !loginExpanded
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -505,6 +536,8 @@ private fun ModelRow(
     showProviderInSubtitle: Boolean = false,
     isStarred: Boolean = false,
     onToggleStar: (() -> Unit)? = null,
+    enabled: Boolean,
+    faded: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -521,7 +554,8 @@ private fun ModelRow(
             .padding(vertical = 1.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (row.isSelected) colors.surfaceContainerHigh else Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (faded) 0.4f else 1f)
             .semantics { selected = row.isSelected }
             .heightIn(min = 60.dp)
             .padding(start = 10.dp, end = if (onToggleStar == null) 10.dp else 4.dp, top = 9.dp, bottom = 9.dp),
@@ -599,6 +633,8 @@ private fun ModelRow(
 private fun EffortBar(
     levels: List<String>,
     selected: String?,
+    enabled: Boolean,
+    faded: Boolean,
     onPick: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -609,6 +645,7 @@ private fun EffortBar(
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(colors.surfaceContainerHigh)
+            .alpha(if (faded) 0.4f else 1f)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -620,7 +657,7 @@ private fun EffortBar(
                     .heightIn(min = 42.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(if (isOn) colors.surfaceContainerHighest else Color.Transparent)
-                    .clickable(role = Role.Tab) { onPick(level) }
+                    .clickable(enabled = enabled, role = Role.Tab) { onPick(level) }
                     .semantics { this.selected = isOn }
                     .padding(horizontal = 2.dp),
                 contentAlignment = Alignment.Center,
@@ -652,6 +689,8 @@ private fun LoginFooter(
     activeProvider: String?,
     now: Instant,
     expanded: Boolean,
+    enabled: Boolean,
+    faded: Boolean,
     onToggle: () -> Unit,
     onPickLogin: (accountId: String?) -> Unit,
 ) {
@@ -707,7 +746,7 @@ private fun LoginFooter(
             ) {
                 for (row in rows) {
                     val provider = row.accountId?.let { context.account(it)?.provider }
-                    LoginRow(row = row, provider = provider, onClick = { onPickLogin(row.accountId) })
+                    LoginRow(row = row, provider = provider, enabled = enabled, faded = faded, onClick = { onPickLogin(row.accountId) })
                 }
             }
         }
@@ -715,7 +754,7 @@ private fun LoginFooter(
 }
 
 @Composable
-private fun LoginRow(row: PickerLoginRow, provider: String?, onClick: () -> Unit) {
+private fun LoginRow(row: PickerLoginRow, provider: String?, enabled: Boolean, faded: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val signals = LocalSignals.current
     val meterColor = when (val b = row.badge) {
@@ -728,7 +767,8 @@ private fun LoginRow(row: PickerLoginRow, provider: String?, onClick: () -> Unit
             .fillMaxWidth()
             .clip(RoundedCornerShape(9.dp))
             .background(if (row.isSelected) colors.surfaceContainerHigh else Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (faded) 0.4f else 1f)
             .semantics { selected = row.isSelected }
             .heightIn(min = 56.dp)
             .padding(horizontal = 10.dp, vertical = 8.dp),

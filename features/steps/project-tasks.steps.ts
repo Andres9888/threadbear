@@ -190,3 +190,7 @@ Then('the project\'s subview is {string}', async function (this: ThreadbearWorld
 Then('the project\'s Pull Requests list {string}', async function (this: ThreadbearWorld, title: string) {
   await this.until(`PR "${title}" listed`, (d) => Boolean((d as WithTasks).project?.prs?.includes(title)));
 });
+
+Then('the selected task has {word} priority', async function (this: ThreadbearWorld, priority: string) {
+  await this.until(`selected task with ${priority} priority`, (d) => tasks(d)?.selected?.priority === priority);
+});

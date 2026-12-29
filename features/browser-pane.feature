@@ -30,6 +30,21 @@ Feature: The Browser pane
     And I press "Show window" on "Example Domain"
     Then BrowserBear was asked to show that page for "Morning brief"
 
+  # The agents' browser runs with no window unless it's been given some, and
+  # BrowserBear refuses to show a page that has none (28 Dec).
+  @browserbear @windows-pending @browser.show
+  Scenario: A page with no window has no Show window, and still has Done when it's my turn
+    Given BrowserBear has "Example Domain" at "https://example.com/" open with no window for "Morning brief"
+    When I open the thread "Morning brief"
+    And I click the right rail's Browser button
+    Then the Browser pane lists "Example Domain" from "example.com" with ""
+    And the Browser pane has no "Show window" to press
+    When the agent hands "Example Domain" to me
+    Then the Browser pane lists "Example Domain" from "example.com" with "Done"
+    And the Browser pane has no "Show window" to press
+    When I press "Done" on "Example Domain"
+    Then BrowserBear was told I'm done with "Example Domain"
+
   @browserbear @windows-pending @browser.handoff
   Scenario: A page handed to me opens the pane by itself, and Done tells the agent
     Given BrowserBear has "Sign in" at "https://login.example.com/" open for "Morning brief"

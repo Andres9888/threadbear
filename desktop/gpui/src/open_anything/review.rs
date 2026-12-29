@@ -52,6 +52,7 @@ enum Detail {
 #[derive(Default, Clone, Copy)]
 pub(super) struct Effort {
     pub(super) arrows: usize,
+    pub(super) tabs: usize,
     wheel_events: usize,
     deepest_wheel_px: u32,
 }
@@ -86,6 +87,7 @@ impl AnythingBox {
         let catalog = self.matched_catalog.clone();
         let choice = choice.cloned();
         let effort = self.effort;
+        let tab = self.tab.group();
         let at = Utc::now();
         let depth = depth_px(&self.scroll);
         let height = f32::from(self.scroll.bounds().size.height).round() as u32;
@@ -95,6 +97,9 @@ impl AnythingBox {
                 let mut row = json!({
                     "at": at.to_rfc3339(), "chars": query.chars().count(),
                     "words": query.split_whitespace().count(), "arrows": effort.arrows,
+                    // Since the tabs (28 Dec 2026) `rows` and `position` are the
+                    // open tab's; a row without `tabChanges` is from before.
+                    "tab": tab, "tabChanges": effort.tabs,
                     "wheelEvents": effort.wheel_events, "deepestWheelPx": effort.deepest_wheel_px,
                     "offsetPx": depth, "heightPx": height, "rows": rules::flat(&groups).len(),
                     "outcome": "dismissed",
@@ -108,7 +113,7 @@ impl AnythingBox {
                         g.items
                             .iter()
                             .position(|i| i.key == item.key)
-                            .map(|i| (g.title, i + 1))
+                            .map(|i| (g.title(), i + 1))
                     }) else {
                         return;
                     };

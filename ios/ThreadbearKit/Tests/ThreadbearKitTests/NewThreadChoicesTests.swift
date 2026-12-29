@@ -130,7 +130,7 @@ import Testing
                 return Data(#"{"models":["opencode:google/gemini-4-neon"],"rev":1}"#.utf8)
             }
             func action(_ name: String, _ args: [String: JSONValue]) async throws -> Data { Data("null".utf8) }
-            func connectionStates() -> AsyncStream<Bool> { AsyncStream { $0.finish() } }
+            func connectionStates() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
         }
 
         let transport = StarredTransport(payloads: [
@@ -176,7 +176,7 @@ import Testing
                 return Data(#"{"accent":"honey","revs":{"accent":2}}"#.utf8)
             }
             func action(_ name: String, _ args: [String: JSONValue]) async throws -> Data { Data("null".utf8) }
-            func connectionStates() -> AsyncStream<Bool> { AsyncStream { $0.finish() } }
+            func connectionStates() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
         }
 
         let transport = PrefsTransport(payloads: [

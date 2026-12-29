@@ -409,114 +409,6 @@ function patchFiles(dir: string, dirs: FolderCache): string[] {
     .map((n) => path.join(dir, n));
 }
 
-// Box mode (box-mode.ts): a repo's patch code never runs in the runner's
-// process, where a timer or a worker it starts could write behind a save's
-// copy with no process to stop. Each patch file is imported in a child
-// process of its own (patch-child.ts) that sends back what's static in it
-// (its actions, panels, hooks and worktree config, as JSON) and exits: so
-// under the spawn gate and the save's stop like any process. Its
-// functions (when, badge, label, summary, a list panel's items) aren't
-// run at all, and what has one isn't shown: a box's thread has only the
-// patches' static actions and panels.
-let isolated = false;
-export function isolatePatchCode(on = true): void {
-  isolated = on;
-}
-
-const CHILD = path.join(import.meta.dirname, 'patch-child.ts');
-const CHILD_TIMEOUT_MS = 30_000;
-
-type ChildLoad = {
-  id: string;
-  source: 'home' | 'project';
-  file: string;
-  mtimeMs: number;
-  // A trusted repo's patch: its `.threadbear` folder (real path) and
-  // version, which its imports are held to (patch-imports.ts).
-  guarded?: { dir: string; hash: string; digests?: Record<string, string> };
-};
-
-// The reply comes on a channel of its own (fd 3), one line of JSON, so
-// whatever the patch prints on stdout or stderr (thrown away) can't spoil
-// it. The loader runs in a process group of its own, and the read settles on
-// that line, the loader's exit or the timeout, never on its pipes closing,
-// which a process the patch left running could hold open for ever; then the
-// whole group is killed, with whatever the patch started in it.
-async function loadInChild(p: ChildLoad): Promise<LoadedPatch> {
-  const input = JSON.stringify({
-    id: p.id,
-    source: p.source,
-    file: p.file,
-    mtimeMs: p.mtimeMs,
-    ...(p.guarded ? { guarded: p.guarded } : {}),
-  });
-  const child = spawn(process.execPath, [CHILD], { cwd: path.dirname(p.file), detached: true, stdio: ['pipe', 'ignore', 'ignore', 'pipe'] });
-  const reply = child.stdio[3] as NodeJS.ReadableStream & { destroy(): void };
-  const end = () => {
-    try {
-      if (child.pid) process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // the group's gone already
-    }
-    child.stdin?.destroy();
-    reply.destroy();
-  };
-  try {
-    const line = await new Promise<string>((resolve, reject) => {
-      let got = '';
-      let exited = false;
-      const timer = setTimeout(() => reject(new Error(`its loader took over ${CHILD_TIMEOUT_MS / 1000} seconds`)), CHILD_TIMEOUT_MS);
-      const done = (f: () => void) => {
-        clearTimeout(timer);
-        f();
-      };
-      reply.on('data', (d: Buffer) => {
-        got += d.toString('utf8');
-        const at = got.indexOf('\n');
-        if (at >= 0) done(() => resolve(got.slice(0, at)));
-      });
-      reply.on('error', () => {});
-      child.on('error', (e) => done(() => reject(e)));
-      child.on('exit', (code) => {
-        if (exited) return;
-        exited = true;
-        // What it wrote before it exited is still on its way: a moment for it.
-        setTimeout(() => done(() => reject(new Error(`its loader exited ${code ?? 'killed'} without a reply`))), 2000).unref();
-      });
-      child.stdin!.on('error', () => {});
-      child.stdin!.end(input);
-    });
-    return JSON.parse(line) as LoadedPatch;
-  } finally {
-    end();
-  }
-}
-
-/**
- * What's static in a loaded patch: everything but what has a function (a
- * list panel, an action or panel with when, badge, label or summary),
- * which box mode never runs (patch-child.ts). Read in the process that
- * imported it, where the functions were kept aside.
- */
-export function staticPatch(loaded: LoadedPatch): LoadedPatch & { keptActionIndices?: number[] } {
-  const file = loaded.info.file ?? '';
-  const live = (x: { id: string; patch: string }) => liveFunctions.has(listKey(file, x.id.slice(x.patch.length)));
-  const keptActionIndices: number[] = [];
-  const actions: Action[] = [];
-  loaded.actions.forEach((a, i) => {
-    if (!live(a)) {
-      keptActionIndices.push(i);
-      actions.push(a);
-    }
-  });
-  return {
-    ...loaded,
-    actions,
-    panels: loaded.panels.filter((x) => x.kind !== 'list' && !live(x)),
-    keptActionIndices,
-  };
-}
-
 async function loadPatchFile(file: string, source: 'home' | 'project', cache: PatchCache, dirs: FolderCache = new FolderCache(), gate: PatchGate = TRUST_ALL): Promise<LoadedPatch> {
   const json = isWorktreeJson(file);
   const id = json ? WORKTREE_JSON_ID : path.basename(file, path.extname(file));
@@ -570,7 +462,6 @@ async function loadPatchFile(file: string, source: 'home' | 'project', cache: Pa
     // The query makes Node load the file again after an edit: a module URL
     // is loaded once per process.
     if (json) loaded = readWorktreeJson(id, source, file, guarded?.digests);
-    else if (isolated) loaded = await loadInChild({ id, source, file, mtimeMs, ...(guarded ? { guarded } : {}) });
     else {
       const url = guarded ? patchUrl(file, guarded.dir, guarded.hash, guarded.digests) : `${pathToFileURL(file).href}?mtime=${mtimeMs}`;
       // What automatic commands start from is the environment as it was

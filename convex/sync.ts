@@ -1,3 +1,4 @@
+import { fileOf, fillProfile as saveFoundProfile, readMissing, readProfile } from './profile';
 import { matchesScheduleAuthority, storedScheduleAuthority } from '../runner/src/schedule-authority';
 import { keepBackupChoices } from './poolBackups';
 import { boundedReviewResult } from './reviewResult';
@@ -14,23 +15,22 @@ import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardK
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
-import { artifactAccessRequest, box as boxMachine, clear, cloudHost, command, machines } from './machines';
+import { artifactAccessRequest, clear, cloudHost, command, machines } from './machines';
 import { senderGone } from './commandSender';
 import { CLEAR_RETRY_MS, clearStateFrom } from './clearStates';
 import { steppingFor } from './stepping';
 import { COMMAND_KEEP_MS as KEEP_MS, TAKEN_LEASE_MS as LEASE_MS } from './commandMachine';
-import { actAs, checkRunnerId, withoutCredentials, forbidden, hasAllowance, hasLiveKey, ownerFenced, SHARE_REKEY_DONE, SHARE_REKEY_STALE_MS, SHARE_REKEY_STARTED, isSeq, pageLimit, PRESENCE_FRESH_MS, presentAt, readRunnerOrder, readStarredModels, readUserPrefs, runnerAuth, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor, boxOfRunner, MACHINE_ID } from './lib';
+import { actAs, checkRunnerId, withoutCredentials, forbidden, hasLiveKey, ownerFenced, SHARE_REKEY_DONE, SHARE_REKEY_STALE_MS, SHARE_REKEY_STARTED, isSeq, pageLimit, PRESENCE_FRESH_MS, presentAt, readRunnerOrder, readStarredModels, readUserPrefs, runnerAuth, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
 import { scrubDoc, scrubEveryString, SCRUB_RULES_VERSION, HELD_BACK } from './redaction';
 import { dropHead, seedHeads, syncHead, syncHeads } from './projectHeads';
 import { dropNotes, putNotes, syncNotes } from './projectNotes';
-import { badRunnerStats, cutBytes, docBytes, fitUsage, holdReviewNumbers, holdThreadTimes, impossibleUsage, isIsoTime, LOGIN_EMAIL, LOGIN_PROVIDER, loginKey, isThreadId, mayClaim, NAME_CHARS, mayFinish, mayTake, mayTouch, mayUseStorage, mayWrite, nameSkeleton, webLinksOnly, normalName, ownThreadOnly, SCHEDULE_ID, utf8Bytes, wholeIn, type Caller, type UsageDoc } from './runnerAccess';
+import { badRunnerStats, cutBytes, docBytes, fitUsage, holdReviewNumbers, holdThreadTimes, impossibleUsage, isIsoTime, LOGIN_EMAIL, LOGIN_PROVIDER, loginKey, isThreadId, mayClaim, NAME_CHARS, mayFinish, mayTake, mayTouch, mayUseStorage, mayWrite, nameSkeleton, webLinksOnly, normalName, SCHEDULE_ID, utf8Bytes, wholeIn, type Caller, type UsageDoc } from './runnerAccess';
 import { dropWake, seedWakes, syncWake } from './wakes';
 import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
 import { pushFailing, pushOff } from './pushHealth';
-import { archiveSoon, UNSTARTED } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
-import { clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
+import { clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, markGone, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -362,7 +362,7 @@ async function threadRow(ctx: QueryCtx | MutationCtx, threadId: string) {
 export async function ownThread(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: string): Promise<'yes' | 'none'> {
   const row = await threadRow(ctx, threadId);
   if (caller.owner) return (await ownerKeptOut(ctx, caller, threadId, row)) ? 'none' : 'yes';
-  if (!row || !mayTouch(caller, row.runnerId, threadId)) return 'none';
+  if (!row || !mayTouch(caller, row.runnerId)) return 'none';
   // On its way to the owner (threadClears): no longer its runner's to write.
   return (await ctx.db.query('threadClears').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first()) ? 'none' : 'yes';
 }
@@ -394,7 +394,7 @@ async function claimable(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: 
   // Only an id of a thread id's shape (runnerAccess.ts isThreadId).
   if (!isThreadId(threadId)) return false;
   const row = await threadRow(ctx, threadId);
-  if (row) return mayTouch(caller, row.runnerId, threadId);
+  if (row) return mayTouch(caller, row.runnerId);
   const claimedBy: string[] = [];
   for await (const t of ctx.db.query('threadTombstones').withIndex('by_threadId', (q) => q.eq('threadId', threadId))) claimedBy.push(t.runnerId);
   for await (const t of ctx.db.query('threadIndex').withIndex('by_threadId', (q) => q.eq('threadId', threadId))) claimedBy.push(t.runnerId);
@@ -404,14 +404,14 @@ async function claimable(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: 
     (await ctx.db.query('replyImages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
     (await ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
     (await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first()) !== null;
-  return mayClaim(caller, { claimedBy, leftovers, threadId });
+  return mayClaim(caller, { claimedBy, leftovers });
 }
 
 // ------------------------------------------------------------ share links
 // A link's slug is one thread's for good: /s/<slug> must never start showing
 // another thread, and a retired one never comes back. Retired is a deleted
 // thread's, or one replaced by Share again with a new link: tombstones with
-// `slug`. Retiring a link is how it's revoked, so for a runner or box key a
+// `slug`. Retiring a link is how it's revoked, so for a runner key a
 // retired slug stays retired, its own runner's and its own thread's included
 // (Codex Security, 21 Nov 2026, finding 161):
 //   'taken': another row has it, or another thread ever did (and this one
@@ -480,8 +480,8 @@ export async function storageInUse(ctx: QueryCtx | MutationCtx, storageId: Id<'_
   for (const table of [...PICTURE_TABLES, 'commandFiles', 'artifacts', 'archiveText', 'archiveSegmentFiles'] as const) {
     if (await ctx.db.query(table).withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first()) return true;
   }
-  // A box's save of its thread (boxes.ts boxSaved).
-  if (await ctx.db.query('boxes').withIndex('by_save', (q) => q.eq('save.storageId', storageId)).first()) return true;
+  // The picture of whose Threadbear it is (profile.ts).
+  if (fileOf((await readProfile(ctx))?.picture) === storageId) return true;
   // Until limitsMigration has written commandFiles for commands made before
   // it, those are looked through the old way, up to a few MB: past that the
   // file counts as in use (it goes once they're over, by pruneFiles).
@@ -707,7 +707,10 @@ async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Pr
   for (const [runnerId, bytes] of bodies) await countBodyBytes(ctx, runnerId, -bytes);
   // With every file of it gone, how far it was uploaded goes too, and its number.
   if (!more) {
-    for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) await ctx.db.delete('archiveMarks', m._id);
+    for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) {
+      await ctx.db.delete('archiveMarks', m._id);
+      await markGone(ctx, m.runnerId);
+    }
     await dropNum(ctx, threadId);
   }
   return more;
@@ -775,14 +778,12 @@ export const armClears = machines.internalMutation({
 // A thread's row and everything under it, with a tombstone so a runner key
 // can't take the id or its link later (claimable, slugState). removeThreads
 // and prune; a runner key only ever reaches its own (their callers check).
-// `refillView` false: a box's removal, which brings no other thread under
-// its runner id back into a list (it touches its own thread only).
-async function dropThread(ctx: MutationCtx, threadId: string, row: Doc<'threads'> | null, refillView = true): Promise<void> {
+async function dropThread(ctx: MutationCtx, threadId: string, row: Doc<'threads'> | null): Promise<void> {
   if (row) {
     await ctx.db.delete(row._id);
     await ctx.db.insert('threadGone', { threadId, at: Date.now() });
     await moveView(ctx, row.runnerId, row.view, undefined);
-    if (refillView) await refill(ctx, row.runnerId, row.view);
+    await refill(ctx, row.runnerId, row.view);
   }
   // Its project links go with it (removeThreads, prune, purge).
   await linkThread(ctx, threadId, null);
@@ -1391,15 +1392,6 @@ export const upsertThreads = mutation({
     const closed: string[] = [];
     const now = Date.now();
     const skipped: string[] = [];
-    const callerBox = caller.box ? await ctx.db.get('boxes', caller.box.id as Id<'boxes'>) : undefined;
-    const boxesByRunner = new Map<string, Doc<'boxes'> | null>();
-    const boxFor = async (runnerId: string) => {
-      if (callerBox !== undefined) return callerBox;
-      if (boxesByRunner.has(runnerId)) return boxesByRunner.get(runnerId)!;
-      const row = await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();
-      boxesByRunner.set(runnerId, row);
-      return row;
-    };
     for (const given of threads) {
       checkRunnerId(given.runnerId);
       // Every runner's links are held to web pages, the main Mac's too (webLinksOnly).
@@ -1413,15 +1405,7 @@ export const upsertThreads = mutation({
       // A runner key writes only its own threads, and never one that's
       // another runner's: the row says where the phone's commands for it go
       // and carries its secret card's key (docs/protocol/keys.md, "Runner keys").
-      // A box key only its one thread (runnerAccess.ts ownThreadOnly).
-      if (!mayWrite(caller, t.runnerId, existing?.runnerId, t.threadId)) throw forbidden(`write thread ${t.threadId}`);
-      // A deleted box's thread stays archived/deleted (boxes.ts deleteThread):
-      // a final save-time sync while archiving must never resurface it.
-      const boxRow = await boxFor(t.runnerId);
-      if (boxRow?.deletedAt !== undefined && boxRow.threadId === t.threadId) {
-        skipped.push(t.threadId);
-        continue;
-      }
+      if (!mayWrite(caller, t.runnerId, existing?.runnerId)) throw forbidden(`write thread ${t.threadId}`);
       // Only its own runner's projects (heldElsewhere), and only so many: each
       // is a lookup when the phones read the thread (phone.ts projectOwners).
       if (t.projects?.length && !caller.owner) {
@@ -1451,11 +1435,17 @@ export const upsertThreads = mutation({
           // A write that stops sharing stops it on the kept link too.
           const { share: given, ...rest } = t;
           const good = existing?.runnerId === t.runnerId && existing.share?.slug && (await slugState(ctx, caller, t.threadId, existing.share.slug)) === 'free' ? existing.share : undefined;
-          const kept = good && given && given.access !== 'link' ? { ...good, access: given.access } : good;
+          // Likewise one that leaves the pictures out; one that puts them
+          // back was for the link it named, not this one.
+          const kept = good && given ? { ...good, ...(given.access !== 'link' ? { access: given.access } : {}), ...(given.pictures === false ? { pictures: false } : {}) } : good;
           t = kept ? { ...rest, share: kept } : rest;
           slug = kept?.slug;
         }
       }
+      // Shared without its pictures, and now written by a runner from before
+      // that (API 191: the thread moved there, or it went back a release),
+      // which says nothing of them: they stay out.
+      if (t.share && t.share.pictures === undefined && existing?.share?.pictures === false) t = { ...t, share: { ...t.share, pictures: false } };
       // The owner writing a thread another runner had (only the owner can):
       // it starts clean, so nothing that runner wrote under the id (its
       // messages, pictures, link, sidebar row) shows as the new one's.
@@ -1501,8 +1491,7 @@ export const upsertThreads = mutation({
           skipped.push(t.threadId);
           continue;
         }
-        // A box has its one thread, and moves no other row in or out of a list.
-        if (!caller.box && (t.view === 'inbox' || t.view === 'hibernating') && (!existing || existing.view !== t.view) && (vc[t.view] ?? 0) >= CAP.threadsInView) {
+        if ((t.view === 'inbox' || t.view === 'hibernating') && (!existing || existing.view !== t.view) && (vc[t.view] ?? 0) >= CAP.threadsInView) {
           const oldest = await ctx.db.query('threads').withIndex('by_runner_view', (q) => q.eq('runnerId', t.runnerId).eq('view', t.view)).first();
           if (!oldest || (oldest.lastActivityMs ?? 0) >= (t.lastActivityMs ?? 0)) stored = { view: 'overflow', wantView: t.view };
           else {
@@ -1555,10 +1544,8 @@ export const upsertThreads = mutation({
       } else {
         await moveView(ctx, t.runnerId, was?.view, row.view);
         // It left a capped list: an overflowed one takes the room.
-        if (was && was.view !== row.view && !caller.box) await refill(ctx, t.runnerId, was.view);
+        if (was && was.view !== row.view) await refill(ctx, t.runnerId, was.view);
       }
-      // Archived (the den): a thread's box on a virtual runner is deleted (boxHooks.ts).
-      if (row.view === 'den' && was?.view !== 'den') await archiveSoon(ctx, t.threadId);
       // Most writes are a status flip in the same projects: only a new
       // thread, one taken over, or one whose projects changed reads its links.
       if (!existing || transfer || projectKey(existing) !== projectKey(row)) await linkThread(ctx, t.threadId, row);
@@ -1689,15 +1676,14 @@ export const removeThreads = mutation({
         .withIndex('by_threadId', (q) => q.eq('threadId', threadId))
         .unique();
       // A runner key leaves alone what isn't its own thread, there or not (ownThread).
-      if (!caller.owner && !(row && mayTouch(caller, row.runnerId, threadId))) continue;
+      if (!caller.owner && !(row && mayTouch(caller, row.runnerId))) continue;
       if (runnerId !== undefined && row && row.runnerId !== runnerId) continue;
       // The owner key, in either form, leaves alone a thread (or what's left
       // under an id) of a runner with a live key of its own, as actAs would
       // refuse it that runner: the form without `runnerId`, which older
       // runners send, never checked it (Daybreak 178).
       if (await ownerKeptOut(ctx, caller, threadId, row)) continue;
-      await archiveSoon(ctx, threadId);
-      await dropThread(ctx, threadId, row, !caller.box);
+      await dropThread(ctx, threadId, row);
     }
     return null;
   },
@@ -1815,6 +1801,8 @@ export const addShareImage = mutation({
     await mustMayUseStorage(ctx, caller, img.storageId);
     if (mine === 'none') return (await freeStorage(ctx, caller, img.storageId), null);
     if (await closedId(ctx, img.threadId)) return (await freeStorage(ctx, caller, img.storageId), { later: true as const });
+    // On its way up when the pictures were turned off (API 191): not kept.
+    if ((await threadRow(ctx, img.threadId))?.share?.pictures === false) return (await freeStorage(ctx, caller, img.storageId), null);
     // Sent twice (a retry after a lost reply): keep the first, drop the copy.
     const same = await ctx.db
       .query('shareImages')
@@ -1865,14 +1853,11 @@ const pageOf = <T extends GenericValidator>(item: T) => v.object({ page: v.array
 // call without a cursor every row, with `charge` counting the lookups each
 // row makes against the call's budget.
 async function runnerThreads(
-  ctx: QueryCtx,
   caller: Caller,
   what: string,
-  runnerId: string,
   rows: () => { paginate: (o: { numItems: number; cursor: string | null; maximumBytesRead: number }) => Promise<{ page: Doc<'threads'>[]; continueCursor: string; isDone: boolean }> } & AsyncIterable<Doc<'threads'>>,
   cursor: string | null | undefined,
   numItems: number,
-  match: (row: Doc<'threads'>) => boolean = () => true,
 ): Promise<{ rows: Doc<'threads'>[]; cursor: string; done: boolean; charge: (doc: unknown) => void }> {
   const tooMuch = (more: string) => new ConvexError({ kind: 'badArgs', message: `${what} ${more} for one call of a runner key${cursor === undefined ? ': update this runner, which reads it in pages (API 128)' : ''}` });
   let bytes = 0;
@@ -1882,13 +1867,6 @@ async function runnerThreads(
     bytes += docBytes(doc);
     if (bytes > budget) throw tooMuch('is more than it may read');
   };
-  // A box's key hears of its own thread only (ownThreadOnly), so only that
-  // row is read, by its id, however many threads its virtual runner has.
-  if (caller.box) {
-    const threadId = caller.box.threadId;
-    const own = (await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)).filter((row) => row.runnerId === runnerId && match(row));
-    return { rows: own, cursor: '', done: true, charge };
-  }
   if (cursor !== undefined) {
     const page = await rows().paginate({ numItems, cursor, maximumBytesRead: LIST_PAGE_BYTES });
     if (!caller.owner && page.page.length > numItems) throw tooMuch(`has more than ${numItems} rows a page`);
@@ -1981,34 +1959,11 @@ export const sharedThreads = query({
   handler: async (ctx, { key, runnerId, cursor }) => {
     const caller = await runnerAuth(ctx, key, 'sharedThreads');
     await actAs(ctx, caller, runnerId);
-    const got = await runnerThreads(ctx, caller, 'Shared threads', runnerId, () => ctx.db.query('threads').withIndex('by_runner_share', (q) => q.eq('runnerId', runnerId).eq('share.access', 'link')), cursor, SHARED_PAGE, (row) => row.share?.access === 'link');
-    // A box hears of its own thread only (ownThreadOnly), as with every list here.
-    const page = got.rows.filter((row) => ownThreadOnly(caller, row.threadId)).map((row) => row.threadId);
+    const got = await runnerThreads(caller, 'Shared threads', () => ctx.db.query('threads').withIndex('by_runner_share', (q) => q.eq('runnerId', runnerId).eq('share.access', 'link')), cursor, SHARED_PAGE);
+    const page = got.rows.map((row) => row.threadId);
     return cursor === undefined ? page : { page, cursor: got.cursor, done: got.done };
   },
 });
-
-/**
- * What a box's key heartbeat says of which machine holds the key
- * (boxes.keyMachineId, boxService.ts identify): the machine id it sends, if
- * none is known yet; or, with none sent, the machine resumed alone to find
- * out (boxes.unsure.resumed), once HEARD_AFTER_MS has passed since (so a
- * heartbeat sent before it isn't taken for its).
- */
-const HEARD_AFTER_MS = 30_000;
-async function heardFrom(ctx: MutationCtx, row: Doc<'boxes'>, machineId: string | undefined): Promise<Partial<Doc<'boxes'>>> {
-  if (row.keyAttempt === undefined) return {};
-  // A machine being deleted is never named the key holder's.
-  const condemned = async (id: string) => (await ctx.db.query('boxCondemned').withIndex('by_machine', (q) => q.eq('providerBoxId', id)).first()) !== null;
-  if (machineId !== undefined && (await condemned(machineId))) return {};
-  if (machineId !== undefined && MACHINE_ID.test(machineId)) {
-    if (row.keyMachineId === undefined) return { keyMachineId: machineId, unsure: undefined };
-    return row.keyMachineId === machineId && row.unsure ? { unsure: undefined } : {};
-  }
-  const r = row.unsure?.resumed;
-  if (r && r.machine === row.providerBoxId && !(await condemned(r.machine)) && row.providerAttempt === row.keyAttempt && Date.now() >= r.at + HEARD_AFTER_MS && (row.keyMachineId === undefined || row.keyMachineId === r.machine)) return { keyMachineId: r.machine, unsure: undefined };
-  return {};
-}
 
 export const heartbeat = mutation({
   args: {
@@ -2028,8 +1983,6 @@ export const heartbeat = mutation({
       pressure: v.optional(v.union(v.literal('memory'), v.literal('disk'))),
       followProblem: v.optional(v.string()),
       updateFailed: v.optional(updateFailedValidator),
-      // A box's: the provider's id for the machine it runs on (boxes.ts exchange's `machineId`).
-      machineId: v.optional(v.string()),
       // An older runner's screen (the runner screens experiment, taken
       // out): taken so its heartbeat isn't refused, and dropped.
       screen: v.optional(screenKept),
@@ -2049,9 +2002,6 @@ export const heartbeat = mutation({
       // API 161: the tasks an agent says it finished (runner/src/project-tasks-store.ts agentFinished).
       agentFinished: v.optional(agentFinishedValidator),
     }),
-    // A box stopped by its save (runner/src/box-save.ts SaveHold): this
-    // heartbeat makes no work, so it doesn't mark the box as holding any.
-    held: v.optional(v.boolean()),
   },
   // The backend's API version (version.ts), so the runner can tell when it's
   // talking to an older backend than it was built for. firstSeen (API 37):
@@ -2068,14 +2018,10 @@ export const heartbeat = mutation({
     ownerKeyRotating: v.optional(v.boolean()),
     pushOff: v.optional(v.boolean()),
     pushFailing: v.optional(v.object({ failure: v.string(), since: v.number(), failed: v.number(), via: v.union(v.literal('apple'), v.literal('relay')) })),
-    // A box's key only: its box's state as this heartbeat found it, which a
-    // box stopped by its save waits on (`awake`) before it runs again
-    // (runner/src/box-save.ts SaveHold).
-    box: v.optional(v.object({ state: v.string() })),
     cloudIdle: v.optional(v.object({ machineId: v.string(), seconds: v.number() })),
   }),
-  handler: async (ctx, { key, runner, held }) => {
-    const caller = await runnerAuth(ctx, key, 'heartbeat', { housekeeping: held === true });
+  handler: async (ctx, { key, runner }) => {
+    const caller = await runnerAuth(ctx, key, 'heartbeat');
     runner = clean(runner);
     if (runner.usagePools) runner.usagePools = runner.usagePools.slice(0, 50).map((p) => ({ id: cutBytes(p.id, 128), title: cutBytes(p.title, 200), accountIds: p.accountIds.slice(0, 50).map((id) => cutBytes(id, 128)), ...(p.backup ? { backup: Object.fromEntries(Object.entries(p.backup).filter(([id]) => p.accountIds.includes(id)).slice(0, 50).map(([id, value]) => [cutBytes(id, 128), value])) } : {}), ...(p.folderKept ? { folderKept: true } : {}) }));
     if (runner.defaults) {
@@ -2101,13 +2047,9 @@ export const heartbeat = mutation({
       const { screen: _screen, ...rest } = runner;
       runner = rest;
     }
-    // A box doesn't follow main, so has no update to fail; a runner key's is
-    // cut to fit like the rest. The main Mac checks it against its own repo
-    // before acting on it (runner/src/fix-update.ts).
-    if (caller.box) {
-      const { updateFailed: _u, ...rest } = runner;
-      runner = rest;
-    } else if (!caller.owner && runner.updateFailed) {
+    // A runner key's failed update is cut to fit like the rest. The main Mac
+    // checks it against its own repo before acting on it (runner/src/fix-update.ts).
+    if (!caller.owner && runner.updateFailed) {
       const u = runner.updateFailed;
       runner = { ...runner, updateFailed: { kind: u.kind, commit: cutBytes(u.commit, 64), subject: cutBytes(u.subject, CAP.runnerField), error: cutBytes(u.error, CAP.updateFailed), logFile: cutBytes(u.logFile, CAP.runnerField) } };
     }
@@ -2121,16 +2063,6 @@ export const heartbeat = mutation({
       .query('runners')
       .withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId))
       .unique();
-    // A box's runner is marked as one (docs/virtual-runners.md), whatever
-    // it sends, and its heartbeat renews the box's lease (boxMachine.ts).
-    const boxRow = caller.box ? await ctx.db.get(caller.box.id as Id<'boxes'>) : null;
-    // A box isn't on the tailnet, so no Mac app dials it: it gives no rpcUrl.
-    const { machineId, ...sent } = runner;
-    runner = sent;
-    if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, askTask: _ask, threadSearch: _search, agentFinished: _finished, ...rest } = runner;
-      runner = rest;
-    }
     // The Tasks badge (API 148) only with Tasks on and a sane count: one
     // that isn't is dropped, never refused, so the heartbeat still lands.
     if (runner.taskBadge && (!runner.taskWorkspace || !Number.isInteger(runner.taskBadge.count) || runner.taskBadge.count < 1 || runner.taskBadge.count > 1_000_000)) {
@@ -2160,21 +2092,14 @@ export const heartbeat = mutation({
       const kept = runner.taskWorkspace ? agentFinished.filter((f) => f.taskId.length > 0 && f.taskId.length <= 64 && f.threadId.length > 0 && f.threadId.length <= 64).slice(0, AGENT_FINISHED_MAX) : [];
       runner = kept.length ? { ...rest, agentFinished: kept } : rest;
     }
-    if (boxRow) {
-      const heard = await heardFrom(ctx, boxRow, machineId);
-      await ctx.db.patch(boxRow._id, { lastHeartbeatAt: Date.now(), unreachableSince: undefined, ...heard });
-      // A trial's wake (boxService.ts bringBack) waits for this: it's woken again to finish.
-      if (heard.keyMachineId !== undefined && boxRow.boxState.kind === 'waking') await ctx.scheduler.runAfter(0, internal.boxService.wakeBox, { boxId: boxRow._id });
-    }
-    const box = boxRow ? { box: { serviceId: boxRow.serviceId } } : existing?.box ? { box: existing.box } : {};
-    const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}), ...box };
+    const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}) };
     // A new cloud runner's first heartbeat: it's up (cloudHostMachine.ts).
     const booting = !caller.owner && caller.keyId ? await ctx.db.query('cloudHosts').first() : null;
     if (!caller.owner && booting?.hostState.kind === 'booting' && booting.keyId === caller.keyId) await cloudHost.send(ctx, booting._id, { type: 'READY' });
     const grant = await cloudPlace(ctx);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
-    const cloudIdle = !caller.owner && !caller.box && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
+    const cloudIdle = !caller.owner && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
       ? { machineId: grant.machineId, seconds: Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300 }
       : undefined;
     if (grant && cloudIdle && grant.expiresAt > row.lastSeenAt) {
@@ -2242,7 +2167,7 @@ export const heartbeat = mutation({
       }
     }
     const failing = caller.owner ? pushFailing(await ctx.db.query('pushHealth').first(), Date.now()) : null;
-    return { apiVersion: API_VERSION, ...(cloudIdle ? { cloudIdle } : {}), ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
+    return { apiVersion: API_VERSION, ...(cloudIdle ? { cloudIdle } : {}), ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}) };
   },
 });
 
@@ -2378,10 +2303,9 @@ export const threadsOf = query({
   handler: async (ctx, { key, runnerId, cursor }) => {
     const caller = await runnerAuth(ctx, key, 'threadsOf');
     await actAs(ctx, caller, runnerId);
-    const got = await runnerThreads(ctx, caller, 'Threads', runnerId, () => ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)), cursor, THREADS_PAGE);
+    const got = await runnerThreads(caller, 'Threads', () => ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)), cursor, THREADS_PAGE);
     const out = [];
     for (const row of got.rows) {
-      if (!ownThreadOnly(caller, row.threadId)) continue;
       const index = await ctx.db
         .query('threadIndex')
         .withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId).eq('threadId', row.threadId))
@@ -2583,7 +2507,7 @@ export const appendMessages = mutation({
         const differs = existing.text !== m.text || existing.role !== m.role;
         const replacement = differs ? { ...m, ...(existing.pagedAt ? { pagedAt: existing.pagedAt } : {}) } : undefined;
         const age: RowAge = { before: existing._creationTime };
-        const taken = await takenBack(ctx, 'messages', existing, caller.runnerId, (size) => roomForMessage(ctx, caller.runnerId, size, insertedNow, budget, undefined, caller.box?.threadId, age), replacement);
+        const taken = await takenBack(ctx, 'messages', existing, caller.runnerId, (size) => roomForMessage(ctx, caller.runnerId, size, insertedNow, budget, undefined, age), replacement);
         // Older than all it has, with no room: the old row goes as its
         // allowance's oldest would, and what was sent goes in as a new row
         // (a row planted early at its seq mustn't cost it its message).
@@ -2603,7 +2527,7 @@ export const appendMessages = mutation({
         // call; one there's still no room for waits (skipped, sent again).
         if (!caller.owner) {
           const doc = { ...m, runnerId: caller.runnerId };
-          if (!(await roomForMessage(ctx, caller.runnerId, docBytes(doc), insertedNow, budget, undefined, caller.box?.threadId))) {
+          if (!(await roomForMessage(ctx, caller.runnerId, docBytes(doc), insertedNow, budget))) {
             skipped.push(`${m.threadId}:${m.seq}`);
             continue;
           }
@@ -2640,7 +2564,7 @@ export const appendMessages = mutation({
           }
           const grow = storedBytes({ ...existing, ...patch }) - storedBytes(existing);
           if (grow > 0) {
-            const room = await roomForMessage(ctx, caller.runnerId, grow, insertedNow, budget, existing._id, caller.box?.threadId);
+            const room = await roomForMessage(ctx, caller.runnerId, grow, insertedNow, budget, existing._id);
             if (!room) {
               skipped.push(`${m.threadId}:${m.seq}`);
               continue;
@@ -2676,7 +2600,7 @@ async function handedOn(ctx: MutationCtx, table: 'messages' | 'eventBodies', row
   const now = owners.get(row.threadId);
   if (!now || now === runnerId) return 'mine';
   const { _id, _creationTime, runnerId: _r, ...rest } = row;
-  if (await hasAllowance(ctx, now)) {
+  if (await hasLiveKey(ctx, now)) {
     const size = docBytes({ ...rest, runnerId: now });
     const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', now)).unique();
     const used = table === 'messages' ? (usage?.messageBytes ?? 0) : (usage?.bodyBytes ?? 0);
@@ -2738,14 +2662,12 @@ async function takenBack<T extends Doc<'messages'> | Doc<'eventBodies'>>(ctx: Mu
 // being grown (`growing`, passed over). True, and the bytes counted, when
 // there's room; false, and nothing counted, when there isn't (the caller
 // skips the row, and the runner sends it again).
-// `onlyThread`: a box's, which evicts its own thread's rows only; the oldest
-// being another's means no room (it waits) rather than that one going.
 // `age`: room for a row written at `age.before` (a moved or taken-back row
 // keeps its _creationTime): only rows older than it give way, and when the
 // oldest left is newer, there's no room and `age.oldest` says the row is
 // itself what would go first (moves.ts rehomeRows drops it then).
 export type RowAge = { before: number; oldest?: boolean };
-export async function roomForMessage(ctx: MutationCtx, runnerId: string, size: number, insertedNow: Set<string>, budget: { evicted: number; owners: Map<string, string | null> }, growing?: Id<'messages'>, onlyThread?: string, age?: RowAge): Promise<boolean> {
+export async function roomForMessage(ctx: MutationCtx, runnerId: string, size: number, insertedNow: Set<string>, budget: { evicted: number; owners: Map<string, string | null> }, growing?: Id<'messages'>, age?: RowAge): Promise<boolean> {
   const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   let used = usage?.messageBytes ?? 0;
   while (used + size > CAP.messageBytes && budget.evicted < CAP.evictPerWrite) {
@@ -2755,11 +2677,9 @@ export async function roomForMessage(ctx: MutationCtx, runnerId: string, size: n
     let victim: Doc<'messages'> | undefined;
     for await (const m of ctx.db.query('messages').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
       if (m._id === growing) continue;
-      if (onlyThread !== undefined && m.threadId !== onlyThread) break;
       if (!insertedNow.has(String(m._id))) victim = m;
       break;
     }
-    if (!victim && onlyThread !== undefined) break;
     // Under this runner's id but in a thread that's since gone to another:
     // that one's, not this one's to delete. It goes to the thread's runner,
     // and counts as one this call has seen to; while that one has no room
@@ -2859,10 +2779,9 @@ export const messageHeads = query({
   handler: async (ctx, { key, runnerId, cursor }) => {
     const caller = await runnerAuth(ctx, key, 'messageHeads');
     await actAs(ctx, caller, runnerId);
-    const got = await runnerThreads(ctx, caller, 'Message heads', runnerId, () => ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)), cursor, MESSAGE_HEADS_PAGE);
+    const got = await runnerThreads(caller, 'Message heads', () => ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)), cursor, MESSAGE_HEADS_PAGE);
     const out = [];
     for (const t of got.rows) {
-      if (!ownThreadOnly(caller, t.threadId)) continue;
       const newest = caller.owner
         ? await ctx.db
             .query('messages')
@@ -3093,27 +3012,15 @@ export const iconUploadUrl = mutation({
   },
 });
 
-// What a ticket records of the key that asked for it: a runner key's row,
-// or a box and the hash of its key then.
-export function ticketKey(caller: Caller): { keyId?: Id<'runnerKeys'>; boxId?: Id<'boxes'>; boxKeyHash?: string } {
-  if (caller.owner) return {};
-  if (caller.box) return { boxId: caller.box.id as Id<'boxes'>, boxKeyHash: caller.box.keyHash };
-  return caller.keyId ? { keyId: caller.keyId as Id<'runnerKeys'> } : {};
+// What a ticket records of the key that asked for it: a runner key's row.
+export function ticketKey(caller: Caller): { keyId?: Id<'runnerKeys'> } {
+  return !caller.owner && caller.keyId ? { keyId: caller.keyId as Id<'runnerKeys'> } : {};
 }
 
-// Whether the key that asked for a ticket still works: a runner key not
-// revoked, or a box whose key is still that one (a new box's replaces it,
-// and archiving or failing clears it, boxMachine.ts).
+// Whether the key that asked for a ticket still works.
 async function ticketKeyLive(ctx: QueryCtx | MutationCtx, row: Doc<'uploadTickets'>): Promise<boolean> {
-  if (row.keyId) {
-    const key = await ctx.db.get(row.keyId);
-    return !!key && !key.revokedAt;
-  }
-  if (row.boxId && row.boxKeyHash) {
-    const box = await ctx.db.get(row.boxId);
-    return !!box && box.boxKeyHash === row.boxKeyHash;
-  }
-  return false;
+  const key = row.keyId ? await ctx.db.get(row.keyId) : null;
+  return !!key && !key.revokedAt;
 }
 
 // Unused, under an hour old, and its key still live: revoking or replacing
@@ -3980,8 +3887,7 @@ export const takeMemoryOffers = mutation({
 
 // API 144: whether a runner gets the main Mac's memory. The main Mac's key
 // only, and only for a runner with a live key of its own that has checked in
-// (the state is on its runners row): one on the main key is the main Mac's
-// own, and a box reads no memory at all (runnerAccess.ts BOX_CALLS).
+// (the state is on its runners row): one on the main key is the main Mac's own.
 export const setRunnerMemoryAccess = mutation({
   args: { key: v.string(), runnerId: v.string(), access: v.union(v.literal('on'), v.literal('off')) },
   returns: memoryAccess,
@@ -3991,14 +3897,13 @@ export const setRunnerMemoryAccess = mutation({
     if (!(await hasLiveKey(ctx, runnerId))) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} has no key of its own (tb runner list shows them), so there's no memory switch for it.` });
     const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
     if (!row) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} hasn't connected yet: set this once it has.` });
-    if (row.box) throw new ConvexError({ kind: 'badArgs', message: "A virtual runner's box takes no shared memory." });
     if (row.memoryAccess !== access) await ctx.db.patch('runners', row._id, { memoryAccess: access });
     return access;
   },
 });
 
-// Each runner the switch is for (a live key of its own, checked in, not a
-// box) and what the main Mac has said about it.
+// Each runner the switch is for (a live key of its own, checked in)
+// and what the main Mac has said about it.
 export const listRunnerMemoryAccess = query({
   args: { key: v.string() },
   returns: v.array(v.object({ runnerId: v.string(), name: v.string(), access: memoryAccess })),
@@ -4008,7 +3913,7 @@ export const listRunnerMemoryAccess = query({
     for await (const k of ctx.db.query('runnerKeys')) if (!k.revokedAt) keyed.add(k.runnerId);
     const out = [];
     for await (const r of ctx.db.query('runners')) {
-      if (r.box || !keyed.has(r.runnerId)) continue;
+      if (!keyed.has(r.runnerId)) continue;
       out.push({ runnerId: r.runnerId, name: r.name, access: r.memoryAccess ?? ('unset' as const) });
     }
     return out;
@@ -4199,29 +4104,7 @@ const ATTEMPT = /^[A-Za-z0-9_-]{8,64}$/;
 export async function failUntaken(ctx: MutationCtx, c: Doc<'commands'>, type: 'THREAD_ELSEWHERE' | 'SENDER_GONE' | 'TOO_LATE', note: string): Promise<boolean> {
   if ((await command.send(ctx, c._id, { type })).status !== 'done') return false;
   await cleanUntaken(ctx, c, note);
-  if (type === 'SENDER_GONE' && c.kind === 'create' && c.threadId && c.issuerTokenId === undefined) {
-    await retireBoxStart(ctx, c.runnerId, c.threadId);
-  }
   return true;
-}
-
-// The box and its sidebar placeholder are created with the first command.
-// Only retire that start, never a follow-up on a machine or a moved thread.
-async function retireBoxStart(ctx: MutationCtx, runnerId: string, threadId: string): Promise<void> {
-  const box = await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  if (!box || box.threadId !== threadId) return;
-  if (await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first()) return;
-  const index = await ctx.db.query('threadIndex').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId).eq('threadId', threadId)).unique();
-  if (index && !index.deleted && !index.archivedAt) {
-    await ctx.db.patch('threadIndex', index._id, { archivedAt: new Date().toISOString(), status: 'idle', updatedMs: Date.now() });
-  }
-  // Stop a waiting or booting box now, before a token or a free slot
-  // can start it. If already awake it may hold work, but has no thread
-  // to take a save command, so pause it directly.
-  const state = box.boxState.kind;
-  if (state === 'awake') await boxMachine.send(ctx, box._id, { type: 'START_CANCELLED' });
-  else if (UNSTARTED.includes(state) || state === 'creating' || state === 'starting') await boxMachine.send(ctx, box._id, { type: 'ARCHIVE' });
-  else await archiveSoon(ctx, threadId);
 }
 
 export async function cleanUntaken(ctx: MutationCtx, c: Doc<'commands'>, note: string): Promise<void> {
@@ -4248,8 +4131,6 @@ export const pendingCommands = query({
     // the owner key: its text is whatever Mike said (runnerAccess.ts mayTake).
     for (const target of caller.owner ? [runnerId, 'any'] : [runnerId]) {
       for await (const c of ctx.db.query('commands').withIndex('by_runner_state', (q) => q.eq('runnerId', target).eq('state', 'pending'))) {
-        // A box hears of its own thread's only (runnerAccess.ts mayTake).
-        if (caller.box && !mayTake(caller, c)) continue;
         // Only while the issuing phone token or owner key is still good.
         if (await senderGone(ctx, c)) continue;
         out.push({ commandId: c._id, kind: c.kind, ...(c.threadId ? { threadId: c.threadId } : {}), args: c.args, createdAt: c.createdAt });
@@ -4262,7 +4143,7 @@ export const pendingCommands = query({
 // Taking a command is its runner's: mayTake, and for the owner key not one
 // for a runner with a live key of its own (lib.ts ownerFenced), which
 // pendingCommands (actAs) never lists to it. "any" stays the owner's.
-async function mayConsume(ctx: QueryCtx | MutationCtx, caller: Caller, c: { runnerId: string; threadId?: string }): Promise<boolean> {
+async function mayConsume(ctx: QueryCtx | MutationCtx, caller: Caller, c: { runnerId: string }): Promise<boolean> {
   return mayTake(caller, c) && !(await ownerFenced(ctx, caller, c.runnerId));
 }
 
@@ -4318,10 +4199,7 @@ export const takeCommand = mutation({
     // applied by the runner that had it, which may keep a copy.
     if (c.threadId !== undefined && c.runnerId !== 'any') {
       const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', c.threadId!)).unique();
-      // A thread's box takes the create that makes its thread before the
-      // thread has a row (boxes.ts beginThread names it): that's its row's start.
-      const boxStart = !t && c.kind === 'create' && caller.box?.threadId === c.threadId;
-      if (!boxStart && (!t || t.runnerId !== c.runnerId)) {
+      if (!t || t.runnerId !== c.runnerId) {
         await failUntaken(ctx, c, 'THREAD_ELSEWHERE', t ? 'That thread is on another runner now.' : 'That thread has gone.');
         return false;
       }
@@ -4428,17 +4306,11 @@ const NOTE_MAX = 4_000;
 export const finishCommand = mutation({
   // result (API 44): a `call`'s answer as JSON text, kept only for one
   // (relay.ts), at most RESULT_MAX_BYTES. Text, so its size is what's stored.
-  // held: a box finishing its `save` while the save holds it, which makes no
-  // work (lib.ts runnerAuth housekeeping); only for a `save` command.
-  args: { key: v.string(), commandId: v.id('commands'), ok: v.boolean(), note: v.optional(v.string()), resultThreadId: v.optional(v.string()), result: v.optional(v.string()), held: v.optional(v.boolean()) },
+  args: { key: v.string(), commandId: v.id('commands'), ok: v.boolean(), note: v.optional(v.string()), resultThreadId: v.optional(v.string()), result: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { key, commandId, ok, note, resultThreadId, result, held }) => {
-    // Read before the gate, which marks a box's call as work: a finish that
-    // changes nothing (its command already ended, or never taken: a repeat,
-    // a retry racing the first) makes none, nor does a held box's save's.
+  handler: async (ctx, { key, commandId, ok, note, resultThreadId, result }) => {
+    const caller = await runnerAuth(ctx, key, 'finishCommand');
     const c = await ctx.db.get(commandId);
-    const ends = c !== null && (c.commandState.kind === 'taken' || c.commandState.kind === 'lapsed');
-    const caller = await runnerAuth(ctx, key, 'finishCommand', { housekeeping: !ends || (held === true && c?.kind === 'save') });
     if (!c) return null;
     if (!mayFinish(caller, c) || (await ownerFenced(ctx, caller, c.runnerId))) throw forbidden("finish that command: it isn't for its runner");
     // Only a taken command finishes, or one whose lease ran out, which its
@@ -4471,7 +4343,7 @@ export const finishCommand = mutation({
     if (resultThreadId && (c.kind === 'create' || c.kind === 'press')) {
       const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', resultThreadId)).unique();
       // An "any" one the owner key made names a thread of a runner on the main key, never one with its own (lib.ts ownerFenced).
-      if (t && ownThreadOnly(caller, t.threadId) && (c.runnerId === 'any' ? (caller.owner && !(await ownerFenced(ctx, caller, t.runnerId))) || t.runnerId === (caller as { runnerId?: string }).runnerId : t.runnerId === c.runnerId)) made = resultThreadId;
+      if (t && (c.runnerId === 'any' ? (caller.owner && !(await ownerFenced(ctx, caller, t.runnerId))) || t.runnerId === (caller as { runnerId?: string }).runnerId : t.runnerId === c.runnerId)) made = resultThreadId;
     }
     // A note is a line for the phone: cut, so a finished command stays small (pruneOld reads them).
     const said = note ? clean(cutBytes(note, caller.owner ? NOTE_MAX : CAP.note)) : undefined;
@@ -4611,18 +4483,16 @@ function strippedBody(row: Doc<'eventBodies'>) {
 // most CAP.bodyEvictPerWrite a call (`budget` counts them), never the row
 // being replaced. True, and the bytes counted, when there's room; false
 // when there isn't (some may have gone to make room even so).
-// `onlyThread`: a box's, which evicts its own thread's rows only; another's
-// being the oldest means no room. A move's rows going to a runner come
-// through here as that runner's own writes do (moves.ts rehomeRows).
+// A move's rows going to a runner come through here as that runner's own
+// writes do (moves.ts rehomeRows).
 // `age`: as roomForMessage's, by a tool output's `at`.
-export async function roomForBody(ctx: MutationCtx, runnerId: string, size: number, existing: Doc<'eventBodies'> | null, budget: { evicted: number; owners: Map<string, string | null> }, onlyThread?: string, age?: RowAge): Promise<boolean> {
+export async function roomForBody(ctx: MutationCtx, runnerId: string, size: number, existing: Doc<'eventBodies'> | null, budget: { evicted: number; owners: Map<string, string | null> }, age?: RowAge): Promise<boolean> {
   const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   const had = existing ? docBytes(strippedBody(existing)) : 0;
   let used = Math.max(0, (usage?.bodyBytes ?? 0) - had);
   while (used + size > CAP.bodyBytes && budget.evicted < CAP.bodyEvictPerWrite) {
     const oldest = await ctx.db.query('eventBodies').withIndex('by_runner_at', (q) => q.eq('runnerId', runnerId)).first();
-    // A box evicts its own thread's only: another's waits rather than go.
-    if (!oldest || oldest._id === existing?._id || (onlyThread !== undefined && oldest.threadId !== onlyThread)) break;
+    if (!oldest || oldest._id === existing?._id) break;
     // In a thread that's since gone to another runner: that one's (handedOn),
     // and while that one has no room for it, there's none here either.
     const handed = await handedOn(ctx, 'eventBodies', oldest, runnerId, budget.owners);
@@ -4691,7 +4561,7 @@ export const appendBodies = mutation({
           continue;
         }
         const age: RowAge = { before: existing.at };
-        const taken = await takenBack(ctx, 'eventBodies', existing, caller.runnerId, (size) => roomForBody(ctx, caller.runnerId, size, null, budget, caller.box?.threadId, age), replacement);
+        const taken = await takenBack(ctx, 'eventBodies', existing, caller.runnerId, (size) => roomForBody(ctx, caller.runnerId, size, null, budget, age), replacement);
         // The old row goes as its allowance's oldest would; what was sent
         // goes in as a new row (a row planted early at its seq mustn't cost it).
         if (!taken && age.oldest) {
@@ -4714,7 +4584,7 @@ export const appendBodies = mutation({
       if (existing && existing.runnerId !== caller.runnerId) continue;
       const row = { ...b, runnerId: caller.runnerId, at: existing?.at ?? now };
       const size = docBytes(row);
-      if (size > CAP.bodyDoc || !(await roomForBody(ctx, caller.runnerId, size, existing, budget, caller.box?.threadId))) {
+      if (size > CAP.bodyDoc || !(await roomForBody(ctx, caller.runnerId, size, existing, budget))) {
         skipped.push(`${b.threadId}:${b.seq}`);
         continue;
       }
@@ -5212,9 +5082,6 @@ export const setThreadIndex = mutation({
     const caller = await runnerAuth(ctx, key, 'setThreadIndex');
     rows = clean(rows);
     await actAs(ctx, caller, runnerId);
-    const boxRow = caller.box
-      ? await ctx.db.get('boxes', caller.box.id as Id<'boxes'>)
-      : await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();
     // One runner's writes come one at a time, so its rows' updatedMs only
     // go up, which is what threadIndexSince relies on.
     const updatedMs = Date.now();
@@ -5231,26 +5098,17 @@ export const setThreadIndex = mutation({
         .query('threadIndex')
         .withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId).eq('threadId', row.threadId))
         .unique();
-      // A deleted box's sidebar row stays tombstoned (boxes.ts deleteThread):
-      // a late save-time sync while archiving must never undo the tombstone
-      // or insert a live row for the deleted thread.
-      if (boxRow?.deletedAt !== undefined && boxRow.threadId === row.threadId) {
-        if (existing && !existing.deleted && ownThreadOnly(caller, row.threadId)) await ctx.db.patch('threadIndex', existing._id, { deleted: true, updatedMs });
-        continue;
-      }
       // One thread id is one runner's: a runner key's row for a thread
       // another runner has (or had) is left out, and one it wrote before the
       // thread became another's goes, so the Mac's sidebar never lists it
       // twice or under the wrong Mac. Checked on every write, not just the first.
       if (!(await claimable(ctx, caller, row.threadId))) {
-        // Not a box's to bury: another thread's row is none of its business.
-        if (existing && !existing.deleted && ownThreadOnly(caller, row.threadId)) await ctx.db.patch(existing._id, { deleted: true, updatedMs });
+        if (existing && !existing.deleted) await ctx.db.patch(existing._id, { deleted: true, updatedMs });
         continue;
       }
       if (existing) await ctx.db.replace(existing._id, { ...row, runnerId, updatedMs });
       else {
-        // A box has one row (its thread's), so never another's to evict.
-        if (!caller.owner && !caller.box && count >= CAP.indexRows) {
+        if (!caller.owner && count >= CAP.indexRows) {
           // A tombstone gives way first, then the oldest archived row among
           // the oldest few, and a live one only when there's neither.
           const oldestFew = await ctx.db.query('threadIndex').withIndex('by_runner_updated', (q) => q.eq('runnerId', runnerId)).take(CAP.indexEvictScan);
@@ -5277,25 +5135,20 @@ export const setThreadIndex = mutation({
         .query('threadIndex')
         .withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId).eq('threadId', threadId))
         .unique();
-      // A box buries only its own thread's row (ownThreadOnly).
-      if (row && ownThreadOnly(caller, threadId)) await bury(row);
+      if (row) await bury(row);
     }
     // The first write after a start says which threads it still has.
     if (keep) {
       const kept = new Set([...keep, ...rows.map((r) => r.threadId)]);
       for await (const row of ctx.db.query('threadIndex').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
-        if (!kept.has(row.threadId) && ownThreadOnly(caller, row.threadId)) await bury(row);
+        if (!kept.has(row.threadId)) await bury(row);
       }
     }
     return null;
   },
 });
 
-// box: a thread's box on a virtual runner, with its state (boxMachine.ts), so
-// the runner counts it reachable while it sleeps or starts (decision 6), and
-// `waiting` while a message wants it woken but its virtual runner has
-// maxBoxes up (boxes.ts wakeFor).
-const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
+const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator) });
 
 async function otherRunners(ctx: QueryCtx, runnerId: string) {
   const grant = await cloudPlace(ctx);
@@ -5310,31 +5163,10 @@ async function otherRunners(ctx: QueryCtx, runnerId: string) {
       ...(r.rpcUrl !== undefined ? { rpcUrl: r.rpcUrl } : {}),
       ...(r.followProblem !== undefined ? { followProblem: r.followProblem } : {}),
       ...(r.updateFailed !== undefined ? { updateFailed: r.updateFailed } : {}),
-      ...(r.box ? { box: await boxSummary(ctx, r) } : {}),
-      ...(!r.box && grant?.runnerId === r.runnerId && await canWake(ctx, grant) ? { wakeUntil: grant.expiresAt } : {}),
+      ...(grant?.runnerId === r.runnerId && await canWake(ctx, grant) ? { wakeUntil: grant.expiresAt } : {}),
     });
   }
   return runners;
-}
-
-// A box's state as the Mac's sidebar shows it. From API 94 its virtual
-// runner (`service`), its Claude `login` (even when healthy, so the Mac
-// resolves its login and models), and `token` when the login has no cloud
-// token ('none') or a refused one ('dead'): the thread's token card.
-async function boxSummary(ctx: QueryCtx, r: Doc<'runners'>): Promise<{ state: string; waiting?: boolean; unreachable?: boolean; unsure?: boolean; service?: string; token?: 'none' | 'dead'; login?: string }> {
-  const row = await boxOfRunner(ctx, r);
-  const token = row ? await ctx.db.query('cloudTokens').withIndex('by_login', (q) => q.eq('login', row.login)).unique() : null;
-  const grant = row ? await ctx.db.query('boxTokenGrants').withIndex('by_box', (q) => q.eq('boxId', row._id)).unique() : null;
-  const refused = grant?.keyHash === row?.boxKeyHash && grant?.grantState.kind === 'refused';
-  const missing = !row ? undefined : !token ? ('none' as const) : token.tokenState.kind === 'dead' || refused ? ('dead' as const) : undefined;
-  return {
-    state: row?.boxState.kind ?? 'expired',
-    ...(row?.wantsWakeAt !== undefined || row?.waitsForHours !== undefined || row?.boxState.kind === 'waitingForRoom' ? { waiting: true } : {}),
-    ...(row?.unreachableSince !== undefined ? { unreachable: true } : {}),
-    ...(row?.unsure?.surfaced ? { unsure: true } : {}),
-    ...(row ? { service: row.serviceId as string, login: row.login } : {}),
-    ...(missing ? { token: missing } : {}),
-  };
 }
 
 // API 29: the other runners on their own, so a heartbeat re-runs only this
@@ -5410,6 +5242,30 @@ export const setUserPrefs = mutation({
   handler: async (ctx, { key, patch, onlyIfUnset }) => {
     await runnerAuth(ctx, key, 'setUserPrefs');
     return saveUserPrefs(ctx, patch, onlyIfUnset);
+  },
+});
+
+// Whose Threadbear it is, for the phones (API 193, convex/profile.ts): what the
+// main Mac could still look for, and what it found.
+export const profileMissing = query({
+  args: { key: v.string() },
+  returns: v.object({ name: v.boolean(), picture: v.boolean() }),
+  handler: async (ctx, { key }) => {
+    await runnerAuth(ctx, key, 'profileMissing');
+    return readMissing(ctx);
+  },
+});
+
+export const fillProfile = mutation({
+  args: { key: v.string(), name: v.optional(v.string()), storageId: v.optional(v.id('_storage')) },
+  returns: v.null(),
+  handler: async (ctx, { key, name, storageId }) => {
+    const caller = await runnerAuth(ctx, key, 'fillProfile');
+    if (storageId) await mustMayUseStorage(ctx, caller, storageId);
+    const kept = await saveFoundProfile(ctx, { name, storageId });
+    // A phone chose one while the Mac was looking.
+    if (storageId && !kept) await freeStorage(ctx, caller, storageId);
+    return null;
   },
 });
 
@@ -5826,8 +5682,7 @@ export async function purgeBudget(ctx: MutationCtx): Promise<ClearBudget & { row
 
 // A runner's rows, a batch a call: true once they're all gone, the
 // `runners` row last. Its storage and memory-offer counts stay, as the rows
-// they count may (a runner key made again for the id goes on from them). purgeRunner's, and an expired box's after its days
-// (boxService.ts purgeExpiredBoxes). Its threads go a thread at a time.
+// they count may (a runner key made again for the id goes on from them). purgeRunner's. Its threads go a thread at a time.
 export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promise<boolean> {
   // Its index segments end first, and it shares nothing from the first call:
   // said in its report, the last of its archive rows to go. A runner given a

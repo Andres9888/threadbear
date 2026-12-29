@@ -34,7 +34,7 @@ const SECRET_LAST_WORDS = new Set([
   "token",
   "dsn",
   "apikey",
-  // A virtual runner's sealed values (convex/boxes.ts): ciphertext, but only
+  // Sealed values (convex/sealing.ts): ciphertext, but only
   // ever the backend's to hold.
   "sealed",
 ]);
@@ -47,8 +47,7 @@ const SECRET_KEY_QUALIFIERS = new Set([
   "encryption",
   "deploy",
   "admin",
-  // threadKey (a thread's sealing key, or the runner's per-thread RPC key)
-  // and boxKey (a virtual runner's box key, convex/boxes.ts).
+  // threadKey (the runner's per-thread RPC key) and boxKey (what seals an approval's answer, runner/src/secrets.ts).
   "thread",
   "box",
 ]);
@@ -188,8 +187,8 @@ const secretRules: SecretRule[] = [
     ),
     replace: () => "[REDACTED PRIVATE KEY]",
   },
-  // Threadbear's own phone and browser tokens, runner keys, box keys and
-  // boot tokens (convex/boxes.ts), one-use pairing and sign-in codes
+  // Threadbear's own phone and browser tokens, runner keys, the cloud
+  // runner's boot token, the keys of the old virtual runners, one-use pairing and sign-in codes
   // (convex/tokens.ts), and the pairing text the Mac's QR code holds, which
   // has a code inside.
   /(?<![A-Za-z0-9_])tb[rpbt]?_[0-9a-f]{32,}(?![0-9a-f])/g,

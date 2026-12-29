@@ -9,13 +9,15 @@
 // experiment). Settings > Plugins stays as it was, on its own copy of the
 // list (settings_window/plugins.rs).
 //
-// A plugin's own words are drawn as plain text and wrapped, never as markdown
-// or a link. What it can do is never cut, as a cut command could hide its
+// A plugin's own words are drawn as plain text and wrapped, never as a link:
+// `code` and **bold** are all the markup its paragraphs have, and the rest
+// has none. What it can do is never cut, as a cut command could hide its
 // end. Only a row's name and line in the list, and the picture's words, can
 // end in an ellipsis.
 mod get;
 mod listed;
 mod look;
+mod pictures;
 mod sheet;
 
 use crate::app::Threadbear;
@@ -45,12 +47,16 @@ use threadbear_core::plugins_page::{
 use threadbear_core::plugins_page::{Line, Section};
 
 const FULL: &str = "Full access";
+const ABOUT: &str = "What it's for";
+const USE: &str = "How you use it";
+const HOW: &str = "How it works";
 const SUGGESTED: &str = "Suggested";
 const ADD_TIP: &str = "Add a plugin from a folder on this computer";
 const STAY_TIP: &str = "Leave it as it is. You won't be asked again about this version";
 const ALL_TIP: &str = "See what each of these can do, and turn them all on with one yes";
 const THREAD_TIP: &str = "Go to the thread you used last that has it";
 const FOLDER_TIP: &str = "See its files, on this computer";
+const ASK_TIP: &str = "Say what you'd like changed, on its GitHub page";
 const REMOVE_TIP: &str = "Take it out of Threadbear";
 const SWITCH_OFF: &str = "On. Turn it off and what it adds goes from your threads";
 const SWITCH_ON: &str = "Off. Turn it on where it was";
@@ -114,6 +120,8 @@ pub(crate) struct PluginsState {
     /// As the runner last said it; `shown` has what's under way on top.
     list: Snapshot,
     picked: Option<Pick>,
+    /// Which of a plugin's screenshots is the big one, once you've said.
+    picture: Option<(Pick, usize)>,
     pending: HashMap<Pick, Pending>,
     adding: bool,
     /// Turn on all is under way.
@@ -158,6 +166,13 @@ impl PluginsState {
             }
         }
         list
+    }
+
+    /// The big one of a plugin's screenshots, of the `count` it has now.
+    fn big_picture(&self, pick: &Pick, count: usize) -> usize {
+        (self.picture.as_ref())
+            .filter(|(of, at)| of == pick && *at < count)
+            .map_or(0, |(_, at)| *at)
     }
 
     /// Whether the plugin's under way with anything, and with `what`.
@@ -364,6 +379,7 @@ impl Threadbear {
     fn pick_plugin(&mut self, pick: Option<Pick>, cx: &mut Context<Self>) {
         let state = &mut self.plugins_page;
         if state.picked != pick {
+            state.picture = None;
             state.home_scroll.set_offset(Point::default());
         }
         state.picked = pick;
@@ -1204,20 +1220,24 @@ impl Threadbear {
             Some((message, _)) => (None, Some(message)),
             None => (None, None),
         };
-        let picture = d.sketch.as_ref().map(|s| {
-            crate::highlights::tipped_as(
-                div().id("plugin-sketch").w_full(),
-                "A picture of it in a thread. What's in it is made up",
-                gpui_kit::Role::GenericContainer,
-            )
-            .child(look::sketch(s, &d.tile, cx))
-        });
+        // Its screenshots, or a drawing of it where it has none.
+        let picture = self
+            .render_plugin_pictures(pick, &d.pictures, cx)
+            .or_else(|| {
+                let drawn = crate::highlights::tipped_as(
+                    div().id("plugin-sketch").w_full(),
+                    "A picture of it in a thread. What's in it is made up",
+                    gpui_kit::Role::GenericContainer,
+                )
+                .child(look::sketch(d.sketch.as_ref()?, &d.tile, cx));
+                Some(drawn.into_any_element())
+            });
         // The list on the left hasn't got it, so there's a way back here.
         let back = matches!(pick, Pick::Listed(_))
             .then(|| self.render_back(threadbear_core::plugins_find::ROW, cx));
         let mut page = v_flex()
             .w_full()
-            .gap(px(20.))
+            .gap(px(24.))
             .children(back)
             .child(self.render_plugin_top(pick, d, cx))
             .children(by_buttons.map(|m| centred(look::problem_line(&m, cx))))
@@ -1232,12 +1252,13 @@ impl Threadbear {
                 }),
             )
             .children(picture)
-            .children(
-                d.about
-                    .clone()
-                    .map(|words| div().text_size(px(14.)).line_height(px(21.)).child(words)),
-            )
-            .when(!d.uses.is_empty(), |s| s.child(look::uses(&d.uses, cx)))
+            .children((d.about.as_ref()).map(|about| look::paragraphs(ABOUT, [about], cx)))
+            .when(!d.uses.is_empty(), |s| {
+                s.child(look::steps(USE, &d.uses, cx))
+            })
+            .when(!d.how.is_empty(), |s| {
+                s.child(look::paragraphs(HOW, &d.how, cx))
+            })
             .children(d.sections.iter().map(|s| look::section(s, cx)))
             .children(
                 (d.projects.as_ref()).map(|p| self.render_plugin_projects(pick, p, None, cx)),
@@ -1433,7 +1454,8 @@ impl Threadbear {
         )
     }
 
-    /// Where it's from and its version, then its folder and Remove, all quiet.
+    /// Where it's from and its version, then its folder, its repo and Remove,
+    /// all quiet.
     fn render_plugin_foot(&self, pick: &Pick, d: &Detail, cx: &mut Context<Self>) -> AnyElement {
         let from = match (&d.shared, &d.version) {
             (Some(shared), version) => listed::render_source(shared, version.as_ref(), cx),
@@ -1443,18 +1465,9 @@ impl Threadbear {
                 .into_any_element(),
             (None, None) => div().min_w_0().child(d.from.clone()).into_any_element(),
         };
-        let mut foot = h_flex()
-            .w_full()
-            .pt(px(6.))
-            .flex_wrap()
-            .justify_center()
-            .gap(px(12.))
-            .text_size(px(style::size::DETAIL))
-            .line_height(px(17.))
-            .text_color(style::secondary_text(cx))
-            .child(from);
+        let mut links = h_flex().flex_wrap().gap_x(px(16.)).gap_y(px(6.));
         if let Some(dir) = self.plugins_page.folder(pick) {
-            foot = foot.child(
+            links = links.child(
                 quiet_link("plugin-folder", FOLDER_TIP, false, cx)
                     .on_click(move |_, _, cx| {
                         crate::files::reveal(&dir, crate::open_gate::Origin::ThisMac, cx)
@@ -1462,10 +1475,24 @@ impl Threadbear {
                     .child("Open the folder"),
             );
         }
+        if let Some(at) = d.repo_at.clone() {
+            let tip = format!("Open {} in your browser", at.name);
+            links = links
+                .child(
+                    quiet_link("plugin-repo", tip, false, cx)
+                        .on_click(move |_, _, cx| crate::open_gate::open_web_page(&at.url, cx))
+                        .child("See it on GitHub"),
+                )
+                .child(
+                    quiet_link("plugin-ask", ASK_TIP, false, cx)
+                        .on_click(move |_, _, cx| crate::open_gate::open_web_page(&at.ask, cx))
+                        .child("Suggest a change"),
+                );
+        }
         if let (true, Pick::Installed(id)) = (d.removable, pick) {
             let (busy, spinning) = self.plugins_page.busy(pick, "remove");
             let id = id.clone();
-            foot = foot.child(
+            links = links.child(
                 quiet_link("plugin-remove", REMOVE_TIP, spinning, cx)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if !busy {
@@ -1475,7 +1502,21 @@ impl Threadbear {
                     .child("Remove"),
             );
         }
-        foot.into_any_element()
+        h_flex()
+            .w_full()
+            .pt(px(14.))
+            .flex_wrap()
+            .gap_x(px(16.))
+            .gap_y(px(6.))
+            .border_t_1()
+            .border_color(style::hairline(cx))
+            .text_size(px(style::size::DETAIL))
+            .line_height(px(17.))
+            .text_color(style::secondary_text(cx))
+            // It takes the room the links leave, or a line of its own.
+            .child(div().flex_1().min_w(px(180.)).child(from))
+            .child(links)
+            .into_any_element()
     }
 
     /// Where it's on, or will be: everywhere if it can be, else the projects
@@ -1670,6 +1711,7 @@ impl Threadbear {
             "listRevision": (state.applied == state.asked).then_some(state.applied),
             "groups": groups,
             "note": self.plugins_note(&list),
+            "picture": detail.as_ref().map(|(pick, d)| state.big_picture(pick, d.pictures.len())),
             "detail": detail.map(|(_, d)| detail_dump(&d)),
             "thread": thread,
             "sheet": sheet,
@@ -1778,8 +1820,11 @@ fn detail_dump(d: &Detail) -> Value {
         "problems": d.problems,
         "notes": d.notes,
         "about": d.about,
-        "uses": d.uses.iter().map(|u| u.text.as_str()).collect::<Vec<_>>(),
-        "sketch": d.sketch.as_ref().map(|s| json!({
+        "uses": d.uses,
+        "how": d.how,
+        "pictures": d.pictures.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+        "repo": d.repo_at.as_ref().map(|r| r.name.as_str()),
+        "sketch": d.sketch.as_ref().filter(|_| d.pictures.is_empty()).map(|s| json!({
             "buttons": s.buttons, "checks": s.checks,
             "panel": s.panel.as_ref().map(|p| json!({
                 "title": p.title, "summary": p.summary, "shows": p.shows,
@@ -1903,7 +1948,7 @@ fn blue_button(
 /// Underlined words at the foot, in the colour of what's round them.
 fn quiet_link(
     id: &'static str,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     spinning: bool,
     cx: &App,
 ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {

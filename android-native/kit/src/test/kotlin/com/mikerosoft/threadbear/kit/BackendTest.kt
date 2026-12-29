@@ -7,9 +7,12 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 
@@ -21,7 +24,7 @@ class FakeTransport : ConvexTransport {
     var actions: (String, Map<String, JsonElement>) -> String = { _, _ -> "null" }
     var subscriptions: (String, Map<String, JsonElement>) -> List<String> = { _, _ -> emptyList() }
     var subscriptionError: TransportError? = null
-    override val connected: StateFlow<Boolean> = MutableStateFlow(true)
+    override val connected = MutableStateFlow(true)
 
     override suspend fun query(name: String, args: Map<String, JsonElement>): String { calls += name to args; return queries(name, args) }
     override suspend fun mutation(name: String, args: Map<String, JsonElement>): String { calls += name to args; return mutations(name, args) }
@@ -48,6 +51,66 @@ class BackendTest {
         assertEquals(setOf("token", "threadId", "text"), t.calls[0].second.keys)
         b.send("t1", "yes", answers = listOf(AskAnswer("Merge?", "Merge")))
         assertEquals("""[{"action":"Merge?","answer":"Merge"}]""", t.calls.last().second["answers"].toString())
+    }
+
+    @Test fun aCommandWaitsOutABlipAndGoesOnce() = runTest {
+        val t = FakeTransport().apply { connected.value = false }
+        launch { assertEquals("cmd1", PhoneBackend(t, "x").update("t1", ThreadChange.Archive)) }
+        advanceTimeBy(12_000)
+        assertEquals(0, t.calls.size)
+        t.connected.value = true
+        advanceUntilIdle()
+        assertEquals(1, t.calls.size)
+    }
+
+    /** The client would keep it, and send it once it's back. */
+    @Test fun aCommandSaidToHaveFailedNeverGoes() = runTest {
+        val t = FakeTransport().apply { connected.value = false }
+        val b = PhoneBackend(t, "x")
+        val e = assertFailsWith<TransportError.Network> { b.update("t1", ThreadChange.Archive) }
+        assertEquals("The phone couldn't reach Threadbear's server. Try again.", e.message)
+        t.connected.value = true
+        advanceUntilIdle()
+        assertEquals(0, t.calls.size)
+        b.update("t1", ThreadChange.Archive)
+        assertEquals(1, t.calls.size, "tried again, it goes once")
+    }
+
+    /** A task saved again went twice, and a message taken back too late was. */
+    @Test fun everyChangeTheReaderMakesIsTheSame() = runTest {
+        val t = FakeTransport().apply { connected.value = false }
+        val b = PhoneBackend(t, "x")
+        val changes = listOf<suspend () -> Any?>(
+            { b.createTask("mac", NewTask("Fix it")) }, { b.updateTask("mac", "t", 1, listOf(TaskEdit.Priority("high"))) },
+            { b.setTaskState("mac", "t", 1, true) }, { b.commentTask("mac", "t", "Done") }, { b.cancel("cmd1") },
+            { b.setRunnerOrder(listOf("mac")) }, { b.setNotifications("token", NotifyMode.entries.first()) },
+            { b.setStarredModels(listOf("m")) }, { b.setUserPrefs(UserPrefsPatch(accent = "honey")) },
+        )
+        for (change in changes) assertFailsWith<TransportError.Network> { change() }
+        t.connected.value = true
+        advanceUntilIdle()
+        assertEquals(emptyList(), t.calls.map { it.first })
+    }
+
+    /** Back online, the app makes its connection afresh, and closes the one before. */
+    @Test fun aCommandWaitingAsTheConnectionsReplacedGoesOnTheNewOne() = runTest {
+        val old = FakeTransport().apply { connected.value = false }
+        val new = FakeTransport().apply { connected.value = false }
+        val current = MutableStateFlow<ConvexTransport?>(old)
+        val b = PhoneBackend(old, "x", current = current)
+        launch { b.update("t1", ThreadChange.Archive) }
+        advanceTimeBy(1_000)
+        current.value = new
+        runCurrent()
+        new.connected.value = true
+        advanceUntilIdle()
+        assertEquals(0 to 1, old.calls.size to new.calls.size)
+        // Made on the one before, it goes on the one there is.
+        b.update("t2", ThreadChange.Archive)
+        assertEquals(0 to 2, old.calls.size to new.calls.size)
+        // Unpaired: nowhere to go.
+        current.value = null
+        assertFailsWith<TransportError.Network> { b.update("t3", ThreadChange.Archive) }
     }
 
     /** Notes (backend API 79) are asked for only when the backend knows the argument. */

@@ -63,9 +63,13 @@ Then('the Usage chart is {string}', async function (this: ThreadbearWorld, title
 });
 
 When('I show the last {int} days on the Usage chart', async function (this: ThreadbearWorld, days: number) {
-  const range = ({ 7: 'week', 30: 'month', 90: 'quarter' } as Record<number, string>)[days];
-  assert.ok(range, `the chart's menu has 7, 30 and 90 days, not ${days}`);
+  const range = ({ 7: 'week', 30: 'month', 90: 'quarter', 365: 'year' } as Record<number, string>)[days];
+  assert.ok(range, `the chart's menu has 7, 30, 90 and 365 days, not ${days}`);
   await this.app.do({ cmd: 'usage', range });
+});
+
+When('I show all time on the Usage chart', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'usage', range: 'all' });
 });
 
 Then("the Usage chart's key names {string}", async function (this: ThreadbearWorld, names: string) {

@@ -85,7 +85,7 @@
  * outcomes per run. Verify with `step`; use these to reach deep states.
  *
  * Not modelled: the deploy's stepping stone (a refused call asked again,
- * runner/src/moves.ts:550-569: only delays), box runners, previews' content
+ * runner/src/moves.ts:550-569: only delays), previews' content
  * and bundle contents beyond which messages they hold, row-level rehome
  * accounting, other threads.
  *

@@ -1,7 +1,7 @@
 // The owner's cloud runner, and the threads waiting for it
 // (docs/protocol/cloud-start.md, docs/cloud-runner.md). A thread for Cloud is
 // held on this Mac while Cloud is set up, then while it starts there, with a
-// card on its composer, as the token card and the limit box have: one line
+// card on its composer, as the limit box has: one line
 // while Cloud's being set up, as that's done in a window of its own
 // (cloud_setup.rs), then what this thread needs (GitHub, or trying again).
 // What it says and its buttons are threadbear_core::cloud's; the calls they
@@ -35,10 +35,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use threadbear_core::cloud::{
-    self, Answer, Card, CardButton, CloudRunner, CloudState, Mark, Picks, Press,
+    self, Answer, Card, CardButton, CloudRunner, CloudState, Mark, Page, Picks, Press, Size,
 };
 use threadbear_core::inbox::ThreadSummary;
 
+/// Where another provider is asked for.
+const ISSUES: &str = "https://github.com/mikecann/threadbear/issues/new";
 /// How long the old thread stays up while the new one's transcript is read.
 const FOLLOW_WAIT: Duration = Duration::from_secs(4);
 /// How long it waits for the new one to be listed at all: the runner has it
@@ -127,6 +129,10 @@ impl Threadbear {
         self.cloud.answer = answer;
         let state = self.cloud.answer.state();
         // Who pays is asked again at the next sign-in.
+        // Another made after this one is asked how big, not told what it is.
+        if state.is_some_and(CloudState::is_ready) {
+            self.cloud.picks.page = Page::Where;
+        }
         if !state.is_some_and(|s| matches!(s.fly, cloud::Fly::Choose { .. })) {
             self.cloud.picks.org = None;
             self.cloud.picks.org_settled = false;
@@ -170,31 +176,31 @@ impl Threadbear {
     pub(crate) fn runs_on_machines(&self) -> Vec<threadbear_core::remote::RemoteRunner> {
         let cloud = self.cloud_runner_id();
         self.remote
-            .machines()
-            .into_iter()
-            .filter(|r| Some(r.id.as_str()) != cloud)
-            .collect()
-    }
-
-    /// Runs on's lines after the machines, as (id, name, note): each virtual
-    /// runner, then Cloud.
-    pub(crate) fn runs_on_services(&self) -> Vec<(String, String, Option<&'static str>)> {
-        let cloud = self.cloud.answer.state().map(|s| {
-            (
-                cloud::CLOUD.to_owned(),
-                cloud::NAME.to_owned(),
-                s.menu_note(),
-            )
-        });
-        self.remote
-            .services()
+            .runners
             .iter()
-            .map(|s| (s.id.clone(), s.name.clone(), None))
-            .chain(cloud)
+            .filter(|r| Some(r.id.as_str()) != cloud)
+            .cloned()
             .collect()
     }
 
-    /// The default runner and virtual runner, with the cloud runner's own id,
+    /// Runs on's line after the machines, as (id, name, note): Cloud, once
+    /// the runner offers it.
+    pub(crate) fn runs_on_services(&self) -> Vec<(String, String, Option<&'static str>)> {
+        self.cloud
+            .answer
+            .state()
+            .map(|s| {
+                (
+                    cloud::CLOUD.to_owned(),
+                    cloud::NAME.to_owned(),
+                    s.menu_note(),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// The default runner, or Cloud, with the cloud runner's own id,
     /// starred as a machine before Cloud was offered, read as Cloud.
     pub(crate) fn runs_on_default(&self) -> (Option<String>, Option<String>) {
         let kept = &self.new_thread.prefs.remembered;
@@ -230,6 +236,28 @@ impl Threadbear {
         }
     }
 
+    /// How big its machine is: one clicked.
+    pub(crate) fn pick_cloud_size(&mut self, size: Size, cx: &mut Context<Self>) {
+        if self.cloud.busy.is_none() {
+            self.cloud.picks.size = size;
+            cx.notify();
+        }
+    }
+
+    /// A new thread in this copy of Threadbear, with the words for adding
+    /// another provider after any already in the box, for the person to send.
+    fn start_provider_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(checkout) = self.own_checkout() else {
+            return;
+        };
+        self.close_cloud_setup(window, cx);
+        self.start_thread_about(self.cloud.picks.agent_brief(), window, cx);
+        self.choose_new_thread_runner(None, true, cx);
+        self.new_thread.picks.cwd = Some(checkout);
+        self.main_context_maybe_changed(cx);
+        cx.notify();
+    }
+
     /// Cloud picked in Runs on. Set up… opens the setup rather than ticking
     /// it, as a new thread goes on starting where it would until there's a
     /// Cloud being made.
@@ -256,6 +284,7 @@ impl Threadbear {
             Press::Remove(id) => return self.ask_to_delete_cloud(id, window, cx),
             Press::Show => return self.open_cloud_setup(thread.is_some(), window, cx),
             Press::Close => return self.close_cloud_setup(window, cx),
+            Press::StartAgent => return self.start_provider_thread(window, cx),
             Press::Start => {
                 self.close_cloud_setup(window, cx);
                 return self.choose_new_thread_service(cloud::CLOUD.to_owned(), true, cx);
@@ -289,14 +318,29 @@ impl Threadbear {
                 return cx.notify();
             }
             Press::Back => {
-                self.cloud.picks.org_settled = false;
+                self.cloud.picks.go_back();
                 self.cloud.error = None;
                 return cx.notify();
             }
+            Press::Go(page) => {
+                self.cloud.picks.page = *page;
+                self.cloud.error = None;
+                return cx.notify();
+            }
+            Press::OpenIssue => {
+                let (title, body) = self.cloud.picks.issue();
+                let escaped = crate::web_runtime::percent_encode;
+                let url = format!("{ISSUES}?title={}&body={}", escaped(&title), escaped(&body));
+                return crate::files::open_web(&url, cx);
+            }
             Press::Connect => ("cloudRunner.connect", json!({})),
             Press::Cancel => ("cloudRunner.cancel", json!({})),
-            Press::Create { org, share } => {
+            Press::Create { org, share, size } => {
                 let mut params = json!({ "orgId": org });
+                // Small is what a runner from before there was a choice makes.
+                if *size != Size::Small {
+                    params["size"] = json!(size.id());
+                }
                 if *share {
                     params["shareLogins"] = json!(true);
                 }
@@ -309,7 +353,7 @@ impl Threadbear {
             ),
             // One thread's, or the window's.
             Press::Here | Press::Retry | Press::GitHub => return,
-            Press::Show | Press::Close | Press::Start => return,
+            Press::Show | Press::Close | Press::Start | Press::StartAgent => return,
         };
         if self.cloud.busy.is_some() {
             return;
@@ -465,8 +509,11 @@ impl Threadbear {
         if matches!(self.cloud.answer, Answer::Asking) {
             return None;
         }
-        let listed = self.remote.machines();
-        let runner = listed.iter().find(|r| cloud::is_cloud_runner(&r.id))?;
+        let runner = self
+            .remote
+            .runners
+            .iter()
+            .find(|r| cloud::is_cloud_runner(&r.id))?;
         Some(CloudRunner {
             runner_id: runner.id.clone(),
             ..CloudRunner::default()

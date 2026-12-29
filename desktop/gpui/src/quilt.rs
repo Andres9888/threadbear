@@ -38,7 +38,7 @@ const NOTE_FOR: Duration = Duration::from_secs(6);
 pub(crate) struct QuiltState {
     /// The runner's answered since it connected, on or not.
     pub(crate) loaded: bool,
-    /// None if the runner has no quilt: a cloud box, or one from before it.
+    /// None if the runner has no quilt: one from before it.
     pub(crate) quilt: Option<Quilt>,
     view: Option<Entity<QuiltView>>,
     /// What had the keyboard before the quilt came up.

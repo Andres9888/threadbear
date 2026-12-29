@@ -56,27 +56,9 @@ export const ceilingPart = {
       const merged = turn?.mergedCeilings?.get(id);
       const held = own !== undefined && merged !== undefined ? lowerMode(ceilingMode(own), merged) : own ?? merged;
       if (held !== undefined && raises(mode, ceilingMode(held))) {
-        // A CLI may hold it till its turn ends (ACP has no way into a
-        // running turn), so "in a moment" can be many minutes: say when,
-        // and the way to raise it sooner (thread c3feb3f4, 16 Dec 2026).
-        const from = own !== undefined ? this.heldFrom(st, id) : undefined;
-        throw new RpcError(
-          ErrorCode.busy,
-          `This thread's agent hasn't read a message from ${from ? `"${from}"` : 'another thread'} yet, which has less access. It reads it at its next step or when its current turn ends, and you can raise its permissions then. To raise them sooner, stop the turn: it starts again on that message, and you can raise them once it has.`,
-        );
+        throw new RpcError(ErrorCode.busy, "This thread's agent hasn't started on a message from a thread with less access yet. It gets to it at its next step or when this turn ends, and you can raise its permissions then. To raise them sooner, stop the turn.");
       }
     }
-  },
-
-  // The title of the thread on this runner whose words are the message
-  // `id` in `st`'s running turn, if its line names one.
-  heldFrom(this: Runner, st: ThreadState, id: string): string | undefined {
-    const seq = st.rt.turn?.inputs?.get(id);
-    if (seq === undefined) return undefined;
-    const e = this.store.log(st.rec.id).read(seq, seq)[0];
-    const id8 = e?.type === 'user.message' ? senderPrefix(e.text) : undefined;
-    const hits = id8 ? [...this.threads.values()].filter((t) => !t.rt.deleted && t.rec.id.startsWith(id8)) : [];
-    return hits.length === 1 ? hits[0].rec.title : undefined;
   },
 
   // What a carry-on the runner sends by itself (the network or a login

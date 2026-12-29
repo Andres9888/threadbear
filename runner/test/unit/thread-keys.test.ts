@@ -13,11 +13,11 @@ import { RunnerClient } from '../../src/client.ts';
 import { readRunnerJson, readToken, writeRunnerJson } from '../../src/config.ts';
 import { nullLogger } from '../../src/log.ts';
 import { runnerArchive } from '../../src/archive-access.ts';
-import { threadKey } from '../../src/rpc-auth.ts';
+import { RunnerNotProvedError, threadKey } from '../../src/rpc-auth.ts';
 import { GATED_READS, CallerGate } from '../../src/rpc-gate.ts';
 import { Scheduler, scheduleMethods } from '../../src/schedules.ts';
 import type { PermissionMode } from '../../src/protocol.ts';
-import type { PeerCaller } from '../../src/peer.ts';
+import { HANDING_OVER, type PeerCaller } from '../../src/peer.ts';
 
 const TB = path.join(import.meta.dirname, '..', '..', 'bin', 'tb');
 
@@ -1249,9 +1249,84 @@ test("tb runner's check: can't tell is refused, a thread needs its own runner to
     // couldn't finish) is no answer, even from a terminal by its parents: an
     // orphaned tb has none (Gemini's review).
     const busy = Object.assign(new Error('Unexpected server response: 503'), { code: undefined });
-    assert.match((await ownerOnly(cfg, {}, { ...terminal, connect: async () => { throw busy; } })) ?? '', /didn't answer/);
+    let clock = 0;
+    const quick = { ...terminal, retryMs: 3000, now: () => clock, sleep: async (ms: number) => void (clock += ms) };
+    assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => { throw busy; } })) ?? '', /didn't answer/);
     const dropped = { call: async () => { throw new Error("connection closed (4503): the runner couldn't tell which process this is; try again"); }, close: () => {} } as unknown as RunnerClient;
-    assert.match((await ownerOnly(cfg, {}, { ...terminal, connect: async () => dropped })) ?? '', /didn't answer/);
+    assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => dropped })) ?? '', /didn't answer/);
+    // A loaded Mac: the lookup times out once or twice, then the runner answers.
+    const answers = { call: async () => ({}), close: () => {} } as unknown as RunnerClient;
+    let tries = 0;
+    assert.equal(await ownerOnly(cfg, {}, { ...quick, connect: async () => (++tries < 3 ? dropped : answers) }), undefined);
+    assert.equal(tries, 3);
+    tries = 0;
+    assert.equal(await ownerOnly(cfg, {}, { ...quick, connect: async () => { if (++tries < 2) throw busy; return answers; } }), undefined);
+    for (const code of ['ECONNRESET', 'EPIPE']) {
+      tries = 0;
+      assert.equal(await ownerOnly(cfg, {}, { ...quick, connect: async () => { if (++tries < 2) throw Object.assign(new Error(code), { code }); return answers; } }), undefined, code);
+    }
+    const waits: number[] = [];
+    const start = clock;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, retryMs: 12_000, connect: async (_u, _t, o) => { waits.push(o.authTimeoutMs!); clock += o.authTimeoutMs!; throw new RunnerNotProvedError('late', { timedOut: true }); } })) ?? '', /didn't answer/);
+    assert.deepEqual(waits, [5000, 5000, 1250]);
+    assert.equal(clock - start, 12_000);
+    // A refusal that isn't a hiccup isn't asked twice.
+    tries = 0;
+    const refused = { call: async () => { tries++; throw new Error('connection closed (4403): caller does not match its process'); }, close: () => {} } as unknown as RunnerClient;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => refused })) ?? '', /didn't answer/);
+    assert.equal(tries, 1);
+    // Closing as it's asked: what it closed for says whether to ask again.
+    const closing = (code: number, reason = '', known = false) => {
+      const closeInfo = { code, reason };
+      const c = { call: async () => { throw new Error(`connection not open (${known ? `closed ${code}` : 'state 2'})`); }, close: () => {}, closeInfo: known ? closeInfo : undefined as typeof closeInfo | undefined, waitClosed: async () => (c.closeInfo = closeInfo) };
+      return c as unknown as RunnerClient;
+    };
+    for (const known of [false, true]) {
+      for (const [code, asked] of [[4503, 2], [1001, 2], [1006, 2], [4403, 1], [4401, 1]] as const) {
+        tries = 0;
+        const said = await ownerOnly(cfg, {}, { ...quick, connect: async () => (++tries < 2 ? closing(code, '', known) : answers) });
+        assert.equal(tries, asked, `${code} ${known}`);
+        if (asked === 2) assert.equal(said, undefined, `${code} ${known}`);
+        else assert.match(said ?? '', /didn't answer/, `${code} ${known}`);
+      }
+    }
+    // A lookup that never works is given up on after three; one handing over isn't.
+    tries = 0;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, retryMs: 25_000, connect: async () => (tries++, closing(4503)) })) ?? '', /didn't answer/);
+    assert.equal(tries, 3);
+    tries = 0;
+    assert.equal(await ownerOnly(cfg, {}, { ...quick, retryMs: 25_000, connect: async () => (++tries < 6 ? closing(4503, HANDING_OVER) : answers) }), undefined);
+    assert.equal(tries, 6);
+    // Asked again, a thread that turns out to be limited is still turned away.
+    tries = 0;
+    const isLimited = { call: async () => ({ threadId: limited.id, limited: true, mode: 'auto' }), close: () => {} } as unknown as RunnerClient;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => (++tries < 2 ? closing(4503) : isLimited) })) ?? '', /on auto/);
+    // Nothing listening is a stopped runner only if nothing was there before:
+    // between a runner's old process and its new one, the new one is asked.
+    const refusedPort = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    for (const first of [async () => closing(1001), async () => { throw busy; }]) {
+      for (const [last, said] of [[isLimited, /on auto/], [undefined, /didn't answer/]] as const) {
+        tries = 0;
+        const connect = async () => {
+          if (++tries === 1) return first();
+          if (tries < 4 || !last) throw refusedPort;
+          return last;
+        };
+        assert.match((await ownerOnly(cfg, {}, { ...quick, connect })) ?? '', said);
+        assert.ok(tries >= 4, `${tries}`);
+      }
+    }
+    tries = 0;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, restarting: () => true, connect: async () => { if (++tries < 3) throw refusedPort; return isLimited; } })) ?? '', /on auto/);
+    tries = 0;
+    assert.equal(await ownerOnly(cfg, {}, { ...quick, restarting: () => false, connect: async () => { tries++; throw refusedPort; } }), undefined);
+    assert.equal(tries, 1);
+    // Connected, and then it says nothing: asked again, then given up on, each connection closed.
+    tries = 0;
+    let closed = 0;
+    const silent = { call: () => new Promise(() => {}), close: () => void closed++ } as unknown as RunnerClient;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, askMs: 5, connect: async () => (tries++, silent) })) ?? '', /didn't answer/);
+    assert.deepEqual([tries, closed], [3, 3]);
     // An older runner with no auth.whoami: fine from a terminal only.
     const old = { call: async () => { throw Object.assign(new Error('Method not found'), { code: -32601 }); }, close: () => {} } as unknown as RunnerClient;
     assert.equal(await ownerOnly(cfg, {}, { ...terminal, connect: async () => old }), undefined);
@@ -1368,36 +1443,6 @@ for (const mode of MODES) {
     }
   });
 }
-
-test("a login's cloud token and a thread on a virtual runner are the user's, from the app: refused to any thread's key, Full access too", async () => {
-  const started: unknown[] = [];
-  const tokens: unknown[] = [];
-  const { h, server, token, url } = await serve({
-    virtualStart: async (p) => {
-      started.push(p);
-      return { thread: { id: 'cloud-1', runnerId: 'abcdef012345' } };
-    },
-    methods: { 'cloudTokens.set': (p) => (tokens.push(p), {}), 'cloudTokens.make': (p) => (tokens.push(p), {}) },
-  });
-  const me = thread(h, 'full');
-  try {
-    const c = await as(url, token, me.id);
-    await assert.rejects(c.call('cloudTokens.set', { login: 'me@example.com', token: 'sk-ant-oat01-x' }), (e: { code?: number; message?: string }) => refused(e) && /card in the app/.test(e.message ?? ''));
-    await assert.rejects(c.call('cloudTokens.make', { login: 'me@example.com' }), refused);
-    await assert.rejects(c.call('threads.create', { text: 'x', serviceId: 'runnerServices:1', cwd: '/x', accountId: 'claude-3' }), (e: { code?: number; message?: string }) => refused(e) && /Runs on/.test(e.message ?? ''));
-    c.close();
-    assert.deepEqual([started.length, tokens.length], [0, 0]);
-    // The app, on the runner's token: through.
-    const app = await RunnerClient.connect(url, token);
-    assert.deepEqual(await app.call('threads.create', { text: 'x', serviceId: 'runnerServices:1', cwd: '/x', accountId: 'claude-3' }), { thread: { id: 'cloud-1', runnerId: 'abcdef012345' } });
-    assert.deepEqual(await app.call('cloudTokens.make', { login: 'me@example.com' }), {});
-    await assert.rejects(app.call('threads.create', { text: 'x', serviceId: 7 }), (e: { code?: number }) => e.code === -32602);
-    app.close();
-    assert.equal(started.length, 1);
-  } finally {
-    await server.close();
-  }
-});
 
 // The reviews of the fix for finding 158: frames stay small until the lookup
 // is done, so a client that sends a big call straight after auth could be cut

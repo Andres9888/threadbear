@@ -1,6 +1,5 @@
 package com.mikerosoft.threadbear.kit
 
-import java.text.Normalizer
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -14,11 +13,12 @@ import kotlinx.coroutines.launch
  * What a search found, under the same headings as the inbox (ThreadSearch
  * in Inbox.swift), the put-away threads too. `found` is what phone:search
  * found: archived threads past the den's newest 100, and any by a word said in
- * a message (backend API 74). Convex matched them, so they needn't match here.
- * One the phone has is shown as the phone has it; the rest go under the
- * heading their own state gives, archived ones after those the phone has,
- * but not those `without` names ([FoundThreads.without]). `back` are those woken or brought
- * back from here: gone from the put-away lists at once, still found for the one they join.
+ * a message (backend API 74). One the phone has is shown as the phone has it.
+ * One that matches by name goes under the heading its own state gives,
+ * archived ones after those the phone has, but not those `without` names
+ * ([FoundThreads.without]); the rest go [inside], so the answer coming in
+ * moves nothing above it. `back` are those woken or brought back from here:
+ * gone from the put-away lists at once, still found for the one they join.
  */
 data class ThreadSearch(
     val starred: List<PhoneThread> = emptyList(),
@@ -27,8 +27,21 @@ data class ThreadSearch(
     /** The scheduled threads and the snoozed ones, as the Hibernating heading has them. */
     val hibernating: List<PhoneThread> = emptyList(),
     val archived: List<PhoneThread> = emptyList(),
+    /**
+     * "Inside threads", the last heading: those found that don't match by
+     * name. First those whose line has every word searched for, as the search
+     * also finds a message with only one of them and can put it higher; then
+     * the other lines. Ones with no [hits] go last: the search doesn't say why
+     * it found them (an older backend, or a name with only some of the words).
+     * With several words and a line that has them all, those are left out:
+     * "tandem export captions" had 28 of them under 12 lines. Within each the
+     * answer's order is kept, whatever happens in the threads.
+     */
+    val inside: List<PhoneThread> = emptyList(),
+    /** The answer's, by thread: a row the phone has itself carries none. */
+    val hits: Map<String, SearchHit> = emptyMap(),
 ) {
-    val isEmpty get() = starred.isEmpty() && inbox.isEmpty() && running.isEmpty() && hibernating.isEmpty() && archived.isEmpty()
+    val isEmpty get() = listOf(starred, inbox, running, hibernating, archived, inside).all { it.isEmpty() }
 
     companion object {
         fun of(
@@ -44,9 +57,9 @@ data class ThreadSearch(
         ): ThreadSearch {
             val putAway = hibernating.filter { it.threadId !in back }
             val den = archived.filter { it.threadId !in back }
-            val q = fold(query.trim())
-            val foundIds = found.mapTo(HashSet()) { it.threadId }
-            val had = (sections.starred + sections.inbox + sections.running + sections.scheduled + putAway + den).mapTo(HashSet()) { it.threadId }
+            val search = SearchWords(query)
+            val here = sections.starred + sections.inbox + sections.running + sections.scheduled + putAway + den
+            val had = here.mapTo(HashSet()) { it.threadId }
             val (gone, live) = found.filter { it.threadId !in had && it.threadId !in without }.partition { it.archivedAt != null || it.waitState == WaitState.ARCHIVED }
             // Without the snoozed ones, which build leaves to the Hibernating list.
             val more = InboxSections.build(live, now, wakes)
@@ -54,33 +67,27 @@ data class ThreadSearch(
             // A thread can sit in two lists for a moment while the runner moves
             // it (snoozed but not yet out of the inbox view): show it once.
             val seen = HashSet<String>()
-            fun keep(threads: List<PhoneThread>) = threads.filter { (it.threadId in foundIds || matchesFolded(it, q)) && seen.add(it.threadId) }
+            fun keep(threads: List<PhoneThread>) = threads.filter { search.matches(it) && seen.add(it.threadId) }
             val starred = keep(sections.starred + more.starred)
             val inbox = keep(sections.inbox + more.inbox)
             val running = keep(sections.running + more.running)
             val asleep = InboxSections.hibernating(keep(sections.scheduled + more.scheduled), keep(putAway + asleepToo), wakes)
-            return ThreadSearch(starred, inbox, running, asleep, keep(den + gone))
+            val put = keep(den + gone)
+            val hits = found.mapNotNull { t -> t.hit?.let { t.threadId to it } }.toMap()
+            // The phone's own row first.
+            val rows = (here + live + gone).filter { it.threadId !in seen }.asReversed().associateBy { it.threadId }
+            return ThreadSearch(starred, inbox, running, asleep, put, inside(found.mapNotNull { rows[it.threadId] }.distinct(), hits, search.words), hits)
         }
 
-        /**
-         * Part of the title or the last reply, as on the Mac, the librarian's
-         * search words, or the project or folder, which on the phone's narrow
-         * rows is often all you can remember a thread by. Case and accents
-         * don't matter.
-         */
-        fun matches(thread: PhoneThread, query: String) = matchesFolded(thread, fold(query.trim()))
-
-        private fun matchesFolded(thread: PhoneThread, q: String) =
-            listOf(thread.title, thread.preview, thread.placeText, thread.keywords ?: "").any { fold(it).contains(q) }
-
-        private val marks = Regex("\\p{M}+")
-
-        /** Lower case with the accents off, so "séttings" finds "Settings". */
-        private fun fold(text: String) = marks.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "").lowercase()
+        private fun inside(found: List<PhoneThread>, hits: Map<String, SearchHit>, words: List<String>): List<PhoneThread> {
+            val (said, unsaid) = found.partition { it.threadId in hits }
+            val (every, some) = said.partition { SearchWords.has(hits.getValue(it.threadId).line, words) }
+            return every + some + if (every.isNotEmpty() && words.size > 1) emptyList() else unsaid
+        }
     }
 }
 
-/** Why the search has no answer from Convex, in the words the website uses too. */
+/** Why the search has no answer from Convex, in the words the website uses too. Offline, it goes by itself once there's a connection. */
 enum class SearchTrouble(val words: String) {
     OFFLINE("Offline, so older messages weren't searched"),
     FAILED("Couldn't search older messages"),
@@ -228,6 +235,13 @@ class ThreadAsk(
             if (early) waitFor(setOf(id))
         }
         say()
+    }
+
+    /** Try again, where it says it couldn't. */
+    fun retry() {
+        if (!broken) return
+        timer?.cancel(); timer = null
+        look()
     }
 
     /** Whether there's a connection. Nothing is sent without one, and what's still wanted goes once it's back. */

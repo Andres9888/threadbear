@@ -173,7 +173,9 @@ enum PhotoChip {
     /// A message's words with its `[Picture N]`, `[Video N]`, Notion cards and
     /// backticked local video file paths drawn as chips.
     /// `prs`: what's known of the pull requests in it, by their addresses.
-    static func text(_ message: String, font: UIFont, traits: UITraitCollection, prs: [String: PRFact] = [:]) -> Text {
+    /// `found`: the words searched for, to mark.
+    static func text(_ message: String, font: UIFont, traits: UITraitCollection, prs: [String: PRFact] = [:], found: SearchWords? = nil) -> Text {
+        let marked = { (words: String) in Text(words, marking: found) }
         let pieces = InlinePictures.pieces(message)
         let hasMedia = pieces.contains {
             switch $0 {
@@ -182,7 +184,7 @@ enum PhotoChip {
             }
         }
         let allChips = findInlineChips(in: message)
-        guard hasMedia || !allChips.isEmpty else { return Text(verbatim: message) }
+        guard hasMedia || !allChips.isEmpty else { return marked(message) }
         let metrics = Metrics(font: font)
         var out = Text(verbatim: "")
         for piece in pieces {
@@ -196,10 +198,10 @@ enum PhotoChip {
                         ?? cardImage(title: item.title, symbolName: item.symbol, metrics: metrics, traits: traits)
                     let chip = Text(Image(uiImage: image))
                         .baselineOffset(metrics.baselineOffset)
-                    out = Text("\(out)\(Text(verbatim: before))\(chip)")
+                    out = Text("\(out)\(marked(before))\(chip)")
                     last = NSMaxRange(item.range)
                 }
-                out = Text("\(out)\(Text(verbatim: ns.substring(from: last)))")
+                out = Text("\(out)\(marked(ns.substring(from: last)))")
             case .picture(let number):
                 let chip = Text(Image(uiImage: image(number: number, isVideo: false, thumbnail: nil, metrics: metrics, traits: traits)))
                     .baselineOffset(metrics.baselineOffset)

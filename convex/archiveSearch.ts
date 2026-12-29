@@ -75,7 +75,7 @@ const MOST_LIVE_ALL = 2000;
 const MOST_MOVED = OLDER_LIMITS.threads;
 // More computers than anyone has.
 const MOST_RUNNERS = 50;
-// Rows of keys, and of runners that aren't boxes, looked at, revoked ones too: a few dozen at the very most. More of either is said.
+// Rows of keys, and of runners, looked at, revoked ones too: a few dozen at the very most. More of either is said.
 const MOST_KEYS = 500;
 const MOST_EXCLUDED = 100;
 
@@ -250,7 +250,7 @@ export const searchEnd = internalMutation({
 // Every runner with anything of the archive here: a segment, a word of its
 // own, a mark of text, or a thread that moved to it (one read each); and the
 // other active ones, which have `nothing` of it: with a key that works, or on
-// the owner's. Not a box. `names`: as their keys have them. `others`: there
+// the owner's. `names`: as their keys have them. `others`: there
 // are more than one search asks.
 async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]; nothing: Set<string>; names: Map<string, string>; others: boolean }> {
   const ids = new Set<string>();
@@ -273,7 +273,7 @@ async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]
   const revoked = new Set<string>();
   // A row a key: a few, and those revoked.
   const keys = await ctx.db.query('runnerKeys').take(MOST_KEYS + 1);
-  const runners = await ctx.db.query('runners').withIndex('by_box', (q) => q.eq('box', undefined)).take(MOST_KEYS + 1);
+  const runners = await ctx.db.query('runners').take(MOST_KEYS + 1);
   for (const k of keys) {
     if (k.revokedAt !== undefined) revoked.add(k.runnerId);
     else {
@@ -281,8 +281,7 @@ async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]
       names.set(k.runnerId, k.name);
     }
   }
-  // A box's from before `box` was put on them has its row in `boxes`.
-  for (const r of runners) if (!ids.has(r.runnerId) && !revoked.has(r.runnerId) && !(await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', r.runnerId)).first())) ids.add(r.runnerId);
+  for (const r of runners) if (!ids.has(r.runnerId) && !revoked.has(r.runnerId)) ids.add(r.runnerId);
   if (but !== undefined) ids.delete(but);
   // Those with something here first: more than are asked is said.
   const list = [...ids].sort((a, b) => Number(held.has(b)) - Number(held.has(a)) || (a < b ? -1 : 1));

@@ -698,15 +698,12 @@ test("a thread outside content holds back is refused in Convex too, by its runne
   }
 });
 
-test("every active computer is named, one that never sent anything too; not a box, nor one whose key was revoked", async (t) => {
+test("every active computer is named, one that never sent anything too; not one whose key was revoked", async (t) => {
   const s = await setup(t);
   await simple(s);
   const add = (runnerId: string, more: Record<string, unknown> = {}) => s.b.ctx.db.insert('runners', { runnerId, name: runnerId, version: '1', lastSeenAt: 1, startedAt: new Date().toISOString(), draining: false, threadCount: 0, ...more });
   const key = (runnerId: string, name: string, more: Record<string, unknown> = {}) => s.b.ctx.db.insert('runnerKeys', { runnerId, keyHash: runnerId, name, createdAt: 1, ...more });
   await add('owners');
-  await add('box', { box: { serviceId: 'x' } });
-  await add('oldbox');
-  await s.b.ctx.db.insert('boxes', { runnerId: 'oldbox', threadId: 'b', boxState: { kind: 'gone' } });
   await add('revoked');
   await key('revoked', 'Revoked', { revokedAt: 1 });
   await add('again');
@@ -753,27 +750,17 @@ test("a thread that has moved is found by the computer it's on, and not at all b
   assert.ok((await s.search('apple', { runnerId: STUDIO })).hits.some((h) => h.threadId === T && h.runnerId === STUDIO));
 });
 
-test("however many boxes there have been, a computer after them is named; more rows than are looked at is said", async (t) => {
+test("with more computers than are looked at, that there are more is said", async (t) => {
   const s = await setup(t);
   await simple(s);
-  const add = (runnerId: string, more: Record<string, unknown> = {}) => s.b.ctx.db.insert('runners', { runnerId, name: runnerId, version: '1', lastSeenAt: 1, startedAt: 'x', draining: false, threadCount: 0, ...more });
-  for (let i = 0; i < 600; i++) await add(`box${i}`, { box: { serviceId: 'x' } });
+  const add = (runnerId: string) => s.b.ctx.db.insert('runners', { runnerId, name: runnerId, version: '1', lastSeenAt: 1, startedAt: 'x', draining: false, threadCount: 0 });
   await add('newmac');
   const others = async () => (await call(s.b.ctx, archive.others, { key: OWNER, runnerId: STUDIO })) as { computers: { name: string }[]; more?: true };
   const got = await others();
   assert.ok(got.computers.some((c) => c.name === 'newmac') && !got.more);
   const a = await agents(s, 'apple');
   assert.ok(a.computers.some((c) => c.name === 'newmac') && !a.others);
-  // Boxes are never read; one from before their rows said so isn't named.
-  for (let i = 0; i < 4500; i++) await add(`more${i}`, { box: { serviceId: 'x' } });
-  await add('oldbox');
-  await s.b.ctx.db.insert('boxes', { runnerId: 'oldbox', threadId: 'b', boxState: { kind: 'gone' } });
-  assert.deepEqual(await others(), got);
-  // So many of those that the computers after them aren't got to.
-  for (let i = 0; i < 500; i++) {
-    await add(`older${i}`);
-    await s.b.ctx.db.insert('boxes', { runnerId: `older${i}`, threadId: 'b', boxState: { kind: 'gone' } });
-  }
+  for (let i = 0; i < 500; i++) await add(`older${i}`);
   assert.equal((await others()).more, true);
   assert.equal((await agents(s, 'apple')).others, true);
 });

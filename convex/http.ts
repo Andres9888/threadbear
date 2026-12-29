@@ -9,7 +9,6 @@ import { MAX_RUNNER_UPLOAD_BYTES } from './sync';
 import { PHONE_UPLOADS } from './phone';
 import { takeUpload } from './uploads';
 import { safeDecode, withCard } from './shareCard';
-import { promoteRoute } from './boxImage';
 import { capture, TASK_CAPTURE_PATH } from './taskCapture';
 import { cappedJson } from './httpJson';
 import { readPreviewText } from './livePagePreview';
@@ -448,10 +447,6 @@ http.route({
   }),
 });
 
-// The box-image workflow promoting the image a new box boots, with a GitHub
-// Actions OIDC token (boxImage.ts says what it checks).
-http.route({ path: '/box-image/promote', method: 'POST', handler: promoteRoute });
-
 // The upload routes below take their one-use ticket the same way
 // (uploads.ts takeUpload): claimed before the body is read, the body read
 // no further than the cap, and a file the finish doesn't keep deleted.
@@ -471,7 +466,7 @@ http.route({
 });
 
 // The archive's text files (archive:textUploadUrl hands out this URL with a
-// one-use ticket, to any key but a box's): stored here, recorded and counted
+// one-use ticket): stored here, recorded and counted
 // at their real size against the archive's own allowance and cap, never the
 // pictures' (archiveFiles.ts), and deleted after a day if no row names them.
 // 429: at the cap or over the allowance, try again later.

@@ -42,6 +42,41 @@ class MessageHistoryTest {
         assertEquals(26, h.nextBefore)
     }
 
+    /**
+     * Someone reading at the top of what they've loaded keeps it when a gap
+     * is filled, however much slid off the live page before that: the rows
+     * between get room of their own (Neon's review: 2,049 put in as if they'd
+     * slid off let go of the 49 being read).
+     */
+    @Test fun aGapFilledLetsGoOfNothingHeld() {
+        val h = MessageHistory()
+        h.takeLive(page(1..50, hasMore = false))
+        for (to in 100..1950 step 50) h.takeLive(page(to - 49..to, hasMore = true))
+        assertTrue(h.takeJoined(page(1851..3849, hasMore = true), page(3850..3929, hasMore = true)))
+        assertEquals((1..3929).toList(), h.messages.map { it.seq })
+        h.takeLive(page(3851..3930, hasMore = true))
+        assertEquals(1, h.firstSeq)
+        assertFalse(h.takeJoined(page(3931..40_000, hasMore = true), page(40_001..40_080, hasMore = true)), "more than a phone holds")
+        assertEquals((1..3930).toList(), h.messages.map { it.seq })
+    }
+
+    /** The live page only knows about the rows before itself: once its first ones slide off, they're the start. */
+    @Test fun noLoadEarlierOnAThreadHeldFromItsStart() {
+        val h = MessageHistory()
+        h.takeLive(page(1..80, hasMore = false))
+        h.takeLive(page(3..82, hasMore = true))
+        assertFalse(h.hasMore)
+        h.takeJoined(page(83..199, hasMore = true), page(200..279, hasMore = true))
+        assertFalse(h.hasMore)
+        // One right after what's held leaves nothing out.
+        assertFalse(h.leavesGap(page(280..359, hasMore = true)))
+        // From further on, there's more.
+        val late = MessageHistory()
+        late.takeLive(page(21..100, hasMore = true))
+        late.takeLive(page(23..102, hasMore = true))
+        assertEquals(21, late.nextBefore)
+    }
+
     /** Going back is never cut off by the cap: what you load is room on top of it. */
     @Test fun chunksGoAboveTheLivePageUntilTheStart() {
         val h = MessageHistory()

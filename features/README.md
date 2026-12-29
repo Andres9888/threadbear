@@ -42,6 +42,9 @@ code, and make it fail first when you can.
   thread (`support/long-thread.ts`), for what only shows on more than a page
   of events. `@remote-threads` turns on the mock's other-Mac threads
   (`mini_*`), which it leaves out otherwise.
+- `@said` turns the thread search experiment on in the mock, which looks in its
+  own demo threads for what was said; `@slow-said` makes it 2.5 s late with it, and
+  `@said-off` starts it off, to switch on in Settings.
 - `@slow-pages` makes the mock 0.7 s late with each page of a thread's events,
   to leave a thread while its older ones are still coming in.
 - `@browserbear` gives the app a stand-in BrowserBear (`support/browserbear.ts`):

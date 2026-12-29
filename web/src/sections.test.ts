@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { archived, archiveShown, build, clampWidth, hibernating, isFiltering, isSnoozed, matches, neighbour, NO_FILTER, passes, placeChoices, placeFound, readFolded, readOrder, readWidth, SECTIONS, shows, showsWorking, SIDEBAR_DEFAULT, SIDEBAR_MIN, urgency, wakeLine, wakesOf, type ThreadRow } from './sections.ts';
+import { archived, archiveShown, build, clampWidth, hibernating, insideThreads, isFiltering, isSnoozed, matches, neighbour, NO_FILTER, passes, placeChoices, placeFound, readFolded, readOrder, readSearch, readWidth, SECTIONS, shows, showsWorking, SIDEBAR_DEFAULT, SIDEBAR_MIN, titleSpans, urgency, wakeLine, wakesOf, type ThreadRow } from './sections.ts';
 
 const NOW = Date.parse('2026-11-05T10:00:00Z');
 let n = 0;
@@ -173,22 +173,57 @@ test('archived threads go most recently archived first', () => {
 
 test('search looks in the title, last reply and place, ignoring case and accents', () => {
   const r = row({ title: 'Fix the Café menu', preview: 'Landed the change', projects: [{ id: 'p', title: 'Lets Build It' }] });
-  assert.ok(matches(r, 'cafe'));
-  assert.ok(matches(r, '  LANDED '));
-  assert.ok(matches(r, 'build'));
-  assert.ok(matches(r, ''));
-  assert.ok(!matches(r, 'acme'), 'a thread in a project is known by the project, not its folder');
-  assert.ok(matches(row({ cwd: '/Users/me/dev/acme/' }), 'acme'));
-  assert.ok(!matches(r, 'nothing like it'));
-  assert.ok(matches(row({ title: 'Wisdom tooth', keywords: 'dentist appointment' }), 'dentist'), "the librarian's words");
+  assert.ok(matches(r, readSearch('cafe')));
+  assert.ok(matches(r, readSearch('  LANDED ')));
+  assert.ok(matches(r, readSearch('build')));
+  assert.ok(matches(r, readSearch('')));
+  assert.ok(!matches(r, readSearch('acme')), 'a thread in a project is known by the project, not its folder');
+  assert.ok(matches(row({ cwd: '/Users/me/dev/acme/' }), readSearch('acme')));
+  assert.ok(!matches(r, readSearch('nothing like it')));
+  assert.ok(matches(row({ title: 'Wisdom tooth', keywords: 'dentist appointment' }), readSearch('dentist')), "the librarian's words");
+  assert.ok(matches(r, readSearch('menu the caf')), 'its words in any order, the last as a beginning, as the backend finds one by name');
+  assert.ok(!matches(r, readSearch('men the cafe')), 'only the last');
+  assert.ok(matches(r, readSearch('menu!')), 'its one word, whatever is beside it');
 });
 
-test('one the search found by a word in a message is drawn, if the filter lets it', () => {
-  const said = row({ title: 'Friday' });
-  const found = new Set([said.threadId]);
-  assert.ok(!shows(said, 'dentist', NO_FILTER));
-  assert.ok(shows(said, 'dentist', NO_FILTER, undefined, found));
-  assert.ok(!shows(said, 'dentist', { show: 'unread' }, undefined, found));
+test('found by what was said: under Inside threads, never a second time or in place of a name', () => {
+  const named = row({ title: 'Call the dentist' });
+  const friday = row({ title: 'Friday' });
+  const tooth = row({ title: 'Tooth', unread: true });
+  const oldGone = row({ title: 'Week off', archivedAt: '2026-01-01T00:00:00Z' });
+  const some = row({ title: 'Some of it' });
+  const hits = new Map([oldGone, named, friday, tooth].map((r) => [r.threadId, { line: 'the dentist' }]));
+  // The answer's own copy of a listed thread is from when it was asked.
+  const rows = [named, friday, { ...tooth, title: 'Tooth, renamed' }, some, { ...tooth }, oldGone];
+  const inside = (f: Parameters<typeof shows>[2], selected?: string) => insideThreads(ids([some, oldGone, named, tooth, row(), friday]), [rows.slice(0, 3), undefined, rows.slice(3)], hits, readSearch('dentist'), f, selected);
+  assert.deepEqual(inside(NO_FILTER).map((r) => r.title), ['Week off', 'Tooth, renamed', 'Friday', 'Some of it'], 'best match first, those without a line last, one no longer here not at all');
+  assert.deepEqual(ids(inside({ show: 'unread' })), [tooth.threadId]);
+  assert.deepEqual(ids(inside({ show: 'unread' }, friday.threadId)), ids([tooth, friday]), 'the open one stays, as in the other sections');
+  // Nothing found adds a row to the sections above.
+  assert.deepEqual(ids(rows.filter((r) => shows(r, readSearch('dentist'), NO_FILTER))), [named.threadId]);
+});
+
+test('those with every word searched for come first, and leave out those with no line', () => {
+  const [a, b, c, d, e] = [row(), row(), row(), row(), row()];
+  const lines = { [a.threadId]: 'a fix', [c.threadId]: 'Retry the upload, to fix it', [d.threadId]: 'retry it', [e.threadId]: 'fix: upload retrying' };
+  const inside = (q: string, said: string[]) => ids(insideThreads(ids([a, b, c, d, e]), [[a, b, c, d, e]], new Map(said.map((id) => [id, { line: lines[id]! }])), readSearch(q), NO_FILTER));
+  assert.deepEqual(inside('Fix upload retry', Object.keys(lines)), ids([c, e, a, d]), 'each as the search had them');
+  // A half-remembered name is still found, last.
+  assert.deepEqual(inside('Fix upload retry', ids([a, d])), ids([a, d, b, c, e]), 'no line has every word');
+  assert.deepEqual(inside('Fix upload retry', []), ids([a, b, c, d, e]), 'an older backend gives no lines');
+  assert.deepEqual(inside('fix', ids([a, c])), ids([a, c, b, d, e]), 'one word: every line has it, so that says nothing');
+});
+
+test('a title is marked where the search found it', () => {
+  const marked = (title: string, q: string) => titleSpans(title, readSearch(q)).map(([a, b]) => title.slice(a, b));
+  assert.deepEqual(marked('Draw the Lighthouse icon', 'light'), ['Light']);
+  assert.deepEqual(marked('Draw the lighthouse icon', 'house ic'), ['house ic'], 'any part of it, as the row is found');
+  assert.deepEqual(marked('🌊 Le Café, le cafe\u0301', 'cafe'), ['Café', 'cafe\u0301']);
+  assert.deepEqual(marked('Icon for the lighthouse', 'lighthouse icon'), ['Icon', 'lighthouse'], 'or its words apart');
+  assert.deepEqual(marked('Fix the Café menu', 'menu cafe'), ['Café', 'menu'], 'with their accents');
+  assert.deepEqual(marked('Fix the cafe\u0301 menu', 'menu caf'), ['cafe\u0301', 'menu']);
+  assert.deepEqual(marked('Friday', 'dentist'), []);
+  assert.deepEqual(marked('Friday', ''), []);
 });
 
 test('what the search found goes where its own state puts it, and a loaded thread only once', () => {
@@ -240,10 +275,10 @@ test('a thread put away never needs Mike or counts as unread', () => {
 
 test('the open thread stays under a status filter, but not a search or another place', () => {
   const read = row({ title: 'Read now', projects: [{ id: 'p', title: 'Lantern' }] });
-  assert.ok(!shows(read, '', { show: 'unread' }));
-  assert.ok(shows(read, '', { show: 'unread' }, read.threadId));
-  assert.ok(!shows(read, 'something else', { show: 'unread' }, read.threadId));
-  assert.ok(!shows(read, '', { show: 'all', place: ACME }, read.threadId));
+  assert.ok(!shows(read, readSearch(''), { show: 'unread' }));
+  assert.ok(shows(read, readSearch(''), { show: 'unread' }, read.threadId));
+  assert.ok(!shows(read, readSearch('something else'), { show: 'unread' }, read.threadId));
+  assert.ok(!shows(read, readSearch(''), { show: 'all', place: ACME }, read.threadId));
 });
 
 test('place choices count each thread once, most threads first', () => {

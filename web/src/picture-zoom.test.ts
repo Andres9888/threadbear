@@ -3,7 +3,7 @@
 // pane zooms as the desktop viewer does.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FITTED, MAX_ZOOM, STEP, actual, fitted, isZoomed, most, panBy, percent, place, step, toggleAt, zoomAt, zoomsInPane, type Space } from './picture-zoom.ts';
+import { FITTED, MAX_ZOOM, STEP, actual, fitted, isPageZoomed, isZoomed, most, panBy, percent, place, step, toggleAt, zoomAt, zoomsInPane, type Space } from './picture-zoom.ts';
 
 /** A 2000 x 1000 picture in a 500 x 500 space: fitted 500 x 250. */
 const big: Space = { natural: { w: 2000, h: 1000 }, view: { w: 500, h: 500 }, upscale: false };
@@ -71,4 +71,12 @@ test('a page zooms in the review pane, live or still; clips and sounds do not (1
   assert.equal(zoomsInPane({ kind: 'video' }, { still: true, live: false }), false);
   assert.equal(zoomsInPane({ kind: 'audio' }, { still: true, live: false }), false);
   assert.equal(zoomsInPane({ kind: 'image', preview: false }, { still: true, live: false }), false);
+});
+
+test('a live page keeps its clicks through a pinch that barely moved', () => {
+  const nudged = zoomAt(FITTED, big, 1.03, { x: 250, y: 250 });
+  assert.equal(isZoomed(nudged), true);
+  assert.equal(isPageZoomed(nudged), false);
+  // Small steps of one pinch still add up to a zoom.
+  assert.equal(isPageZoomed(zoomAt(nudged, big, 1.03, { x: 250, y: 250 })), true);
 });

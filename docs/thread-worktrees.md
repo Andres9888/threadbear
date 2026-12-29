@@ -25,7 +25,8 @@ All are optional, and `{}` is enough for a worktree per thread.
 - `setup` runs in the new worktree before the first turn. One script in the
   repo and plain words, as it runs by itself (docs/protocol/trust.md,
   "Trusting a repo's patches").
-- `check` is run by `tb land` before main moves; a failure stops it.
+- `check` is run by `tb land` before main moves; a failure stops it. A branch that
+  names none, when main does, lands through main's.
 - `teardown` runs in the worktree's root when the thread is archived or
   deleted, before the cleanup. Held to the same trust rules as `setup`.
 - `keep` lists build caches a reused worktree keeps (below, "Reusing
@@ -208,6 +209,41 @@ refused: review it and click Land, or switch to Full access. Once allowed,
 the runner checks the commit and main haven't moved, then lands it alone,
 running the check in a fresh clone the agent can't write to.
 
+The thread can write in the repo's `.git`, so the card isn't made from it.
+The runner first copies main and the commit out of the main checkout's
+object store into a clone of its own (`sealedCopy`, `runner/src/worktrees.ts`),
+where git works out every object's id from its bytes: one forged under
+another's id doesn't arrive, and the request is refused. All the card says
+is read there (`runner/src/land-card.ts`), then the clone goes. That's a few
+seconds before the card on a repo of Threadbear's size, and it's stopped at
+two minutes. The worktree is only asked for its branch, its commit and
+whether it's clean, and the landing makes a clone the same way. A shallow
+clone can't be landed from like this, as its history isn't all there.
+
+The card's files are every one the landing could change on main, not only
+what the branch comes to (`runner/src/land-files.ts`): a fix picked from main
+and reverted comes to nothing, but the rebase drops the pick and keeps the
+revert, and an edit to a file main has renamed lands under its new name. A
+branch from before a format commit on main (above) is put through that
+commit's tool, so the card says which one, and the paths the tool can change
+any file under.
+
+What the card said is held to. Once the branch is rebased, before its setup or
+check runs, the landing works the same list out again and compares it with
+what it's about to change on main. A file that isn't on the list, or under
+those paths, stops it: rebase on main yourself, and the next card has it.
+
+Git's own words when it can't read the repo go in the runner's log, not to the
+thread, as they can quote a file the repo's config includes.
+
+In a sandbox that keeps the shell out of the runner's data dir, the
+preflight can't run: git's private copies go in `<home>/runner/git-snapshots`
+(`runner/src/safe-git.ts`). `tb land` says so in a line and asks the runner
+straight away. The runner still refuses uncommitted changes and
+`.threadbear/` changes before the card, but a conflict with main or an
+unread `Important:` line is then found after the yes, by the landing, and
+nothing lands.
+
 ### A landing outlives its tb
 
 The `tb land` you run starts the landing in a process of its own and
@@ -274,9 +310,9 @@ History: "Red on GitHub", 10 to 25 Nov.
   step fails; if it passes then, the times log says `secondRun`. A runner
   unit-test run that fails without saying which file failed gets one more
   run of that step before the check fails.
-- Every wait has a limit: an active check 45 minutes (`checkMaxMs`), the
-  wait for the lock 3 hours of awake time (`waitMaxMs`), and 12 rounds of
-  checks (`maxRounds`).
+- Every wait has a limit: an active check 45 minutes (`checkMaxMs`), or 90
+  with no check host set (`checkHereMaxMs`), the wait for the lock 3 hours
+  of awake time (`waitMaxMs`), and 12 rounds of checks (`maxRounds`).
 
 The runner's self-update builds a commit without running its own checks
 again only when a landing's check of that exact commit passed on a check
@@ -325,6 +361,7 @@ their own (`runner/src/land-queue.ts`):
   when code changed, then runs the few quick tests that break landings most
   (`runner/test/quick-guards.txt`, under 10 seconds) in the worktree. A branch
   that fails either never joins the line. Fix it in the branch and land again.
+  A scan that runs out of time on a busy Mac is left to the full check.
   The quick tests are left to the full check on Windows, and when the
   worktree's packages aren't the ones its `package-lock.json` asks for.
 

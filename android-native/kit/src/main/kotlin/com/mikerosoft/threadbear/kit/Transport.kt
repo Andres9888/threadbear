@@ -29,7 +29,7 @@ sealed class TransportError(message: String) : Exception(message) {
     class Server(message: String) : TransportError(message)
 
     /** Couldn't reach the deployment. */
-    class Network(message: String) : TransportError("Network: $message")
+    class Network(message: String, says: String = "Network: $message") : TransportError(says)
 
     /** The thread or command isn't in the mirror. */
     class NotFound(message: String) : TransportError(message)

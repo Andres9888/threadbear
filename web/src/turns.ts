@@ -15,6 +15,8 @@ export type TurnMessage = {
   text: string;
   origin?: string;
   toolKind?: string;
+  // How many pictures it came with, on a page shared without them (API 191).
+  pictures?: number;
   summary?: boolean;
   // A Plan first plan in full (API 72).
   plan?: boolean;
