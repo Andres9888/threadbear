@@ -80,8 +80,13 @@ test('the iPhone app check skips Intel Macs but builds on Apple silicon', () => 
     c.put('bin/xcodebuild', '#!/bin/sh\necho "$*" >"$HOME/built"\n', 0o755);
     c.put('changes', 'ios/Threadbear/Composer.swift\n');
     const built = path.join(c.root, 'built');
+    // check.sh puts the resolved Node directory first on PATH. Keep our
+    // uname first even when Node lives in /usr/bin. A symlink resolves back.
+    const node = path.join(c.root, 'bin', 'node');
+    fs.copyFileSync(process.execPath, node, fs.constants.COPYFILE_FICLONE);
     for (const arch of ['x86_64', 'arm64']) {
       const result = run(c.root, ['--quick', '--only', 'iphone app build'], {
+        THREADBEAR_NODE: node,
         TEST_ARCH: arch, DEVELOPER_DIR: c.root, THREADBEAR_CHECK_CHANGED_FILE: path.join(c.root, 'changes'),
       });
       assert.equal(result.status, 0, result.out);
